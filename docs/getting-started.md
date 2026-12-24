@@ -14,6 +14,16 @@ There are five steps. The first four are done once:
 | 4 | Replay the bundled example, without a model | 1 minute |
 | 5 | Launch a real port | tens of minutes to hours |
 
+## Let an agent do the setup
+
+Steps 1 to 4 can be handed to a terminal agent that can run commands. The repository has a prompt written for one: [setup-prompt.md](setup-prompt.md). It first asks you five questions (where the source goes, how to reach a model, the evaluator directory, whether to install the desktop app, whether it may edit your shell startup file), then checks, installs and verifies step by step, and ends with a table of results.
+
+In [WispTerm](https://github.com/xuzhougeng/wispterm): open the Copilot sidebar (Cmd+Shift+A on macOS, Ctrl+Shift+A on Windows and Linux), paste the full text of `setup-prompt.md` and send it. The same works with Claude Code or another terminal agent.
+
+The prompt sets limits for the agent: no `sudo`, no touching your Claude Code login, no reading the evaluator's private key, no decisions made on your behalf, and no real run. Launching a real port (step 5) stays with you.
+
+To do it by hand, start below.
+
 ## Before you start
 
 You need:
@@ -26,6 +36,34 @@ You need:
 - **The tool you want to rewrite runs on this machine.** VeriPort collects the expected answers by running the reference software. If it cannot run, nothing can be verified.
 
 ## 1. Install VeriPort
+
+Choose one of two ways.
+
+### Option 1: download a prebuilt program
+
+Download the archive for your platform from the [Releases page](https://github.com/AI4S-YB/VeriPort/releases):
+
+| Platform | Platform in the file name | Status |
+|---|---|---|
+| macOS, Apple silicon | `aarch64-apple-darwin` | The whole workflow has run on this platform. There is no archive for Intel Macs |
+| Linux, x86_64 | `x86_64-unknown-linux-musl` | Statically linked, independent of the system glibc; the workflow has not run on Linux |
+| Linux, arm64 | `aarch64-unknown-linux-musl` | Same |
+| Windows, x86_64 | `x86_64-pc-windows-msvc` (`.zip`) | Experimental: builds; the workflow has not run on Windows |
+
+Unpack it and put its `bin` on your `PATH`:
+
+```bash
+mkdir -p ~/opt && tar -xzf veriport-<version>-<platform>.tar.gz -C ~/opt
+export PATH="$HOME/opt/veriport-<version>-<platform>/bin:$PATH"     # add it to ~/.zshrc to make it permanent
+```
+
+The unpacked directory is both the program and the Claude Code plugin, and `veriport` finds it on its own. You do **not** need the `VERIPORT_PLUGIN_DIR` of option 2. Wherever the rest of this guide writes `$VERIPORT_PLUGIN_DIR`, use the unpacked directory.
+
+- On macOS a file downloaded with a browser is quarantined. Before the first run: `xattr -dr com.apple.quarantine ~/opt/veriport-<version>-<platform>`.
+- The desktop app `veriport-ui` currently ships only in the macOS (Apple silicon) archive; when it is not in the archive, build it with option 2.
+- The download saves you compiling VeriPort itself. A port produces Rust code, so the Rust from "Before you start" is still needed.
+
+### Option 2: build from source
 
 ```bash
 git clone https://github.com/AI4S-YB/VeriPort.git
@@ -96,7 +134,7 @@ Four ticks mean you can go on:
     …
 ```
 
-- A cross on `plugin dir`: `VERIPORT_PLUGIN_DIR` is not set, or does not point at the cloned repository.
+- A cross on `plugin dir`: when installed from source, `VERIPORT_PLUGIN_DIR` is not set or does not point at the cloned repository; with a downloaded program, `veriport` was moved out of the unpacked directory on its own.
 - A cross on `gateway`: ignore it with option A; with option B, start the gateway first.
 - Write model names exactly as this list shows them.
 
@@ -292,7 +330,7 @@ The command line prints English by default; `--lang zh` or `VERIPORT_LANG=zh` sw
 
 **`veriport doctor` cannot find the plugin directory.** `VERIPORT_PLUGIN_DIR` is not set, or does not point at the repository directory that contains `.claude-plugin/`.
 
-**Every read and write in the project is refused, with a message that the `veriport` command was not found.** The hook cannot find the program. Check that `~/.cargo/bin` is on your `PATH`.
+**Every read and write in the project is refused, with a message that the `veriport` command was not found.** The hook cannot find the program. Check that the directory holding `veriport` (`~/.cargo/bin`, or `bin` in the unpacked directory) is on your `PATH`.
 
 **The run ends after a minute or two having done nothing.** That was a trial run. A real run needs `--permission-mode bypassPermissions`.
 

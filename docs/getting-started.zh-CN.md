@@ -14,6 +14,16 @@
 | 4 | 不用模型先跑一遍内置示例 | 1 分钟 |
 | 5 | 启动一次真实的移植 | 几十分钟到几小时 |
 
+## 让 Agent 替你配置
+
+第 1 到第 4 步可以交给一个能运行命令的终端 Agent 来做。仓库里有一份写给 Agent 的提示词：[setup-prompt.md](setup-prompt.md)。它会先问你五个问题（源码放哪、怎么连模型、评估方目录、要不要装桌面界面、能不能改 shell 配置文件），然后逐步检查、安装、验证，最后给出一张结果表。
+
+在 [WispTerm](https://github.com/xuzhougeng/wispterm) 里：打开 Copilot 侧边栏（macOS 上 Cmd+Shift+A，Windows 和 Linux 上 Ctrl+Shift+A），把 `setup-prompt.md` 的全文贴进去发送。Claude Code 或其他终端 Agent 同理。
+
+提示词给 Agent 划了边界：不用 `sudo`，不动你的 Claude Code 登录，不读评估方的私钥，不替你做任何决定，也不启动正式运行。启动一次真实的移植（第 5 步）仍然由你来做。
+
+想自己动手，就从下面开始。
+
 ## 开始之前
 
 你需要：
@@ -26,6 +36,34 @@
 - **要重写的那个工具能在这台机器上运行**。VeriPort 靠实际运行参考软件来采集标准答案，跑不起来就没法验证。
 
 ## 1. 安装 VeriPort
+
+两种方式选一种。
+
+### 方式一：下载编好的程序
+
+从 [Releases 页面](https://github.com/AI4S-YB/VeriPort/releases)下载对应平台的压缩包：
+
+| 平台 | 文件名里的平台 | 状态 |
+|---|---|---|
+| macOS，Apple 芯片 | `aarch64-apple-darwin` | 流程在这个平台上完整跑过。不提供 Intel Mac 的包 |
+| Linux，x86_64 | `x86_64-unknown-linux-musl` | 静态链接，不依赖系统的 glibc；流程没有在 Linux 上跑过 |
+| Linux，arm64 | `aarch64-unknown-linux-musl` | 同上 |
+| Windows，x86_64 | `x86_64-pc-windows-msvc`（`.zip`） | 实验性：能构建，流程没有在 Windows 上跑过 |
+
+解压，把里面的 `bin` 加进 `PATH`：
+
+```bash
+mkdir -p ~/opt && tar -xzf veriport-<版本>-<平台>.tar.gz -C ~/opt
+export PATH="$HOME/opt/veriport-<版本>-<平台>/bin:$PATH"     # 加进 ~/.zshrc 才会长期生效
+```
+
+解压出的目录同时是程序和 Claude Code 插件，`veriport` 会自己找到它，**不需要**设下面方式二里的 `VERIPORT_PLUGIN_DIR`。后文凡是写 `$VERIPORT_PLUGIN_DIR` 的地方，换成这个解压出的目录。
+
+- macOS 上用浏览器下载的文件会被系统隔离，第一次运行前执行：`xattr -dr com.apple.quarantine ~/opt/veriport-<版本>-<平台>`。
+- 桌面界面 `veriport-ui` 目前只随 macOS（Apple 芯片）的包提供；包里没有时用方式二自己构建。
+- 下载的程序省掉的是编译 VeriPort 本身。移植出来的是 Rust 代码，所以“开始之前”里的 Rust 仍然要装。
+
+### 方式二：从源码构建
 
 ```bash
 git clone https://github.com/AI4S-YB/VeriPort.git
@@ -96,7 +134,7 @@ veriport doctor
     …
 ```
 
-- `plugin dir` 打叉：`VERIPORT_PLUGIN_DIR` 没设，或者没指向克隆下来的仓库。
+- `plugin dir` 打叉：从源码安装时，`VERIPORT_PLUGIN_DIR` 没设或者没指向克隆下来的仓库；用下载的程序时，`veriport` 被单独挪出了解压目录。
 - `gateway` 打叉：用方式 A 时可以忽略；用方式 B 时先把网关启动。
 - 模型的名字照这个列表里的写法填。
 
@@ -294,7 +332,7 @@ veriport-ui <项目目录>
 
 **`veriport doctor` 说找不到插件目录。** `VERIPORT_PLUGIN_DIR` 没有设，或者没有指向含 `.claude-plugin/` 的仓库目录。
 
-**项目里所有读写都被拒绝，提示找不到 `veriport` 命令。** hook 找不到程序。确认 `~/.cargo/bin` 在 `PATH` 里。
+**项目里所有读写都被拒绝，提示找不到 `veriport` 命令。** hook 找不到程序。确认 `veriport` 所在的目录（`~/.cargo/bin`，或解压目录里的 `bin`）在 `PATH` 里。
 
 **运行一两分钟就结束，什么都没做。** 那是试运行。正式运行要加 `--permission-mode bypassPermissions`。
 
