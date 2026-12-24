@@ -4,6 +4,13 @@
 if command -v veriport >/dev/null 2>&1; then
     exec veriport guard
 fi
+# A downloaded release keeps the program next to the plugin, in bin/; use it when veriport is not on PATH.
+here=$(cd "$(dirname "$0")/.." && pwd)
+for program in "$here/bin/veriport" "$here/bin/veriport.exe"; do
+    if [ -x "$program" ]; then
+        exec "$program" guard
+    fi
+done
 
 # veriport is not installed: allow outside a veriport project, refuse inside one;
 # otherwise the guard would stop working without anyone noticing.
