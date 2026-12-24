@@ -1,77 +1,78 @@
 # AGENTS.md
 
-本仓库用 veriport 工作流把一个已有的科学计算软件（下称“参考软件”）重写为 Rust。
-任何 Agent 进入本仓库都必须先读完本文件。
+This repository uses the veriport workflow to rewrite an existing piece of scientific computing software (the "reference software" below) in Rust.
+Every agent entering this repository must first read this file to the end.
+Talk to the user in the language of their request; the tool's own output is in Chinese and can be quoted as is.
 
-## 目标
+## Goal
 
-完成的定义写在 `veriport/contract.yaml`，不是“所有测试通过”，更不是 Agent 自己认为完成。
-唯一的完成证据是 `validation/REPORT.md` 中的数字。
+The definition of done is written in `veriport/contract.yaml`; it is not "all tests pass", and still less an agent's own belief that it is done.
+The only evidence of completion is the numbers in `validation/REPORT.md`.
 
-这些数字不由任何 Agent 填写。它们来自评估器：一个确定性的程序，按验证清单构建并运行 Rust 实现，
-在五个层次上与参考结果核对。算数的那一次评估在独立评估环境里进行（沙箱里，或另一台服务器上），
-结果带签名；留出数据只存在于那里。
+No agent fills in these numbers. They come from the evaluator: a deterministic program that builds and runs the Rust implementation according to the acceptance list
+and checks it against the reference results at five layers. The evaluation that counts takes place in the independent evaluation environment (in a sandbox, or on another server),
+and its result is signed; the holdout data exists only there.
 
-## 目录
+## Directories
 
-| 路径 | 内容 | 谁可以写 |
+| Path | Contents | Who may write |
 |---|---|---|
-| `veriport/contract.yaml` | 契约：范围、输出、容差、数据集、验收阈值 | 批准前：规格 Agent；批准后：仅研究者 |
-| `veriport/milestones.yaml` | 里程碑阶梯 | 同上 |
-| `veriport/profile.md` | 参考软件画像 | 画像 Agent |
-| `veriport/evaluator.yaml` | 独立评估环境的地址和受信任的公钥 | 仅研究者 |
-| `veriport/state.json` | 各里程碑当前状态 | 主会话 |
-| `veriport/ledger.md` | 进度账本，只追加 | 主会话 |
-| `veriport/events.jsonl` | 事件日志，供时间线回看 | **只能由 veriport 命令和 hook 追加** |
-| `specs/` | 算法与格式的规格说明；`specs/performance.md` 是性能设计（哪些内核按批处理、内存怎么排布、SIMD 的方向），实现从第一版起就照它的结构写 | 规格 Agent |
-| `decisions/` | 设计决策记录；`queue.md` 为待研究者裁决事项；`reference/` 为参考软件自身的问题（`veriport issue new`）；`advice/` 为复现之后的建议（`veriport advice new`）；`rulings.json` 为研究者的决定（只能由研究者运行 `veriport decide`） | 所有 Agent 可追加 |
-| `references/` | 参考软件源码、论文 | 画像 Agent |
-| `src/`、`Cargo.toml`、`tests/unit/` | Rust 实现及其自测 | 实现 Agent、性能 Agent |
-| `vendor/veriport-trace/` | 阶段计数库，实现必须使用 | 不可修改 |
-| `tests/fixtures/` | 开发用输入数据，封存后不可改 | 验证 Agent |
-| `tests/oracle/` | 参考软件的真实输出 | **只能由 `veriport capture` 产生** |
-| `tests/acceptance/` | 验证清单：怎么运行、比什么、应满足什么关系；`probes/` 是交叉检验的探测 | 验证 Agent，只增不改 |
-| `tests/regression/` | 每个发现的最小复现；`xc-*` 由交叉检验自动保存 | 验证 Agent、分类 Agent |
-| `holdout/` | 留出数据及其参考输出。使用独立评估环境时，数据只放在评估方，这里是空的 | 研究者；实现 Agent 不可读 |
-| `validation/findings/` | 发现记录 | 评估器自动建档；验证 Agent、分类 Agent 补充 |
-| `validation/attestations/` | 评估证明，报告只采信这里的数字 | **只能由评估器产生** |
-| `validation/crosscheck/` | 交叉检验的记录 | **只能由 `veriport crosscheck` 产生** |
-| `benchmarks/` | 性能证据：基准的声明（`benches/`）、`veriport bench` 的记录（`runs/`，只能由命令写）、诊断、单个内核的基准 | 性能 Agent |
+| `veriport/contract.yaml` | Contract: scope, outputs, tolerances, datasets, acceptance thresholds | Before approval: the spec-writer; after approval: the researcher only |
+| `veriport/milestones.yaml` | Milestone ladder | Same as above |
+| `veriport/profile.md` | Profile of the reference software | The profiler |
+| `veriport/evaluator.yaml` | Address of the independent evaluation environment and the trusted public keys | The researcher only |
+| `veriport/state.json` | Current status of each milestone | The main session |
+| `veriport/ledger.md` | Progress ledger, append-only | The main session |
+| `veriport/events.jsonl` | Event log, for looking back over the timeline | **May only be appended to by veriport commands and hooks** |
+| `specs/` | Specs of algorithms and formats; `specs/performance.md` is the performance design (which kernels process in batches, how memory is laid out, the direction for SIMD), and the implementation follows its structure from the first version on | The spec-writer |
+| `decisions/` | Design decision records; `queue.md` holds the pending decisions for the researcher; `reference/` holds issues in the reference software itself (`veriport issue new`); `advice/` holds advice for after reproduction (`veriport advice new`); `rulings.json` holds the researcher's decisions (only the researcher may run `veriport decide`) | All agents may append |
+| `references/` | Reference software source code, papers | The profiler |
+| `src/`, `Cargo.toml`, `tests/unit/` | The Rust implementation and its own tests | The implementer, the perf agent |
+| `vendor/veriport-trace/` | Stage counts library; the implementation must use it | Must not be modified |
+| `tests/fixtures/` | Input data for development; cannot be changed once sealed | The validator |
+| `tests/oracle/` | Real output of the reference software | **May only be produced by `veriport capture`** |
+| `tests/acceptance/` | Acceptance list: how to run, what to compare, what relations must hold; `probes/` holds the cross-check probes | The validator; add only, never change |
+| `tests/regression/` | Minimal reproduction of each finding; `xc-*` is saved automatically by the cross-check | The validator, the triager |
+| `holdout/` | Holdout data and its reference output. When an independent evaluation environment is used, the data is kept only on the evaluator's side and this directory is empty | The researcher; the implementer may not read it |
+| `validation/findings/` | Findings | Filed automatically by the evaluator; supplemented by the validator and the triager |
+| `validation/attestations/` | Attestations; the report trusts only the numbers here | **May only be produced by the evaluator** |
+| `validation/crosscheck/` | Cross-check records | **May only be produced by `veriport crosscheck`** |
+| `benchmarks/` | Performance evidence: benchmark declarations (`benches/`), records of `veriport bench` (`runs/`, may only be written by the command), the diagnosis, benchmarks of single kernels | The perf agent |
 
-## 硬性规则
+## Hard rules
 
-1. **参考结果不得手写。** `tests/oracle/` 和 `holdout/` 中的期望输出必须来自 `veriport capture` 真实运行参考软件。
-2. **验收标准只增不改。** 已封存的文件被修改或删除，`veriport check` 会失败，报告结论直接为“不可发布”。
-3. **实现与验证分离。** 写实现的 Agent 不得修改 `specs/`、`tests/acceptance/`、`validation/`，不得读取 `holdout/`。
-4. **差异必须分类。** 任何与参考结果的不一致都要在 `validation/findings/` 建档。说不清原因的归为 `untriaged`，不得归为 `acceptable`。
-5. **“可接受的差异”需要证据，裁决人由工具核对。** 只有两种来源：参考软件自身两次运行不一致（`decided_by: auto`，证据指向 `tests/oracle/` 下两次运行的输出），或研究者本人运行 `veriport decide <编号>` 记下的决定。“参考实现的缺陷”只认后一种。记录文件里的 `decided_by` 写谁的名字都不算，没有决定的按未分类计；任何 Agent 都不能运行 `veriport decide`，也不能读写 `decisions/rulings.json`。
-6. **每个阶段都要计数。** 实现用 `vendor/veriport-trace` 报告每个处理阶段读进、输出和按原因丢弃的记录数。评估器检查这些数字是否守恒，并与参考软件逐阶段核对，报告第一个出现分歧的阶段。排查问题从那个阶段开始，不要从最终输出往回猜。
-7. **留下决策记录。** 放弃某个方案、保留某段看似冗余的代码、兼容参考软件的特殊行为，都要在 `decisions/` 写明原因。
-8. **度量结果不得手写。** 一致率、用时、内存只能来自 `veriport eval` 和 `veriport submit`。不要编辑 `validation/attestations/`，不要运行 `veriport evaluate`、`veriport keygen`，不要碰评估方的密钥和目录。
-9. **改了代码就要重新评估。** 评估证明绑定代码的指纹，代码一变，旧结果自动作废。
-10. **先问值不值得重写。** 值得重写的是效率低的，或者没人维护的。画像 Agent 记下事实（`veriport worth set`），结论由工具推出；“不建议重写”时契约批准不了，流程停下，只有研究者本人运行 `veriport decide W --decision proceed` 才继续。不要为了过关改写事实。
-11. **清单的厚度由工具数。** 用例、检查项、探测、交叉检验的输入各有多少，五层验证之外才发现的差异有几条，都由 `veriport thickness` 从已封存的文件和评估记录里数出来，写在报告的结论旁边。契约可以规定下限（`acceptance.thickness`），随契约锁定。
-12. **两份实现互不相看。** 交叉检验靠的是第二份独立写成的实现。在对照副本（有 `veriport/shadow.json` 的目录）里工作的 Agent 不得读取原项目的 `src/`，反过来也一样。
+1. **Reference results must not be written by hand.** The expected output in `tests/oracle/` and `holdout/` must come from `veriport capture` actually running the reference software.
+2. **Acceptance criteria are add-only, never changed.** If a sealed file is modified or deleted, `veriport check` fails and the report's verdict is “不可发布” (not releasable) outright.
+3. **Implementation and verification are separate.** The agent that writes the implementation must not modify `specs/`, `tests/acceptance/` or `validation/`, and must not read `holdout/`.
+4. **Differences must be classified.** Any disagreement with the reference results must be filed in `validation/findings/`. One whose cause cannot be explained is classed as `untriaged`, never as `acceptable`.
+5. **An "acceptable difference" needs evidence, and the tool checks who made the ruling.** There are only two sources: two runs of the reference software itself disagree (`decided_by: auto`, with the evidence pointing to the output of the two runs under `tests/oracle/`), or a decision the researcher recorded in person by running `veriport decide <id>`. A "reference defect" is recognized only from the latter. Whoever's name is written in `decided_by` in the record file, it does not count, and a finding without a decision counts as untriaged; no agent may run `veriport decide`, nor read or write `decisions/rulings.json`.
+6. **Every stage must be counted.** The implementation uses `vendor/veriport-trace` to report, for every processing stage, the number of records read in, output, and dropped per reason. The evaluator checks that these numbers are conserved and compares them stage by stage with the reference software, reporting the first diverging stage. Start troubleshooting from that stage; do not guess backwards from the final output.
+7. **Leave decision records.** Abandoning an approach, keeping a piece of seemingly redundant code, staying compatible with a special behavior of the reference software: each must have its reason written down in `decisions/`.
+8. **Measurements must not be written by hand.** Concordance, time and memory may only come from `veriport eval` and `veriport submit`. Do not edit `validation/attestations/`, do not run `veriport evaluate` or `veriport keygen`, and do not touch the evaluator's keys and directories.
+9. **If the code changed, evaluate again.** An attestation is bound to the fingerprint of the code; once the code changes, the old results are automatically void.
+10. **First ask whether the rewrite is worth doing.** What is worth rewriting is software that is inefficient, or that nobody maintains. The profiler records the facts (`veriport worth set`) and the tool derives the conclusion; when it is “不建议重写” (not recommended), the contract cannot be approved and the workflow stops, and it continues only if the researcher in person runs `veriport decide W --decision proceed`. Do not rewrite the facts to get past the gate.
+11. **The tool counts the thickness of the acceptance list.** How many cases, checks, probes and cross-check inputs there are, and how many differences were found only outside the five verification layers, are all counted by `veriport thickness` from the sealed files and the evaluation records, and written next to the report's verdict. The contract may set lower bounds (`acceptance.thickness`), which are locked together with the contract.
+12. **The two implementations do not look at each other.** The cross-check relies on a second implementation written independently. An agent working in a shadow copy (a directory that has `veriport/shadow.json`) must not read the original project's `src/`, and the same holds the other way round.
 
-## 常用命令
+## Common commands
 
 ```
-veriport status          # 里程碑、五层验证和发现的汇总
-veriport log             # 事件日志：谁在什么时候做了什么
-veriport capture         # 运行参考软件并保存输出，作为参考结果
-veriport eval            # 就地运行五层验证：给开发循环用，结果不签名
-veriport submit          # 提交给独立评估环境：留出数据在那里运行，结果带签名
-veriport shadow <目录>   # 为对照实现建立工作副本；已存在时同步验收证据的增补
-veriport crosscheck      # 交叉检验：清单之外的输入上与对照实现（--peer）或参考软件互相比
-veriport worth           # 值不值得重写：第一道关口的评估和状态（画像 Agent 用 worth set 记录）
-veriport thickness       # 验收清单有多厚；--against <另一个项目> 并排比较
-veriport corpus status   # 探测库：别的移植在同一个参考软件上积累的输入，哪些可以导入
-veriport corpus import   # 导入这些输入，生成新的探测（验证 Agent 运行，之后试跑、封存）
-veriport corpus export   # 把本项目的探测输入和分歧输入存进探测库
-veriport finding new     # 新建一条发现记录
-veriport seal            # 封存新增的参考结果、输入数据和验证清单
-veriport check           # 校验封存内容未被改动
-veriport report          # 生成 validation/REPORT.md
+veriport status          # summary of milestones, the five verification layers and findings
+veriport log             # event log: who did what and when
+veriport capture         # run the reference software and save its output as reference results
+veriport eval            # run the five verification layers in place: for the development loop, results are not signed
+veriport submit          # submit to the independent evaluation environment: the holdout data runs there, results are signed
+veriport shadow <dir>    # set up a working copy for the shadow implementation; if it already exists, sync the additions to the acceptance evidence
+veriport crosscheck      # cross-check: compare with the shadow implementation (--peer) or the reference software on inputs outside the list
+veriport worth           # whether the rewrite is worth doing: assessment and status of the worth gate (the profiler records it with worth set)
+veriport thickness       # how thick the acceptance list is; --against <another project> compares side by side
+veriport corpus status   # probe library: inputs accumulated by other ports on the same reference software, and which can be imported
+veriport corpus import   # import these inputs and generate new probes (run by the validator, followed by a dry run and sealing)
+veriport corpus export   # store this project's probe inputs and diverging inputs in the probe library
+veriport finding new     # create a new finding
+veriport seal            # seal newly added reference results, input data and acceptance list
+veriport check           # verify that the sealed content has not been altered
+veriport report          # generate validation/REPORT.md
 ```
 
-`veriport approve` 只在契约首次批准时运行一次。`veriport relock` 只能由研究者运行。
+`veriport approve` is run only once, when the contract is first approved. `veriport relock` may only be run by the researcher.

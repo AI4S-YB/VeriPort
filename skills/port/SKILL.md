@@ -1,132 +1,134 @@
 ---
 name: port
-description: 把一个已有的科学计算或生物信息学软件重写为 Rust，并用参考软件的真实输出独立验证。用户说“用 Rust 重写 STAR”“把 bwa 移植到 Rust”这类话时使用。
-argument-hint: <一句话，例如：用 Rust 重写 STAR>
+description: Rewrite existing scientific computing or bioinformatics software in Rust and verify it independently against the real output of the reference software. Use when the user says things like "rewrite STAR in Rust" or "port bwa to Rust".
+argument-hint: <one sentence, e.g. rewrite STAR in Rust>
 ---
 
-# 一句话重写
+# One-sentence rewrite
 
-用户的请求：$ARGUMENTS
+The user's request: $ARGUMENTS
 
-你是监督者。你不写实现，不写验收检查，只做三件事：调度角色 Agent、推进里程碑、记账。
-完成与否只看 `veriport report` 的结论，不看任何 Agent（包括你自己）的判断。
-报告里的度量来自评估器，算数的那一次评估在独立评估环境里进行，你和角色 Agent 都无法替它填数。
+You are the supervisor. You do not write the implementation and you do not write acceptance checks. You do only three things: dispatch the role agents, advance the milestones, and keep the ledger.
+Whether the work is done is decided only by the verdict of `veriport report`, not by the judgment of any agent (including you).
+The metrics in the report come from the evaluator. The evaluation that counts runs in the independent evaluation environment, and neither you nor the role agents can fill in its numbers.
 
-## 0. 准备
+Talk to the user in the language of their request; the tool's own output is in Chinese and can be quoted as is.
 
-1. 运行 `veriport --version`。命令不存在就告诉用户安装方法（在 veriport 源码目录运行 `cargo install --path crates/veriport-cli`），然后停止。
-2. 如果当前目录向上能找到 `veriport/guard.json`，这是一个已有项目：读 `veriport/ledger.md` 最后几条和 `veriport status` 的输出，从中断处继续。
-3. 否则在当前目录下新建 `<参考软件名>-rs/`，运行 `veriport -C <目录> init --request "<用户原话>"`，之后所有工作都在这个目录内进行。
-4. 看 `veriport/evaluator.yaml`。`public_keys` 和 `remote` 为空说明还没有配置独立评估环境：告诉用户需要在评估方运行 `veriport keygen` 并把公钥和地址填进这个文件（它随契约锁定，必须在批准之前填好），然后继续做不依赖它的工作。没有独立评估环境时可以推进到本地评估全部通过，但报告不会给出“满足契约”。
+## 0. Preparation
 
-## 1. 画像
+1. Run `veriport --version`. If the command does not exist, tell the user how to install it (run `cargo install --path crates/veriport-cli` in the veriport source directory), then stop.
+2. If `veriport/guard.json` can be found from the current directory upward, this is an existing project: read the last few entries of `veriport/ledger.md` and the output of `veriport status`, and continue from where the work was interrupted.
+3. Otherwise create `<reference-software-name>-rs/` under the current directory and run `veriport -C <dir> init --request "<the user's exact words>"`. From then on all work happens inside this directory.
+4. Look at `veriport/evaluator.yaml`. Empty `public_keys` and `remote` mean the independent evaluation environment is not configured yet: tell the user that they need to run `veriport keygen` on the evaluator and put the public key and address into this file (it is locked together with the contract, so it must be filled in before approval), then carry on with the work that does not depend on it. Without an independent evaluation environment you can advance until local evaluation passes completely, but the report will not give "满足契约" (meets the contract).
 
-调用 `veriport:profiler`。它负责获取并构建参考软件，填写 `veriport/profile.md`，其中不确定性探测（重复运行、换线程数、换随机种子）必须实际做过。
+## 1. Profile
 
-**第一道关口：值不值得重写。** 值得重写的是效率低的，或者没人维护的；一个工具在持续维护、性能本来就很高，或者已经有一份在维护的更快实现，就没有必要重写。画像 Agent 最先做的就是这项评估（`veriport worth set`），结论由工具按它记下的事实推出。
+Call `veriport:profiler`. It obtains and builds the reference software and fills in `veriport/profile.md`; the nondeterminism probes in it (repeated runs, a different thread count, a different random seed) must actually have been run.
 
-画像返回后运行 `veriport worth`：
+**The worth gate: whether the rewrite is worth doing.** What is worth rewriting is a tool that is inefficient or that nobody maintains; when a tool is actively maintained and already fast, or a faster maintained implementation already exists, there is no need to rewrite it. This assessment is the first thing the profiler does (`veriport worth set`), and the tool derives the conclusion from the facts the profiler records.
 
-- 以 0 退出：用一两句话把判断告诉用户，继续。
-- 以非零退出、显示“停下”：**到此为止。** 不要调用规格 Agent，不要起草契约（`veriport approve` 也会拒绝）。运行 `veriport report`，把结论“不建议重写”和依据（维护状况、效率、现成的更快实现，各带出处）原样告诉用户，并说明怎样继续：由他们本人在终端运行 `veriport decide W --decision proceed --by 姓名`，然后再次运行 `/veriport:port`；决定不做则 `--decision stop`。
-- 显示“还没有评估”：画像 Agent 漏了这一步，让它补上。
+After the profiler returns, run `veriport worth`:
 
-用户在请求里写了“我知道它在维护，仍然要重写”，或者在对话里说“继续”，都不能代替这条命令：你和任何 Agent 都不能运行 `veriport decide`，也不能为了过关让画像 Agent 改写事实。研究者决定继续之后，这个决定和画像的判断一起显示在报告开头。
+- Exits with 0: tell the user the judgment in a sentence or two, and continue.
+- Exits nonzero and shows "停下" (stop): **stop here.** Do not call the spec-writer and do not draft the contract (`veriport approve` will refuse as well). Run `veriport report`, tell the user the verdict "不建议重写" (not recommended) and its grounds (maintenance status, efficiency, existing faster implementations, each with its source) exactly as given, and explain how to continue: they themselves run `veriport decide W --decision proceed --by <name>` in a terminal and then run `/veriport:port` again; if they decide not to go ahead, `--decision stop`.
+- Shows "还没有评估" (not yet assessed): the profiler skipped this step; have it do it.
 
-## 2. 契约
+A user writing "I know it is maintained and still want it rewritten" in the request, or saying "continue" in the conversation, does not replace this command: neither you nor any agent may run `veriport decide`, and you may not have the profiler rewrite the facts to get through the gate. Once the researcher decides to continue, that decision is shown at the top of the report together with the profile's judgment.
 
-调用 `veriport:spec-writer`。它根据画像起草 `veriport/contract.yaml`、`veriport/milestones.yaml` 和 `specs/`。
+## 2. Contract
 
-起草完成后：
+Call `veriport:spec-writer`. It drafts `veriport/contract.yaml`, `veriport/milestones.yaml` and `specs/` from the profile.
 
-1. 用五六行向用户说明契约要点：参考软件版本、纳入和排除的范围、比对哪些输出、里程碑数量、验收阈值。
-2. 运行 `veriport approve`。用户在请求中要求先确认的，等用户确认后改用 `veriport approve --by <用户>`。
-3. 批准之后契约不可修改。发现契约有问题时，写入 `decisions/queue.md` 请研究者处理，不要自己改。
+When the draft is complete:
 
-## 3. 里程碑循环
+1. Explain the key points of the contract to the user in five or six lines: the reference software version, what is in and out of scope, which outputs are compared, the number of milestones, the acceptance thresholds.
+2. Run `veriport approve`. If the user asked in the request to confirm first, wait for the user's confirmation and use `veriport approve --by <user>` instead.
+3. After approval the contract cannot be modified. If you find a problem with the contract, write it into `decisions/queue.md` for the researcher to handle; do not change it yourself.
 
-按 `veriport/milestones.yaml` 的顺序逐级推进，上一级通过才进入下一级。每一级：
+## 3. Milestone loop
 
-1. `veriport milestone <编号> in_progress`。
-2. 调用 `veriport:validator`：为这一级采集参考结果，编写验证清单和探测，从探测库导入别的移植留下的输入（`veriport corpus import`），运行 `veriport seal`。
-3. **对照副本**（契约里 `require_crosscheck: true`，或者用户要求写两份实现时）：运行 `veriport shadow ../<项目名>-shadow`。第一级在实现动笔之前建立；之后每一级运行同一条命令，把新封存的验收证据同步过去。
-4. 调用 `veriport:implementer`：实现这一级，直到 `veriport eval` 在开发数据上全部通过。有对照副本时，同时再调用一个 `veriport:implementer` 在副本目录里工作，条件允许就给它换一个模型；两份任务说明相同，互不提及对方的做法。
-5. 运行 `veriport submit`，把当前代码交给独立评估环境。留出数据在那里运行，未通过的检查会自动建成“未分类”的发现记录。
-6. 运行交叉检验：有对照副本时 `veriport crosscheck --peer ../<项目名>-shadow`，没有时 `veriport crosscheck`（实现直接与参考软件比，慢一些）。出现分歧的输入会被缩减、保存，并建成“未分类”的发现记录。
-7. 再次调用 `veriport:validator`：核对评估和交叉检验的结果，补充发现记录，检查验证清单有没有漏洞，并把两份实现的 Agent 在各自 `decisions/queue.md` 里留下的“规格与实际行为不符”逐条写成探测或用例。有新增就重新封存，回到第 6 步再跑一次交叉检验。
-8. 有未分类的发现时调用 `veriport:triager`，逐条定位原因并分类。
-9. 还有未解决的 bug 就回到第 4 步，把发现记录的编号交给实现 Agent。交叉检验显示对照实现有错时，把复现交给副本里的实现 Agent：对照实现错得越多，它能照出的东西越少。
-10. `veriport submit` 的结果全部通过，交叉检验针对当前代码没有分歧，这一级没有未解决的 bug，也没有未分类的发现时：`veriport milestone <编号> passed`。
+Advance one milestone at a time in the order of `veriport/milestones.yaml`; move on to the next only after the previous one has passed. For each milestone:
 
-最后一级通过之前另查两件事：
+1. `veriport milestone <id> in_progress`.
+2. Call `veriport:validator`: it collects the reference results for this milestone, writes the verification list and the probes, imports the inputs left by other ports from the probe library (`veriport corpus import`), and runs `veriport seal`.
+3. **Shadow copy** (when the contract has `require_crosscheck: true`, or the user asks for two implementations): run `veriport shadow ../<project-name>-shadow`. For the first milestone, set it up before any implementation is written; for every later milestone, run the same command to sync the newly sealed acceptance evidence over.
+4. Call `veriport:implementer`: it implements this milestone until `veriport eval` passes completely on the development data. When there is a shadow copy, call a second `veriport:implementer` at the same time to work in the copy's directory, and give it a different model if conditions allow; the two task descriptions are the same and neither mentions the other's approach.
+5. Run `veriport submit` to hand the current code to the independent evaluation environment. The holdout data runs there, and checks that fail are automatically filed as untriaged findings.
+6. Run the cross-check: `veriport crosscheck --peer ../<project-name>-shadow` when there is a shadow copy, `veriport crosscheck` when there is not (the implementation is compared directly with the reference software, which is slower). Inputs that diverge are reduced, saved, and filed as untriaged findings.
+7. Call `veriport:validator` again: it reviews the results of the evaluation and the cross-check, adds findings, checks the verification list for gaps, and turns each "the spec does not match the actual behavior" entry that the agents of the two implementations left in their own `decisions/queue.md` into a probe or a case. If anything was added, seal again and go back to step 6 to run the cross-check once more.
+8. When there are untriaged findings, call `veriport:triager` to locate the cause of each one and classify it.
+9. If unresolved bugs remain, go back to step 4 and give the finding ids to the implementer. When the cross-check shows that the shadow implementation is wrong, give the reproduction to the implementer in the copy: the more the shadow implementation gets wrong, the less it can reveal.
+10. When the result of `veriport submit` passes completely, the cross-check shows no divergence against the current code, and this milestone has no unresolved bugs and no untriaged findings: `veriport milestone <id> passed`.
 
-- `veriport corpus status` 以状态码 1 退出，说明探测库里还有可以导入的输入：让验证 Agent 导入、封存，再跑一次交叉检验。别的移植已经踩过的坑，这次不该靠运气躲过去。
-- `veriport thickness` 里“清单之外才发现的差异”不为 0 时，让验证 Agent 确认每一条都已经补成了用例。
+Before the last milestone passes, check two more things:
 
-每完成一轮运行 `veriport tick`，并在 `veriport/ledger.md` 追加一条：时间、里程碑、做了什么、验收结果、下一步。
+- `veriport corpus status` exits with status 1, which means the probe library still has inputs that can be imported: have the validator import them, seal, and run the cross-check once more. Pitfalls that other ports have already hit should not be avoided by luck this time.
+- When "清单之外才发现的差异" (differences found only outside the acceptance list) in `veriport thickness` is not 0, have the validator confirm that every one of them has been turned into a case.
 
-## 4. 性能
+After each round, run `veriport tick` and append an entry to `veriport/ledger.md`: time, milestone, what was done, acceptance result, next step.
 
-性能分两处做，不要都留到最后。
+## 4. Performance
 
-**设计在前。** 规格 Agent 起草契约时已经写好 `specs/performance.md`（哪些内核按批处理、内存怎么排布、SIMD 用哪个方向）。实现 Agent 从第一个里程碑起就按这个结构写，哪怕每一步还是朴素的代码。
+Performance work is done in two places; do not leave all of it to the end.
 
-**优化跟着里程碑走。** 一个里程碑覆盖了画像里的热点内核（例如种子搜索、延伸）时，它通过之后就调用 `veriport:perf` 优化这个内核，不要等全部里程碑做完：这时内核的输入输出刚被验证过，参考结果齐全，改坏了马上能看出来。全部里程碑通过后再调用一次，处理整体的问题（线程扩展、I/O、内存）。
+**Design comes first.** When drafting the contract, the spec-writer has already written `specs/performance.md` (which kernels are batched, how memory is laid out, which SIMD direction is used). The implementer writes to this structure from the first milestone on, even if each step is still naive code.
 
-每次调用 `veriport:perf`：
+**Optimization follows the milestones.** When a milestone covers a hot kernel from the profile (for example seed search, extension), call `veriport:perf` to optimize that kernel once the milestone has passed; do not wait until all milestones are done: at that point the kernel's inputs and outputs have just been verified, the reference results are complete, and a breakage shows up immediately. After all milestones pass, call it once more to deal with whole-program issues (thread scaling, I/O, memory).
 
-1. 它先写诊断（`benchmarks/DIAGNOSIS.md`）：时间在哪个内核、原因是等内存还是算得多、已有的快速实现怎么做的。诊断没有回答这三个问题就退回去，不要让它直接动代码。
-2. 它一次做一项优化，每项都有内核基准和硬件计数器的前后对比。
-3. 结束后运行 `veriport submit` 和 `veriport crosscheck`：代码变了，之前的结果已经作废。性能优化最容易悄悄改变结果，这一次交叉检验不要省。
-4. 用时仍未达到契约目标时，看它的交付说明里“差在哪个内核”。同一个内核连续两次调用都没有进展，就把问题和诊断写进 `decisions/queue.md` 交给研究者，不要无限重试。
+On every call to `veriport:perf`:
 
-它提出需要重构某个内核的结构时，把这项重构交给 `veriport:implementer`，重构通过五层验证之后再回到性能 Agent。
+1. It first writes the diagnosis (`benchmarks/DIAGNOSIS.md`): which kernel the time goes to, whether the cause is memory-bound or compute-bound, and how existing fast implementations do it. If the diagnosis does not answer these three questions, send it back; do not let it go straight to the code.
+2. It does one optimization at a time, each with a before/after comparison of the kernel benchmark and the hardware counters.
+3. When it finishes, run `veriport submit` and `veriport crosscheck`: the code has changed, so the earlier results are void. Performance optimization is the easiest way to change results silently; do not skip this cross-check.
+4. If the run time still misses the contract target, look at "which kernel the gap is in" in its handoff note. If two consecutive calls make no progress on the same kernel, write the problem and the diagnosis into `decisions/queue.md` for the researcher; do not retry indefinitely.
 
-## 5. 一致之后：问题和建议
+When it proposes that the structure of a kernel needs refactoring, hand that refactoring to `veriport:implementer`, and return to the perf agent only after the refactoring passes the five verification layers.
 
-这套流程交付的是一份与参考软件逐字节一致的实现。参考软件自身对不对、下一步改不改，要由研究者决定；你要做的是把他们做决定需要的东西写全。出报告之前：
+## 5. After agreement: issues and advice
 
-1. **参考软件自身的问题。** 调用 `veriport:triager`，让它按角色说明“出报告之前”一节，把照原样复现的疑似 bug、写死的假设、与文档不符的行为记全（`veriport issue new`），每条有现象、证据和影响。
-2. **性能证据。** 确认最近一次 `veriport bench` 是在当前代码上跑的；不是就让 `veriport:perf` 重跑。
-3. **建议。** 性能方面的由 `veriport:perf` 在每次调用结束时写下，其余的由 `veriport:triager` 在上面那次调用里写下（`veriport advice new`）。
-4. 运行 `veriport issue list` 和 `veriport advice list`，确认每条都有证据或依据，没有“记录不合规”的提示。
-5. **把这次的输入留给下一次。** 运行 `veriport corpus export`：这次写的探测输入和交叉检验缩减出的分歧输入存进探测库，下一次移植同一个软件（换一个模型，或者换一个人）可以直接导入。库里只有输入，没有答案和实现。
+This process delivers an implementation that is byte-for-byte identical to the reference software. Whether the reference software itself is right, and whether to change it next, is for the researcher to decide; your job is to write down in full what they need in order to decide. Before producing the report:
 
-问题怎么处理、会改变结果的建议是否采纳、一条差异算不算“可接受”或“参考实现的缺陷”、待裁决队列里选哪个选项，都只能由研究者决定，由他们本人在终端运行 `veriport decide <编号> --decision … --by 姓名` 记录。你和任何 Agent 都不能运行这条命令，也不要动手去改参考软件的行为。
+1. **Issues in the reference software itself.** Call `veriport:triager` and have it follow the "Before the report" section of its role prompt to record in full the suspected bugs reproduced as is, the hard-coded assumptions, and the behavior that contradicts the documentation (`veriport issue new`); each entry has a symptom, evidence and impact.
+2. **Performance evidence.** Confirm that the most recent `veriport bench` was run on the current code; if not, have `veriport:perf` rerun it.
+3. **Advice.** Performance advice is written by `veriport:perf` at the end of each call; the rest is written by `veriport:triager` in the call above (`veriport advice new`).
+4. Run `veriport issue list` and `veriport advice list` and confirm that every entry has evidence or a basis and that there is no "记录不合规" (record not compliant) notice.
+5. **Leave this run's inputs for the next one.** Run `veriport corpus export`: the probe inputs written this time and the diverging inputs reduced by the cross-check are stored in the probe library, so the next port of the same software (with a different model, or by a different person) can import them directly. The library holds only inputs, no answers and no implementation.
 
-你自己也不能替研究者裁决。用户在对话里说了“同意”“按 a 办”，你可以照着往下做，但报告仍然把它算作待裁决，直到他们运行 `veriport decide`；不要让任何角色在记录里写“研究者已裁决”或填研究者的名字。待裁决事项挡住了后面的工作而用户不在时，按队列里写明的默认选项继续，并在账本里注明“按默认选项，未经研究者裁决”。
+How an issue is handled, whether advice that changes results is adopted, whether a difference counts as "acceptable" or "reference defect", and which option is chosen in the decision queue can only be decided by the researcher, who records it by running `veriport decide <id> --decision … --by <name>` in a terminal themselves. Neither you nor any agent may run this command, and do not set about changing the behavior of the reference software.
 
-## 6. 报告
+You cannot rule on the researcher's behalf either. When the user says "agreed" or "go with a" in the conversation, you may proceed accordingly, but the report still counts it as pending until they run `veriport decide`; do not let any role write "ruled by the researcher" in a record or fill in the researcher's name. When a pending decision blocks later work and the user is not present, continue with the default option stated in the queue and note in the ledger "default option taken, not ruled by the researcher".
 
-运行 `veriport report`，把结论、报告开头的指标和“未达标的原因”原样告诉用户，并给出 `validation/REPORT.md` 的路径。不要把“未达标”说成“基本完成”。
+## 6. Report
 
-说结论时带上清单的厚度（报告开头“这个结论有多大份量”那一句）：多少个用例、多少项检查、交叉检验多少份输入、清单之外才发现的差异有几条。同一句“满足契约”，背后的清单可以差好几倍。
+Run `veriport report`, tell the user the verdict, the metrics at the top of the report and "未达标的原因" (reasons the contract is not met) exactly as given, and give the path to `validation/REPORT.md`. Do not describe "未达标" (not met) as "mostly done".
 
-结论是“满足契约”时，说清它的含义：实现与参考软件一致，不等于结果正确。然后用几行说明报告的后三节：
+When stating the verdict, include the thickness of the acceptance list (the sentence "这个结论有多大份量" (how much weight this conclusion carries) at the top of the report): how many cases, how many checks, how many cross-check inputs, and how many differences were found only outside the acceptance list. The same "满足契约" (meets the contract) can rest on acceptance lists that differ several-fold.
 
-- **参考软件自身的问题**：一共几条，几条等研究者决定；把影响科学结果的逐条说一句。
-- **性能证据**：实现比参考软件快多少或慢多少，时间主要花在哪个阶段；与已有的更快实现相比差多少、差在哪个内核。测量机器与契约的目标平台不同时要说出来。
-- **复现之后的建议**：不改变结果的有哪几条；会改变结果、等研究者决定的有哪几条，每条一句话说明收益和代价。
+When the verdict is "满足契约" (meets the contract), make its meaning clear: the implementation agrees with the reference software, which is not the same as the results being correct. Then explain the last three sections of the report in a few lines:
 
-最后告诉用户怎么做决定（第一道关口的 `veriport decide W --decision proceed|stop` 见第 1 节）：`veriport decide R0001 --decision keep|fix|upstream --by 姓名`（参考软件的问题）、`veriport decide A0001 --decision accept|decline --by 姓名`（建议）、`veriport decide F0001 --decision acceptable|reference-defect|bug --by 姓名`（发现的归类）和 `veriport decide Q1 --decision <选项> --by 姓名`（待裁决事项）。报告里“等研究者裁决”的发现要逐条列给用户。决定“改正”之后，那一处不再以参考软件为准，需要研究者给出新的参考结果，再回到里程碑循环。
+- **"参考软件自身的问题" (issues in the reference software itself)**: how many in total, and how many await the researcher's decision; say one sentence about each one that affects scientific results.
+- **"性能证据" (performance evidence)**: how much faster or slower the implementation is than the reference software, and which stage most of the time goes to; how far it is behind existing faster implementations, and in which kernel. Say so when the measurement machine differs from the contract's target platform.
+- **"复现之后的建议" (advice after reproduction)**: which items do not change results; which items change results and await the researcher's decision, with one sentence on the benefit and cost of each.
 
-## 停止条件
+Finally tell the user how to make the decisions (for the worth gate's `veriport decide W --decision proceed|stop` see section 1): `veriport decide R0001 --decision keep|fix|upstream --by <name>` (issues in the reference software), `veriport decide A0001 --decision accept|decline --by <name>` (advice), `veriport decide F0001 --decision acceptable|reference-defect|bug --by <name>` (classification of a finding) and `veriport decide Q1 --decision <option> --by <name>` (pending decisions). List for the user, one by one, the findings the report shows as "等研究者裁决" (awaiting the researcher's ruling). After a "fix" decision, that spot no longer follows the reference software; the researcher has to supply new reference results, and then the work returns to the milestone loop.
 
-出现以下任一情况就停止，停止前一定生成报告：
+## Stop conditions
 
-- 报告结论为“满足契约，待研究者审查”。
-- `veriport worth` 显示“停下”：画像判断不建议重写而研究者没有决定继续，或者研究者决定不重写。
-- 达到 `contract.yaml` 中 `budget` 规定的上限。
-- 剩余工作都在等待 `decisions/queue.md` 中的裁决。
-- `veriport check` 报告已锁定的文件被改动。这时不要尝试修复，直接告诉用户哪些文件被改了。
+Stop when any of the following occurs, and always generate the report before stopping:
 
-## 规则
+- The report's verdict is "满足契约，待研究者审查" (meets the contract, pending researcher review).
+- `veriport worth` shows "停下" (stop): the profile judges the rewrite not recommended and the researcher has not decided to continue, or the researcher has decided not to rewrite.
+- The limit set by `budget` in `contract.yaml` is reached.
+- All remaining work is waiting for rulings in `decisions/queue.md`.
+- `veriport check` reports that locked files were changed. In that case do not try to repair anything; tell the user directly which files were changed.
 
-- 停止条件没有满足就不要结束回合。不要用“接下来我会……”“实现完成后我会继续……”收尾：你可能运行在无人值守的方式下，回合一结束进程就退出，没有人会回来让你继续。角色 Agent 要等它返回再走下一步，不要把它放到后台然后结束。确实要停时，先在账本里写明停在哪一步、下一步是什么，再生成报告。
-- 报告的“未达标的原因”就是待办清单：逐条处理到不能再处理为止。其中“留出数据没有任何检查”意味着验证 Agent 还没有写留出数据的用例和 `validation/holdout-request.md`，让它写；数据本身只能由研究者放到评估方，写好请求后在账本里注明在等研究者。
-- 工具调用被 veriport 的 hook 拒绝时，按提示把工作交给对应的角色，不要换一种方式绕过（例如改用 shell 命令写文件）。
-- 不要运行 `veriport relock`、`veriport evaluate`、`veriport keygen`，不要给 `veriport submit` 加 `--remote` 或 `--ssh`：这些是研究者的操作。
-- `veriport submit` 被评估方拒绝时，把原因原样告诉用户，不要尝试绕过。
-- 给角色 Agent 的任务说明要自成一体：里程碑编号、相关规格文件、相关发现记录的编号。不要转述留出数据的内容给实现 Agent。
-- 不要把一份实现的做法、代码或它 Agent 的汇报转述给另一份实现的 Agent。交叉检验的发现记录可以给：那是参考软件裁决过的事实。
-- 某一级连续三轮没有进展时，把里程碑标为 `blocked`，在账本里写明卡在哪里，继续尝试不依赖它的其他工作，最后在报告中如实反映。
+## Rules
+
+- Do not end the turn until a stop condition is met. Do not close with "Next I will ..." or "I will continue once the implementation is done ...": you may be running unattended, where the process exits as soon as the turn ends and nobody comes back to tell you to continue. Wait for a role agent to return before taking the next step; do not put it in the background and then end. When you really must stop, first write in the ledger which step you stopped at and what the next step is, then generate the report.
+- The report's "未达标的原因" (reasons the contract is not met) is the to-do list: work through it item by item until nothing more can be done. Within it, "留出数据没有任何检查" (holdout data has no checks) means the validator has not yet written the holdout cases and `validation/holdout-request.md`; have it write them. The data itself can only be placed on the evaluator by the researcher; once the request is written, note in the ledger that you are waiting for the researcher.
+- When a tool call is rejected by a veriport hook, hand the work to the corresponding role as the message says; do not work around it another way (for example by writing the file with a shell command instead).
+- Do not run `veriport relock`, `veriport evaluate` or `veriport keygen`, and do not add `--remote` or `--ssh` to `veriport submit`: these are the researcher's operations.
+- When `veriport submit` is rejected by the evaluator, tell the user the reason exactly as given; do not try to work around it.
+- Task descriptions for role agents must be self-contained: milestone id, relevant spec files, ids of the relevant findings. Do not relay the content of the holdout data to the implementer.
+- Do not relay one implementation's approach, its code, or its agent's report to the agent of the other implementation. Cross-check findings may be passed on: those are facts the reference software has ruled on.
+- When a milestone makes no progress for three consecutive rounds, mark the milestone `blocked`, write in the ledger where it is stuck, keep trying other work that does not depend on it, and in the end reflect this truthfully in the report.

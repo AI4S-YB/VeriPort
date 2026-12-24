@@ -1,7 +1,7 @@
 {
   "name": "veriport",
   "version": "0.1.0",
-  "description": "一句话把已有的科学计算软件重写为 Rust：自动画像、起草契约、分角色实现与独立验证，并生成分类清楚的验收报告。",
+  "description": "Rewrite existing scientific computing software in Rust from one sentence: automatic profiling, contract drafting, role-separated implementation and independent verification, and an acceptance report with clearly classified findings.",
   "license": "MIT",
   "keywords": ["bioinformatics", "rust", "verification", "porting"]
 }

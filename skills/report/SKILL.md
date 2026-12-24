@@ -1,20 +1,20 @@
 ---
 name: report
-description: 生成并解读 veriport 项目的验收报告：哪些是 bug，哪些是可接受的差异，哪些需要优化，哪些功能尚未覆盖。用户问“现在进展如何”“能发布了吗”“还有哪些问题”时使用。
+description: Generate and interpret the acceptance report of a veriport project, saying which items are bugs, which are acceptable differences, which need optimization, and which features are not yet covered. Use when the user asks "how is it going", "can it be released" or "what problems remain".
 ---
 
-# 验收报告
+# Acceptance report
 
-1. 运行 `veriport report`，然后读 `validation/REPORT.md`。
-2. 按下面的顺序向用户说明，全部使用报告里的原始数字：
-   - 结论，以及“未达标的原因”中的每一条。
-   - 未分类的差异：有几条，各自卡在哪个阶段。这一项不为零就不能发布。
-   - 未解决的 bug：按严重程度从高到低，说明影响多少条记录、是否改变下游结果。
-   - 待优化项：用时和内存相对参考软件的倍数。
-   - 未覆盖的功能和契约明确排除的功能。
-   - 可接受的差异和参考实现的缺陷：各有几条，依据是什么。
-3. `decisions/queue.md` 中有待裁决事项时，逐条列出并说明每个选项的后果。
+1. Run `veriport report`, then read `validation/REPORT.md`.
+2. Explain to the user in the order below, using only the raw numbers from the report:
+   - The verdict, and every item under "未达标的原因" (reasons the contract is not met).
+   - Untriaged differences: how many there are, and which stage each one is stuck at. If this is not zero, the software cannot be released.
+   - Unresolved bugs: from highest to lowest severity, stating how many records are affected and whether downstream results change.
+   - Optimizations: run time and memory as multiples of the reference software.
+   - Uncovered features and features the contract explicitly excludes.
+   - Acceptable differences and reference defects: how many of each, and on what grounds.
+3. When `decisions/queue.md` has pending decisions, list them one by one and explain the consequences of each option.
 
-报告中标为“记录不合规”的发现，说明它缺什么（通常是把差异归为可接受却没有证据），不要替它补理由。
+For findings the report marks "记录不合规" (record not compliant), say what is missing (usually a difference classified as acceptable without evidence); do not supply the justification for it.
 
-是否发布由用户决定。结论为“满足契约”时也只说“满足契约，待审查”，不要说“可以发布”。
+Whether to release is the user's decision. Even when the verdict is "满足契约" (meets the contract), say only "meets the contract, pending review"; do not say "ready for release".

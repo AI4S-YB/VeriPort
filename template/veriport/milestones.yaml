@@ -1,10 +1,10 @@
-# 里程碑阶梯。上一级验收通过才进入下一级。
-# 每一级必须有自己的参考结果；如果只有最终输出可比，就给参考软件源码加转储语句导出中间状态。
-# 定义在这里，随契约一起锁定；当前状态记在 veriport/state.json。
+# Milestone ladder. The next level is entered only after the previous level has passed acceptance.
+# Every level must have its own reference results; if only the final output can be compared, add dump statements to the reference software's source code to export intermediate state.
+# Defined here and locked together with the contract; the current status is recorded in veriport/state.json.
 milestones:
   - id: M1
     title: ""
-    # 参考结果的来源：最终输出文件，或参考源码中导出的中间状态
+    # Source of the reference results: the final output files, or intermediate state exported from the reference source code
     oracle: ""
-    # 对应 tests/acceptance/ 中的哪些检查
+    # Which checks in tests/acceptance/ this corresponds to
     acceptance: ""

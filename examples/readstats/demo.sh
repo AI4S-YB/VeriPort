@@ -103,7 +103,7 @@ try as "" crosscheck
 echo
 echo "自动建立的发现记录（带缩减后的复现输入）："
 xc=$(grep -l '^source: "crosscheck:' "$P"/validation/findings/F*.md | head -1)
-sed -n '/^## 现象/,/^## 期望/p' "$xc" | sed '$d'
+sed -n '/^## Symptom/,/^## Expected/p' "$xc" | sed '$d'
 repro=$(sed -n 's/^repro: "\(.*\)"/\1/p' "$xc")
 echo "缩减后的输入（$repro/input/reads.fq.gz）："
 gzip -dc "$P/$repro/input/reads.fq.gz"
@@ -125,7 +125,7 @@ step "6  提交独立评估"
 try as "" submit
 echo
 echo "自动建立的发现记录（留出数据上的失败不带具体差异）："
-sed -n '/^## 现象/,/^## 期望/p' "$(ls "$P"/validation/findings/F*.md | tail -1)" | sed '$d'
+sed -n '/^## Symptom/,/^## Expected/p' "$(ls "$P"/validation/findings/F*.md | tail -1)" | sed '$d'
 
 step "7  修掉第二个错误（碱基不分大小写），再次提交"
 as "" tick

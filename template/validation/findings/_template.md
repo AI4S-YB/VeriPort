@@ -5,35 +5,35 @@ title: ""
 class: untriaged
 # open | fixed | accepted
 status: open
-# critical | major | minor | unknown —— 按科学影响排，不按数量排
+# critical | major | minor | unknown — ranked by scientific impact, not by count
 severity: unknown
 milestone: ""
-# 定位到的处理阶段
+# the processing stage it was located in
 stage: ""
-# 受影响的记录数 / 参与比对的记录总数
+# number of affected records / total number of records compared
 affected: 0
 total: 0
-# yes | no | unknown —— 是否改变下游结果（基因计数、变异位点等）
+# yes | no | unknown — whether downstream results change (gene counts, variant sites, etc.)
 downstream: unknown
 dataset: ""
-# 最小复现输入的路径，位于 tests/regression/
+# path of the minimal reproducing input, located in tests/regression/
 repro: ""
-# acceptable 和 reference-defect 算不算数，只看研究者本人运行 veriport decide <编号> 记下的决定；
-# 在那之前按未分类计。这一栏只有一种情况要填：
-#   auto —— 参考软件自身两次运行不一致（只适用于 acceptable），evidence 指向 tests/oracle/ 下两次运行的输出
-# 填别的（包括研究者的姓名）报告都不认。
+# Whether acceptable and reference-defect count depends only on the decision the researcher recorded in person by running veriport decide <id>;
+# until then the finding counts as untriaged. This field is to be filled in in only one case:
+#   auto — two runs of the reference software itself disagree (applies only to acceptable); evidence points to the outputs of the two runs under tests/oracle/
+# Anything else filled in (including the researcher's name) is not recognized by the report.
 decided_by: ""
 evidence: ""
-# 评估器自动建立的记录会填这一项，指向对应的检查；手工建立的留空
+# filled in for records the evaluator creates automatically, pointing to the corresponding check; left empty for records created by hand
 source: ""
 ---
 
-## 现象
+## Symptom
 
-## 期望（参考软件输出）
+## Expected (reference software output)
 
-## 实际（Rust 输出）
+## Actual (Rust output)
 
-## 原因
+## Cause
 
-## 处理
+## Resolution

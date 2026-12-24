@@ -1,8 +1,8 @@
-//! 阶段计数：让程序说清楚每个处理阶段读进多少条记录、输出多少条、因为什么原因丢弃了多少条。
+//! Stage counts: let a program state how many records each processing stage read in, how many it output, and how many it dropped for which reason.
 //!
-//! 评估器运行程序时会设置环境变量 `VERIPORT_TRACE=<文件路径>`，程序结束时把计数写到这个文件，
-//! 评估器再拿它和参考软件的阶段计数逐级比较，找到第一个出现分歧的阶段。
-//! 没有设置这个环境变量时，计数照常进行，只是不写文件。
+//! When the evaluator runs the program it sets the environment variable `VERIPORT_TRACE=<file path>`; when the program ends it writes the counts to that file,
+//! and the evaluator then compares them stage by stage with the reference software's stage counts to find the first diverging stage.
+//! When this environment variable is not set, counting goes on as usual; only the file is not written.
 //!
 //! ```
 //! let trace = veriport_trace::Trace::from_env();
@@ -21,21 +21,21 @@
 //! trace.finish().unwrap();
 //! ```
 //!
-//! 阶段还可以计时，用来回答“时间花在哪个阶段”：
+//! Stages can also be timed, to answer "which stage is the time spent in":
 //!
 //! ```
 //! let trace = veriport_trace::Trace::from_env();
 //! let align = trace.stage("align");
 //! let batch = vec![1u64, 2, 3];
-//! // 给一整批记录计时。不要给单条记录计时：读两次时钟的开销会比处理一条记录还大。
+//! // Time a whole batch of records. Do not time single records: the cost of reading the clock twice would be larger than that of processing one record.
 //! let total: u64 = align.time(|| batch.iter().sum());
 //! assert_eq!(total, 6);
 //! ```
 //!
-//! 多个线程同时在一个阶段里工作时，各线程的用时相加，所以阶段用时之和可以大于程序的总用时。
+//! When several threads work in one stage at the same time, the threads' times are added up, so the sum of the stage times can be larger than the program's total time.
 //!
-//! 约定：每个阶段应满足 `input == output + 各原因丢弃之和`，相邻阶段应满足上一级的
-//! `output` 等于下一级的 `input`。一条记录会展开成多条的阶段用 [`Trace::expanding_stage`] 声明。
+//! Convention: every stage should satisfy `input == output + sum of drops over all reasons`, and adjacent stages should satisfy that the previous stage's
+//! `output` equals the next stage's `input`. A stage in which one record expands into several is declared with [`Trace::expanding_stage`].
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -43,7 +43,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// 评估器通过这个环境变量告诉程序把阶段计数写到哪里。
+/// Through this environment variable the evaluator tells the program where to write the stage counts.
 pub const ENV: &str = "VERIPORT_TRACE";
 
 struct Inner {
@@ -55,45 +55,45 @@ struct Inner {
     dropped: Mutex<BTreeMap<String, u64>>,
 }
 
-/// 一个处理阶段的计数器。可以克隆，可以跨线程使用。
+/// The counters of one processing stage. Can be cloned and used across threads.
 #[derive(Clone)]
 pub struct Stage(Arc<Inner>);
 
 impl Stage {
-    /// 进入这个阶段的记录数。
+    /// Number of records entering this stage.
     pub fn input(&self, n: u64) {
         self.0.input.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// 离开这个阶段、交给下一阶段的记录数。
+    /// Number of records leaving this stage and handed to the next stage.
     pub fn output(&self, n: u64) {
         self.0.output.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// 给一段代码计时，计入这个阶段。按批调用，不要按单条记录调用。
+    /// Times a piece of code and counts it toward this stage. Call it per batch, not per single record.
     pub fn time<R>(&self, work: impl FnOnce() -> R) -> R {
         let _timer = self.timer();
         work()
     }
 
-    /// 开始计时，返回的守卫析构时把经过的时间计入这个阶段。
+    /// Starts timing; when the returned guard is dropped, the elapsed time is counted toward this stage.
     pub fn timer(&self) -> Timer {
         Timer { stage: self.clone(), started: std::time::Instant::now() }
     }
 
-    /// 直接计入一段已经量好的时间。
+    /// Directly counts in a span of time that has already been measured.
     pub fn add_time(&self, elapsed: std::time::Duration) {
         self.0.nanos.fetch_add(elapsed.as_nanos().min(u64::MAX as u128) as u64, Ordering::Relaxed);
     }
 
-    /// 在这个阶段被丢弃的记录数，按原因分别统计。
+    /// Number of records dropped in this stage, counted separately per reason.
     pub fn dropped(&self, reason: &str, n: u64) {
         let mut dropped = self.0.dropped.lock().unwrap_or_else(|e| e.into_inner());
         *dropped.entry(reason.to_string()).or_insert(0) += n;
     }
 }
 
-/// [`Stage::timer`] 返回的守卫。
+/// The guard returned by [`Stage::timer`].
 pub struct Timer {
     stage: Stage,
     started: std::time::Instant,
@@ -105,7 +105,7 @@ impl Drop for Timer {
     }
 }
 
-/// 一次运行的全部阶段。阶段按首次创建的顺序输出。
+/// All stages of one run. Stages are output in the order they were first created.
 pub struct Trace {
     path: Option<PathBuf>,
     stages: Mutex<Vec<Arc<Inner>>>,
@@ -113,7 +113,7 @@ pub struct Trace {
 }
 
 impl Trace {
-    /// 读取 `VERIPORT_TRACE`。未设置时仍可计数，只是 [`Trace::finish`] 不写文件。
+    /// Reads `VERIPORT_TRACE`. When it is not set, counting still works; only [`Trace::finish`] does not write a file.
     pub fn from_env() -> Self {
         Self::to(std::env::var_os(ENV).map(PathBuf::from))
     }
@@ -126,12 +126,12 @@ impl Trace {
         }
     }
 
-    /// 取得名为 `name` 的阶段；同名阶段返回同一个计数器。
+    /// Gets the stage named `name`; stages with the same name return the same counter.
     pub fn stage(&self, name: &str) -> Stage {
         self.get(name, false)
     }
 
-    /// 一条输入会产生多条输出的阶段（例如一条 read 产生多个比对），不参与守恒检查。
+    /// A stage in which one input produces several outputs (e.g. one read produces several alignments); it does not take part in the conservation check.
     pub fn expanding_stage(&self, name: &str) -> Stage {
         self.get(name, true)
     }
@@ -153,7 +153,7 @@ impl Trace {
         Stage(inner)
     }
 
-    /// 当前计数的 JSON 文本。
+    /// The current counts as JSON text.
     pub fn to_json(&self) -> String {
         let stages = self.stages.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = String::from("{\"stages\":[");
@@ -183,7 +183,7 @@ impl Trace {
         out
     }
 
-    /// 写出计数文件。程序正常结束前调用一次；忘记调用时，析构也会写。
+    /// Writes the counts file. Call it once before the program ends normally; if the call is forgotten, the destructor writes it too.
     pub fn finish(&self) -> std::io::Result<()> {
         self.written.store(true, Ordering::Relaxed);
         match &self.path {

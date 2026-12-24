@@ -1235,7 +1235,7 @@ fn record_finding(
     for (path, diff) in &example.diffs {
         body += &format!("`{path}`：{diff}\n\n");
     }
-    text = text.replacen("## 现象\n", &format!("## 现象\n\n{}", body.trim_end().to_string() + "\n"), 1);
+    text = crate::findings::under_symptom(&text, &body);
     fs::write(&path, text)?;
     Ok(path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default())
 }

@@ -1,6 +1,6 @@
-# 待裁决队列
+# Decision queue
 
-需要研究者决定的科学定义和争议。Agent 只能追加，不能自行裁决。
+Scientific definitions and disputes that need the researcher's decision. Agents may only append and cannot rule on their own.
 
-| 编号 | 问题 | 选项 | 相关发现 | 提出时间 |
+| ID | Question | Options | Related findings | Raised at |
 |---|---|---|---|---|

@@ -1,5 +1,5 @@
 # specs
 
-算法、文件格式和统计定义的规格说明，由规格 Agent 根据论文和参考源码整理。
+Specs of algorithms, file formats and statistical definitions, compiled by the spec-writer from the papers and the reference source code.
 
-每份规格都要回答：复现的是论文中的算法、参考软件的实际行为，还是另行定义的行为。三者不一致时，在 `decisions/queue.md` 提请研究者裁决。
+Every spec must answer: is what gets reproduced the algorithm in the paper, the actual behavior of the reference software, or a behavior defined separately? When the three disagree, raise it in `decisions/queue.md` for the researcher's ruling.

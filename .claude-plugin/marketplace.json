@@ -5,7 +5,7 @@
     {
       "name": "veriport",
       "source": "./",
-      "description": "一句话把已有的科学计算软件可验证地重写为 Rust"
+      "description": "Verifiably rewrite existing scientific computing software in Rust from one sentence"
     }
   ]
 }

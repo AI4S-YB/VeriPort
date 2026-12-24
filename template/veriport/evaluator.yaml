@@ -1,12 +1,12 @@
-# 独立评估环境。由研究者填写，随契约一起锁定，任何 Agent 不得修改。
-# 可以把常用配置放在 ~/.config/veriport/evaluator.yaml，veriport init 会自动带入。
+# Independent evaluation environment. Filled in by the researcher and locked together with the contract; no agent may modify it.
+# Commonly used settings can be kept in ~/.config/veriport/evaluator.yaml; veriport init brings them in automatically.
 
-# 受信任的评估方公钥（在评估方运行 veriport keygen 得到）。只有这些密钥签名的结果才算独立评估。
+# Trusted public keys of the evaluator (obtained by running veriport keygen on the evaluator's side). Only results signed by these keys count as independent evaluation.
 public_keys: []
 
-# 评估服务器的 SSH 地址，例如 eval@10.0.0.8。留空表示评估方是本机上的另一个目录。
+# SSH address of the evaluation server, e.g. eval@10.0.0.8. Empty means the evaluator is another directory on this machine.
 ssh: ""
 
-# 评估方保存验收证据和留出数据的目录。{project} 会替换成项目目录名。
-# 这个目录应当在 Agent 的工作目录之外。
+# Directory where the evaluator keeps the acceptance evidence and the holdout data. {project} is replaced with the project directory name.
+# This directory should be outside the agents' working directory.
 remote: ""

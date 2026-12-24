@@ -1,3 +1,3 @@
-# 进度账本
+# Progress ledger
 
-只追加，不修改。每轮迭代一条：时间、里程碑、做了什么、验收结果、下一步。
+Append-only, never modified. One entry per iteration: time, milestone, what was done, acceptance result, next step.

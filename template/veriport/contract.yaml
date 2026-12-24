@@ -1,79 +1,79 @@
-# 契约：把用户的一句话展开成可度量的完成定义。
-# 由规格 Agent 根据 veriport/profile.md 起草；批准并锁定后，任何 Agent 不得修改。
+# Contract: expands the user's one-sentence request into a measurable definition of done.
+# Drafted by the spec-writer from veriport/profile.md; once approved and locked, no agent may modify it.
 version: 1
 
-# 用户的原话
+# The user's request, verbatim
 request: ""
 
 reference:
   name: ""
-  version: ""        # 精确版本号或 commit
-  source: ""         # 源码地址
-  license: ""        # 许可证，以及移植需要履行的义务
-  lines: 0           # 参考软件的代码行数（不含空行和注释），画像里数出来的；验收清单的厚度拿它当分母
-  build: ""          # 构建命令
-  run: ""            # 典型运行命令
+  version: ""        # exact version number or commit
+  source: ""         # source code location
+  license: ""        # license, and the obligations a port has to fulfil
+  lines: 0           # lines of code in the reference software (excluding blank lines and comments), counted in the profile; the denominator for the thickness of the acceptance list
+  build: ""          # build command
+  run: ""            # typical run command
 
-# 值不值得重写不写在这里：由画像 Agent 运行 veriport worth set 记在 veriport/worth.json，
-# 结论由工具按事实推出，批准时随契约一起锁定。不建议重写时契约批准不了，除非研究者决定继续。
+# Whether the rewrite is worth doing is not written here: the profiler records it in veriport/worth.json by running veriport worth set,
+# the tool derives the conclusion from the facts, and it is locked together with the contract at approval. When the rewrite is not recommended, the contract cannot be approved unless the researcher decides to proceed.
 
 target:
   language: rust
   crate: ""
 
 scope:
-  # 纳入范围的子命令、模式和参数；详细阶梯见 veriport/milestones.yaml
+  # subcommands, modes and options in scope; for the detailed ladder see veriport/milestones.yaml
   included: []
-  # 明确排除的功能，会出现在报告的“未覆盖”一节
+  # explicitly excluded features; they appear in the report's “未覆盖” (uncovered) section
   excluded: []
-  # 参考软件命令行参数总数，作为覆盖率的分母
+  # total number of the reference software's command-line options, the denominator for coverage
   options_total: 0
 
 determinism:
-  # 为了可复现而固定的参数，例如 bwa mem 的 -K
+  # options pinned for reproducibility, e.g. -K of bwa mem
   pinned: []
-  # 参考软件自身两次运行就不一致的输出或字段，每项附证据路径
+  # outputs or fields that already differ between two runs of the reference software itself; each entry carries a path to the evidence
   nondeterministic: []
 
-# 需要比对的每一种输出
+# every kind of output that has to be compared
 outputs:
   - name: ""
     path: ""
     compare: exact       # exact | sorted | numeric
-    tolerance: 0         # 仅 numeric 使用；哪些量允许误差必须在 decisions/ 中说明理由
+    tolerance: 0         # used only by numeric; which quantities are allowed an error must be justified in decisions/
     note: ""
 
 datasets:
-  dev: []       # 位于 tests/fixtures/，实现 Agent 可见
-  holdout: []   # 位于 holdout/，实现 Agent 不可见
+  dev: []       # located in tests/fixtures/, visible to the implementer
+  holdout: []   # located in holdout/, not visible to the implementer
 
-# 验收阈值。veriport report 读取这一节来给出结论。一致率、用时和内存由评估器测量，不由 Agent 填写。
+# Acceptance thresholds. veriport report reads this section to reach its verdict. Concordance, time and memory are measured by the evaluator, not filled in by an agent.
 acceptance:
-  holdout_concordance: 1.0   # 留出数据上与参考结果一致的记录比例，不得低于
+  holdout_concordance: 1.0   # fraction of records on holdout data that agree with the reference results; must not be lower than this
   max_open_bugs: 0
   max_untriaged: 0
-  time_ratio: 1.0            # Rust 用时 / 参考软件用时，不得高于
-  memory_ratio: 1.0          # Rust 峰值内存 / 参考软件峰值内存，不得高于
-  require_independent: true  # 必须有独立评估环境签名的结果才算达标（见 veriport/evaluator.yaml）
-  require_crosscheck: false  # 必须对当前代码做过交叉检验才算达标（veriport crosscheck）；有预算写第二份实现时打开
-  # 验收清单的厚度下限。“满足契约”只说明通过了清单里的每一项，清单薄，这句话就轻；
-  # 下限写在这里，随契约一起锁定，写清单的 Agent 不能事后调低。0 表示不设。
-  # 由规格 Agent 根据画像填写：范围内每个参数、每种输入情形、每条错误路径至少对应一个用例。
+  time_ratio: 1.0            # Rust time / reference software time; must not be higher than this
+  memory_ratio: 1.0          # Rust peak memory / reference software peak memory; must not be higher than this
+  require_independent: true  # the contract is met only with a result signed by the independent evaluation environment (see veriport/evaluator.yaml)
+  require_crosscheck: false  # the contract is met only if the current code has been cross-checked (veriport crosscheck); turn on when there is budget to write a second implementation
+  # Lower bounds for the thickness of the acceptance list. “满足契约” (meets the contract) only says that every item on the list passed; if the list is thin, that statement carries little weight;
+  # the lower bounds are written here and locked together with the contract, so the agent writing the list cannot lower them afterwards. 0 means not set.
+  # Filled in by the spec-writer from the profile: every option in scope, every kind of input situation and every error path corresponds to at least one case.
   thickness:
-    min_cases: 0               # 验收用例数（不含留出）
-    min_error_cases: 0         # 预期以非零状态退出的用例数；参考软件出错时也返回 0 的，填 0
-    min_holdout_cases: 0       # 留出用例数
-    min_checks: 0              # 评估器实际运行的检查项数（五层合计）
-    min_crosscheck_inputs: 0   # 针对当前代码做过交叉检验的输入份数
+    min_cases: 0               # number of acceptance cases (excluding holdout)
+    min_error_cases: 0         # number of cases expected to exit with a non-zero status; if the reference software returns 0 even on errors, enter 0
+    min_holdout_cases: 0       # number of holdout cases
+    min_checks: 0              # number of checks the evaluator actually runs (total over the five layers)
+    min_crosscheck_inputs: 0   # number of inputs cross-checked against the current code
 
-# 性能条件：time_ratio 和 memory_ratio 在什么条件下比。由规格 Agent 根据画像的“性能画像”一节填写。
+# Performance conditions: under what conditions time_ratio and memory_ratio are compared. Filled in by the spec-writer from the "Performance profile" section of the profile.
 performance:
-  platform: ""               # 目标平台和指令集，例如 "x86-64 AVX2，Linux"。计入报告的数字在评估方的机器上测
-  threads: 1                 # 比较用时所用的线程数
-  dataset: ""                # 用来比较用时的数据集；要大到参考软件运行数十秒以上，否则比的是启动开销
-  prior_art: []              # 已有的更快实现，每项写名称、版本、输出是否与参考软件一致。性能 Agent 的对照，不计入验收
-  allowed_result_changes: [] # 允许改变结果的优化。默认为空：任何优化都不得改变输出
+  platform: ""               # target platform and instruction set, e.g. "x86-64 AVX2, Linux". The numbers that count in the report are measured on the evaluator's machine
+  threads: 1                 # number of threads used when comparing time
+  dataset: ""                # dataset used for comparing time; it must be large enough that the reference software runs for tens of seconds or more, otherwise what is compared is startup overhead
+  prior_art: []              # existing faster implementations; each entry gives name, version, and whether the output agrees with the reference software. A comparison point for the perf agent, not counted toward acceptance
+  allowed_result_changes: [] # optimizations allowed to change results. Empty by default: no optimization may change the output
 
 budget:
-  max_iterations: 0          # 0 表示不限
+  max_iterations: 0          # 0 means unlimited
   max_cost_usd: 0

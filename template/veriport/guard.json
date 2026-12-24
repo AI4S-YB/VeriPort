@@ -20,50 +20,50 @@
       "paths": ["src/**", "vendor/**", "Cargo.toml", "Cargo.lock", "tests/unit/**", "tests/acceptance/**", "specs/**"],
       "deny": ["write"],
       "roles": ["main"],
-      "reason": "主会话只负责调度，实现和验收检查分别交给对应的角色 Agent"
+      "reason": "The main session only does the scheduling; the implementation and the acceptance checks are each handed to the corresponding role agent"
     },
     {
       "paths": ["tests/oracle/**", "veriport/lock.json", "veriport/guard.json"],
       "deny": ["write"],
       "roles": ["*"],
-      "reason": "参考结果、锁文件和防护规则不能用编辑工具写入：参考结果必须来自真实运行参考软件，防护规则只能由研究者修改"
+      "reason": "Reference results, the lock file and the guard rules cannot be written with editing tools: reference results must come from actually running the reference software, and the guard rules may only be modified by the researcher"
     },
     {
       "paths": ["validation/attestations/**", "validation/crosscheck/**", "benchmarks/runs/**", "validation/metrics.json", "veriport/evaluator.yaml", "veriport/events.jsonl", "veriport/shadow.json", "veriport/worth.json", "decisions/rulings.json", "vendor/veriport-trace/**"],
       "deny": ["write"],
       "roles": ["*"],
-      "reason": "度量结果只能由工具产生（veriport eval / veriport submit / veriport crosscheck / veriport bench），评估方配置只能由研究者填写，重写价值的评估只能由画像 Agent 运行 veriport worth set 记录，研究者的决定只能由研究者运行 veriport decide 记录，阶段计数库不能改"
+      "reason": "Measurements may only be produced by the tool (veriport eval / veriport submit / veriport crosscheck / veriport bench); the evaluator configuration may only be filled in by the researcher; the assessment of whether the rewrite is worth doing may only be recorded by the profiler running veriport worth set; the researcher's decisions may only be recorded by the researcher running veriport decide; the stage counts library must not be changed"
     },
     {
       "paths": ["veriport/contract.yaml", "veriport/milestones.yaml"],
       "deny": ["write"],
       "roles": ["*"],
       "when_locked": true,
-      "reason": "契约已批准并锁定，修改需要研究者运行 veriport relock"
+      "reason": "The contract has been approved and locked; modifying it requires the researcher to run veriport relock"
     },
     {
       "paths": ["specs/**", "tests/acceptance/**", "tests/fixtures/**", "tests/regression/**", "validation/**"],
       "deny": ["write"],
       "roles": ["implementer", "perf"],
-      "reason": "写实现的 Agent 不能修改规格、验收检查和验证记录"
+      "reason": "Agents that write the implementation cannot modify the specs, the acceptance checks or the validation records"
     },
     {
       "paths": ["holdout/**"],
       "deny": ["read", "write"],
       "roles": ["implementer", "perf"],
-      "reason": "留出数据对写实现的 Agent 不可见"
+      "reason": "Holdout data is not visible to agents that write the implementation"
     },
     {
       "paths": ["src/**", "vendor/**", "tests/unit/**"],
       "deny": ["write"],
       "roles": ["profiler", "spec-writer", "validator", "triager"],
-      "reason": "只有实现 Agent 和性能 Agent 可以修改 Rust 实现"
+      "reason": "Only the implementer and the perf agent may modify the Rust implementation"
     },
     {
       "paths": ["Cargo.toml", "Cargo.lock"],
       "deny": ["write"],
       "roles": ["profiler", "spec-writer", "triager"],
-      "reason": "构建配置只能由实现 Agent、性能 Agent 和验证 Agent 修改"
+      "reason": "The build configuration may only be modified by the implementer, the perf agent and the validator"
     }
   ]
 }

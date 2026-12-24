@@ -1,19 +1,19 @@
 # holdout
 
-留出数据及其参考输出，用来度量开发过程中没见过的数据上的一致率。
+Holdout data and its reference output, used to measure concordance on data not seen during development.
 
-使用独立评估环境时（见 `veriport/evaluator.yaml`），留出数据不放在这里，而是由研究者直接放到评估方的
-`holdout/` 目录，并在那里用 `veriport capture` 采集参考结果。开发机上的这个目录保持为空。
-提交评估时不会带上这个目录，评估方也拒绝接收提交方送来的留出数据。
+When an independent evaluation environment is used (see `veriport/evaluator.yaml`), the holdout data is not kept here; the researcher puts it directly into the evaluator's
+`holdout/` directory and collects the reference results there with `veriport capture`. This directory on the development machine stays empty.
+A submission for evaluation does not carry this directory along, and the evaluator also refuses to accept holdout data sent by the submitting side.
 
-实现 Agent 和性能 Agent 不可读取本目录。留出数据上的失败只回传数量和首个分歧阶段，不回传内容。
+The implementer and the perf agent may not read this directory. For failures on holdout data only the count and the first diverging stage are sent back, not the content.
 
-约定的布局（评估方的目录里）：
+The agreed layout (in the evaluator's directory):
 
 ```
-holdout/<数据名>/…            输入。目录里的所有文件都会复制给被评估的程序，只放输入本身
-holdout/oracle/<用例>/…       参考结果，由 veriport capture 产生
-holdout/PROVENANCE.md         数据的来历和生成参数
+holdout/<dataset>/…           inputs. All files in the directory are copied to the program under evaluation; put only the inputs themselves here
+holdout/oracle/<case>/…       reference results, produced by veriport capture
+holdout/PROVENANCE.md         where the data comes from and the generation parameters
 ```
 
-验证 Agent 在 `validation/holdout-request.md` 里写明每份数据的要求和采集命令；用例里的路径必须与之完全一致。
+The validator states the requirements and the capture command for each dataset in `validation/holdout-request.md`; the paths in the cases must match it exactly.

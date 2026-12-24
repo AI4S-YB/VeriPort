@@ -1,16 +1,16 @@
 # oracle
 
-参考软件的真实输出。只能由 `veriport capture` 产生，不得用编辑工具写入：
+Real output of the reference software. May only be produced by `veriport capture` and must not be written with editing tools:
 
 ```
-veriport capture --input tests/fixtures/dev-small --out tests/oracle/dev-small -- <参考软件的命令> {input} {out}
+veriport capture --input tests/fixtures/dev-small --out tests/oracle/dev-small -- <reference software command> {input} {out}
 ```
 
-每次采集生成一个新目录，包含输出文件和 `RUN.json`（完整命令、采集时间、用时和峰值内存）。
-参考软件如果加了转储语句，可以把各阶段的记录数按 `veriport-trace` 的格式写到环境变量 `VERIPORT_TRACE`
-指向的文件，它会保存为同一目录下的 `stages.json`。采集后运行 `veriport seal` 封存。
+Each capture generates a new directory containing the output files and `RUN.json` (full command, capture time, time taken and peak memory).
+If dump statements have been added to the reference software, it can write the record counts of each stage, in the `veriport-trace` format, to the file that the environment variable `VERIPORT_TRACE`
+points to, and it is saved as `stages.json` in the same directory. After capturing, run `veriport seal` to seal.
 
-`capture` 还会把参考软件的标准输出、标准错误和退出码存为同一目录下的 `stdout.txt`、`stderr.txt`、
-`exit_code.txt`。参考软件在某份输入上本来就该报错退出时，加 `--expect-exit <退出码>`；退出码不符时不保存任何结果。
-`{input}` 和 `{out}` 会替换成加了引号的绝对路径。参考软件自己处理不了带空格的路径时，
-在命令里先 `cd` 再用相对路径。
+`capture` also saves the reference software's standard output, standard error and exit code as `stdout.txt`, `stderr.txt` and
+`exit_code.txt` in the same directory. When the reference software is supposed to exit with an error on some input, add `--expect-exit <exit-code>`; when the exit code does not match, no result is saved.
+`{input}` and `{out}` are replaced with quoted absolute paths. When the reference software itself cannot handle paths with spaces,
+`cd` first in the command and then use relative paths.

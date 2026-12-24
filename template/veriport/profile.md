@@ -1,86 +1,86 @@
-# 参考软件画像
+# Reference software profile
 
-由画像 Agent 在起草契约之前填写。每一项都要来自实际操作，不要凭记忆写。
+Filled in by the profiler before the contract is drafted. Every item must come from actually doing it; do not write from memory.
 
-## 基本信息
+## Basic information
 
-- 名称、版本、commit：
-- 源码地址：
-- 许可证及移植义务：
-- 语言与代码规模（文件数、行数）：
+- Name, version, commit:
+- Source code location:
+- License and porting obligations:
+- Language and code size (number of files, number of lines):
 
-## 重写的价值
+## Value of the rewrite
 
-值得重写的是效率低的，或者没人维护的。一个工具在持续维护、性能本来就很高，或者已经有一份在维护的更快实现，就没有必要重写。
-这是流程的第一道关口，在做其余画像之前先过。每一项都要有出处（仓库页面、发布记录、自己的测量）。
+What is worth rewriting is software that is inefficient, or that nobody maintains. A tool that is continuously maintained and already performs very well, or that already has a maintained faster implementation, does not need to be rewritten.
+This is the worth gate, the first gate of the workflow; pass it before doing the rest of the profile. Every item must have a source (repository page, release notes, your own measurements).
 
-| 方面 | 事实 | 出处 |
+| Aspect | Facts | Source |
 |---|---|---|
-| 最近一次发布 / 最近一次提交 | | |
-| 未关闭的 issue 和 PR，最近有没有人回应 | | |
-| 语言和运行环境（是否依赖已停止维护的版本或库） | | |
-| 能否在现在的系统上直接构建、安装 | | |
-| 效率：是否单线程、是否解释执行、内存是否随输入线性增长 | | |
-| 有没有已经在维护的更快实现（有的话，为什么还要重写） | | |
+| Latest release / latest commit | | |
+| Open issues and PRs, and whether anyone has responded recently | | |
+| Language and runtime environment (whether it depends on versions or libraries that are no longer maintained) | | |
+| Whether it can be built and installed directly on a current system | | |
+| Efficiency: whether it is single-threaded, whether it is interpreted, whether memory grows linearly with the input | | |
+| Whether there is a faster implementation that is already being maintained (if so, why rewrite anyway) | | |
 
-填完后把事实交给工具，结论由它推出（不要自己写“值得”）：
+After filling this in, hand the facts to the tool, which derives the conclusion (do not write "worth rewriting" yourself):
 
 ```
 veriport worth set --maintenance active|stale|abandoned --maintenance-evidence "…" \
-                   --efficiency low|adequate|high --efficiency-evidence "…" [--alternative "名称：出处"]
+                   --efficiency low|adequate|high --efficiency-evidence "…" [--alternative "name: source"]
 ```
 
-`veriport worth` 的输出（结论和关口状态）：
+Output of `veriport worth` (conclusion and gate status):
 
-## 构建与运行
+## Build and run
 
-- 构建命令（已在本机验证）：
-- 典型运行命令：
-- 运行所需资源（内存、磁盘、时间）：
+- Build command (verified on this machine):
+- Typical run command:
+- Resources needed to run (memory, disk, time):
 
-## 输入与输出
+## Inputs and outputs
 
-| 文件 | 方向 | 格式 | 说明 |
+| File | Direction | Format | Description |
 |---|---|---|---|
 
-## 命令行参数
+## Command-line options
 
-完整列表，作为覆盖率的分母。标出哪些影响结果，哪些只影响性能或日志。
+The complete list, as the denominator for coverage. Mark which ones affect results and which only affect performance or logging.
 
-| 参数 | 默认值 | 影响结果 | 说明 |
+| Option | Default | Affects results | Description |
 |---|---|---|---|
 
-## 不确定性探测
+## Nondeterminism probe
 
-同一输入至少运行以下组合，逐个输出文件比较，把结果写在这里，原始输出存入 `tests/oracle/_determinism/`。
+Run the same input with at least the following combinations, compare output file by output file, write the results here, and store the raw output in `tests/oracle/_determinism/`.
 
-| 对比 | 一致的输出 | 不一致的输出及字段 |
+| Comparison | Outputs that agree | Outputs that disagree, and the fields |
 |---|---|---|
-| 相同参数重复运行两次 | | |
-| 线程数 1 对比 N | | |
-| 不同随机种子（如适用） | | |
+| Same options, run twice | | |
+| Thread count 1 versus N | | |
+| Different random seeds (if applicable) | | |
 
-需要固定哪些参数才能复现：
+Which options need to be pinned for the results to be reproducible:
 
-## 内部阶段
+## Internal stages
 
-处理流程分为哪些阶段，各阶段的中间状态是什么，在源码的哪个位置可以导出。
+Which stages the processing flow is divided into, what the intermediate state of each stage is, and where in the source code it can be exported.
 
-| 阶段 | 源码位置 | 可导出的中间状态 |
-|---|---|---|
-
-## 性能画像
-
-测量条件：机器、指令集、线程数、数据集、完整命令。
-
-| 阶段或内核 | 占总用时 | 等内存还是算得多（依据的计数器） |
+| Stage | Source code location | Exportable intermediate state |
 |---|---|---|
 
-已有的更快实现：
+## Performance profile
 
-| 名称和版本 | 快多少（出处） | 在哪个内核上做了什么 | 输出与参考软件是否一致 | 许可证 |
+Measurement conditions: machine, instruction set, thread count, dataset, full command.
+
+| Stage or kernel | Share of total time | Waiting on memory or computing a lot (the counters this is based on) |
+|---|---|---|
+
+Existing faster implementations:
+
+| Name and version | How much faster (source) | What it did on which kernel | Whether the output agrees with the reference software | License |
 |---|---|---|---|---|
 
-## 已知的特殊行为
+## Known special behaviors
 
-文档、issue 或源码注释中提到的历史兼容行为、已知 bug、未定义行为。
+Historical compatibility behaviors, known bugs and undefined behavior mentioned in the documentation, issues or source code comments.

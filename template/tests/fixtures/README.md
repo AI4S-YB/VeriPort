@@ -1,3 +1,3 @@
 # fixtures
 
-开发用输入数据。每个数据集附 `SOURCE.md`，写明来源、构建命令和 sha256。
+Input data for development. Every dataset comes with a `SOURCE.md` stating its origin, build command and sha256.

@@ -360,6 +360,17 @@ pub fn create(project: &Project, title: &str, class: Class) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// 发现记录里“现象”一节的标题。模板改成英文之前建立的项目里是中文，两种都认。
+const SYMPTOM_HEADINGS: [&str; 2] = ["## Symptom\n", "## 现象\n"];
+
+/// 把一段说明写到“现象”一节的标题下面；找不到这个标题时原样返回。
+pub(crate) fn under_symptom(text: &str, body: &str) -> String {
+    match SYMPTOM_HEADINGS.into_iter().find(|heading| text.contains(heading)) {
+        Some(heading) => text.replacen(heading, &format!("{heading}\n{}\n", body.trim_end()), 1),
+        None => text.to_string(),
+    }
+}
+
 /// 改写文件头里的一个字段；模板里没有这个字段时补在 `id` 之后。
 pub(crate) fn set_field(text: &str, key: &str, value: &str) -> String {
     let prefix = format!("{key}:");
@@ -432,7 +443,7 @@ pub fn sync_from_eval(project: &Project, outcome: &EvalOutcome) -> Result<Sync> 
         } else {
             result.detail.clone()
         };
-        text = text.replacen("## 现象\n", &format!("## 现象\n\n由评估器自动记录。{detail}\n"), 1);
+        text = under_symptom(&text, &format!("由评估器自动记录。{detail}"));
         fs::write(&path, text)?;
         sync.created.push(path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
     }
