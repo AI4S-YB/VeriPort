@@ -9,6 +9,7 @@
 //! - **启动和查看**：进程脱离界面运行，逐条消息记在工作目录的 `.veriport-runs/` 下；
 //!   可以列出、查看最近在做什么、停止。只停止从这里启动的进程。
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -558,6 +559,9 @@ pub fn projects(workdir: &Path) -> Vec<PathBuf> {
 pub struct Progress {
     /// 最近在做什么：模型说的话和它调用的工具，最新的在后。
     pub recent: Vec<String>,
+    /// `recent` 里每一行是谁说的，与它等长：`main`、角色名（`profiler` 等）、
+    /// 分不清是哪个角色时是 `agent`；不属于任何角色的行（未获许可）为空。
+    pub who: Vec<String>,
     /// 结束时 Claude Code 给出的汇总（回合数、用时、是否出错）。
     pub result: Option<String>,
     /// 出错信息的最后几行。
@@ -591,14 +595,40 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
+/// 记录里出现过的角色调度：Agent 工具调用的编号 → 角色名（去掉插件前缀）。
+/// 角色 Agent 的每条消息都带着这个编号，据此知道是哪个角色在说话。
+fn roles_in(text: &str) -> BTreeMap<String, String> {
+    let mut roles = BTreeMap::new();
+    for line in text.lines().filter(|line| line.contains("\"subagent_type\"")) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let blocks = value.pointer("/message/content").and_then(|content| content.as_array());
+        for block in blocks.into_iter().flatten() {
+            let role = block.pointer("/input/subagent_type").and_then(|role| role.as_str());
+            if let (Some(id), Some(role)) = (block.get("id").and_then(|id| id.as_str()), role) {
+                roles.insert(id.to_string(), role.rsplit(':').next().unwrap_or(role).to_string());
+            }
+        }
+    }
+    roles
+}
+
 /// 把一行 stream-json 变成一句人能看的话；不值得显示的返回空。
 pub fn describe(line: &str) -> Option<String> {
+    describe_as(line, &BTreeMap::new()).map(|(_, text)| text)
+}
+
+/// 同 [`describe`]，并说出这一行是谁说的（见 [`Progress::who`]）。
+pub fn describe_as(line: &str, roles: &BTreeMap<String, String>) -> Option<(String, String)> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    match value.get("type")?.as_str()? {
+    let text = match value.get("type")?.as_str()? {
         "assistant" => {
-            let who = match value.get("parent_tool_use_id") {
-                Some(parent) if !parent.is_null() => "角色 Agent",
-                _ => "主会话",
+            let key = match value.get("parent_tool_use_id").and_then(|parent| parent.as_str()) {
+                None => "main",
+                Some(parent) => roles.get(parent).map(String::as_str).unwrap_or("agent"),
+            };
+            let who = match key {
+                "agent" => "角色 Agent".to_string(),
+                key => crate::events::actor_label(key),
             };
             let mut parts = Vec::new();
             for block in value.pointer("/message/content")?.as_array()? {
@@ -617,42 +647,63 @@ pub fn describe(line: &str) -> Option<String> {
                 }
             }
             parts.retain(|part| !part.trim().is_empty());
-            (!parts.is_empty()).then(|| format!("{who}　{}", parts.join("　｜　")))
+            if parts.is_empty() {
+                return None;
+            }
+            return Some((key.to_string(), format!("{who}　{}", parts.join("　｜　"))));
         }
         // 试运行模式下命令得不到许可：让用户看到流程为什么不往下走。
         "system" if value.get("subtype").and_then(|kind| kind.as_str()) == Some("permission_denied") => {
             let tool = value.get("tool_name").and_then(|name| name.as_str()).unwrap_or("工具");
             let message = value.get("message").and_then(|text| text.as_str()).unwrap_or_default();
-            Some(format!("未获许可　{tool}：{}", clip(message, 110)))
+            format!("未获许可　{tool}：{}", clip(message, 110))
         }
         "result" => {
             let turns = value.get("num_turns").and_then(|turns| turns.as_u64()).unwrap_or(0);
             let minutes = value.get("duration_ms").and_then(|ms| ms.as_f64()).unwrap_or(0.0) / 60000.0;
             let failed = value.get("is_error").and_then(|flag| flag.as_bool()).unwrap_or(false);
             let text = value.get("result").and_then(|text| text.as_str()).unwrap_or_default();
-            Some(format!(
+            format!(
                 "{}，{turns} 个回合，{minutes:.1} 分钟：{}",
                 if failed { "出错结束" } else { "结束" },
                 clip(text, 160)
-            ))
+            )
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some((String::new(), text))
 }
 
 pub fn progress(log: &Path, errors: &Path) -> Progress {
     let (text, bytes) = tail(log, TAIL_BYTES);
     let mut progress = Progress { bytes, ..Default::default() };
+    let mut roles = roles_in(&text);
+    // 角色干得久了，调度它的那一行早已不在末尾这一段里：这时才把整份记录过一遍，只解析提到调度的行。
+    let unknown = text.lines().any(|line| {
+        line.split_once("\"parent_tool_use_id\":\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .is_some_and(|(parent, _)| !roles.contains_key(parent))
+    });
+    if unknown && bytes > TAIL_BYTES {
+        if let Ok(file) = fs::File::open(log) {
+            let lines = std::io::BufRead::lines(std::io::BufReader::new(file)).map_while(Result::ok);
+            for line in lines.filter(|line| line.contains("\"subagent_type\"")) {
+                roles.extend(roles_in(&line));
+            }
+        }
+    }
     for line in text.lines() {
-        let Some(described) = describe(line) else { continue };
+        let Some((who, described)) = describe_as(line, &roles) else { continue };
         if line.contains("\"type\":\"result\"") {
             progress.result = Some(described);
         } else {
             progress.recent.push(described);
+            progress.who.push(who);
         }
     }
     let keep = progress.recent.len().saturating_sub(RECENT);
     progress.recent.drain(..keep);
+    progress.who.drain(..keep);
     let (stderr, _) = tail(errors, 4096);
     progress.errors = stderr.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
     progress
@@ -699,9 +750,16 @@ mod tests {
     #[test]
     fn stream_lines_become_readable_activity() {
         let tool = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"先看  画像"},{"type":"tool_use","name":"Bash","input":{"command":"veriport worth"}}]}}"#;
-        assert_eq!(describe(tool).unwrap(), "主会话　先看 画像　｜　Bash：veriport worth");
+        assert_eq!(describe(tool).unwrap(), "监督者　先看 画像　｜　Bash：veriport worth");
         let sub = r#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"specs/01.md"}}]}}"#;
         assert!(describe(sub).unwrap().starts_with("角色 Agent"));
+        // 记录里有这次调度时，知道是哪个角色在说话；嵌套调度也一样。
+        let delegate = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Agent","input":{"subagent_type":"veriport:profiler","description":"画像"}}]}}"#;
+        let roles = roles_in(&format!("{delegate}\n{sub}"));
+        assert_eq!(describe_as(delegate, &roles).unwrap().0, "main");
+        let (who, text) = describe_as(sub, &roles).unwrap();
+        assert_eq!(who, "profiler");
+        assert!(text.starts_with("画像 Agent　Read"), "{text}");
         let done = r#"{"type":"result","is_error":false,"num_turns":12,"duration_ms":90000,"result":"满足契约"}"#;
         assert_eq!(describe(done).unwrap(), "结束，12 个回合，1.5 分钟：满足契约");
         assert!(describe(r#"{"type":"system","subtype":"init"}"#).is_none());

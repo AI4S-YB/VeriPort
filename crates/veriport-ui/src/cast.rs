@@ -1,0 +1,360 @@
+//! 角色的形象：每个角色一种颜色、一个 12×12 的像素头像、一个外号和一句话的职责。
+//!
+//! 头像直接画在画布上，不依赖图片文件。六个角色 Agent 和监督者是机器人，头上的东西说明它干什么；
+//! 研究者是唯一的人；评估方是一把锁，因为它在 Agent 够不着的地方；终端是一块屏幕。
+
+use gpui::{canvas, div, point, prelude::*, px, rgb, size, Bounds, Div, FontWeight};
+use veriport_core::events::Event;
+
+/// 头像的边长，格。
+const GRID: usize = 12;
+
+pub struct Persona {
+    /// 事件里的角色名；`researcher`、`evaluator`、`agent` 是界面自己加的。
+    pub key: &'static str,
+    pub name: &'static str,
+    pub nick: &'static str,
+    pub duty: &'static str,
+    pub color: u32,
+    /// 每个字符一格：`.` 透明，`#` 轮廓，`o` 角色色，`+` 角色色的浅色，`w` 白，`y` 黄，`r` 红，
+    /// `G` 绿，`s` 肤色，`m` 金属灰。
+    sprite: [&'static str; GRID],
+}
+
+pub const CAST: [Persona; 11] = [
+    Persona {
+        key: "main",
+        name: "监督者",
+        nick: "领队",
+        duty: "只调度，不写代码",
+        color: 0x44546a,
+        sprite: [
+            ".....y......",
+            ".....#......",
+            ".....#......",
+            ".##########.",
+            "#oooooooooo#",
+            "#o++++++++o#",
+            "#o+#++++#+o#",
+            "#o++++++++o#",
+            "#ooo#ww#ooo#",
+            ".##########.",
+            "...#oooo#...",
+            ".##oyyyyo##.",
+        ],
+    },
+    Persona {
+        key: "profiler",
+        name: "画像 Agent",
+        nick: "探子",
+        duty: "摸清参考软件和重写价值",
+        color: 0x0e7490,
+        sprite: [
+            "............",
+            "....####....",
+            "...#o++o#...",
+            ".##########.",
+            "#o####ooooo#",
+            "#o#ww#oowwo#",
+            "#o#w##oow#o#",
+            "#o####ooooo#",
+            "#oo#ooo###o#",
+            ".##########.",
+            "...#oooo#...",
+            ".##oooooo##.",
+        ],
+    },
+    Persona {
+        key: "spec-writer",
+        name: "规格 Agent",
+        nick: "书记",
+        duty: "写契约、规格和里程碑",
+        color: 0x4f46e5,
+        sprite: [
+            "............",
+            "############",
+            "..########.y",
+            ".##########y",
+            "#oooooooooo#",
+            "#o###oo###o#",
+            "#o#w####w#o#",
+            "#o###oo###o#",
+            "#oooo##oooo#",
+            ".##########.",
+            "...#oooo#...",
+            ".##owwwwo##.",
+        ],
+    },
+    Persona {
+        key: "implementer",
+        name: "实现 Agent",
+        nick: "工匠",
+        duty: "写实现，看不到留出数据",
+        color: 0x0969da,
+        sprite: [
+            "....yyyy....",
+            "..yyyyyyyy..",
+            "yyyyyyyyyyyy",
+            ".##########.",
+            "#oooooooooo#",
+            "#owwoooowwo#",
+            "#ow#oooow#o#",
+            "#oooooooooo#",
+            "#oo#wwww#oo#",
+            ".##########.",
+            "...#oooo#...",
+            ".##oooooo##.",
+        ],
+    },
+    Persona {
+        key: "validator",
+        name: "验证 Agent",
+        nick: "考官",
+        duty: "独立设计验收清单",
+        color: 0x1a7f37,
+        sprite: [
+            "............",
+            "..########..",
+            ".#+++ww+++#.",
+            "############",
+            "#oooooooooo#",
+            "#o##oooo##o#",
+            "#ow#oooow#o#",
+            "#oooooooooo#",
+            "#ooo####ooo#",
+            ".##########.",
+            "...#oooo#...",
+            ".##oowwoo##.",
+        ],
+    },
+    Persona {
+        key: "triager",
+        name: "分类 Agent",
+        nick: "分诊",
+        duty: "给每条差异定性",
+        color: 0x8250df,
+        sprite: [
+            "..r..yy..G..",
+            "..#..##..#..",
+            "..#..##..#..",
+            ".##########.",
+            "#oooooooooo#",
+            "#owwoooowwo#",
+            "#ow#oooow#o#",
+            "#oooooooooo#",
+            "#oo######oo#",
+            ".##########.",
+            "...#oooo#...",
+            ".##oryyGo##.",
+        ],
+    },
+    Persona {
+        key: "perf",
+        name: "性能 Agent",
+        nick: "快手",
+        duty: "先诊断，再优化",
+        color: 0xbc4c00,
+        sprite: [
+            ".......yy...",
+            ".....yyyy...",
+            ".....yy.....",
+            ".##########.",
+            "#oooooooooo#",
+            "#o########o#",
+            "#o#w#++#w#o#",
+            "#o########o#",
+            "#oooooo##oo#",
+            ".##########.",
+            "...#oooo#...",
+            ".##oooooo##.",
+        ],
+    },
+    Persona {
+        key: "researcher",
+        name: "研究者",
+        nick: "你",
+        duty: "做最后的决定",
+        color: 0x9a6700,
+        sprite: [
+            "....####....",
+            "..########..",
+            ".##########.",
+            ".##ssssss##.",
+            ".#ssssssss#.",
+            ".#s#ssss#s#.",
+            ".#ssssssss#.",
+            ".#sssrrsss#.",
+            "..#ssssss#..",
+            "...#ssss#...",
+            ".#wwwoowww#.",
+            "#wwwwoowwww#",
+        ],
+    },
+    Persona {
+        key: "evaluator",
+        name: "评估方",
+        nick: "封印",
+        duty: "隔离测量并签名",
+        color: 0x57606a,
+        sprite: [
+            "............",
+            "....mmmm....",
+            "...m....m...",
+            "...m....m...",
+            "...m....m...",
+            ".##########.",
+            "#oooooooooo#",
+            "#ooo####ooo#",
+            "#oooo##oooo#",
+            "#oooo##oooo#",
+            "#oooooooooo#",
+            ".##########.",
+        ],
+    },
+    Persona {
+        key: "terminal",
+        name: "终端",
+        nick: "终端",
+        duty: "直接运行的命令",
+        color: 0x6e7781,
+        sprite: [
+            "............",
+            ".##########.",
+            "#oooooooooo#",
+            "#o########o#",
+            "#o#w######o#",
+            "#o##w#####o#",
+            "#o#w##www#o#",
+            "#o########o#",
+            "#oooooooooo#",
+            ".##########.",
+            "....#oo#....",
+            "..########..",
+        ],
+    },
+    Persona {
+        key: "agent",
+        name: "角色 Agent",
+        nick: "某个角色",
+        duty: "看不出是哪个角色",
+        color: 0x8c959f,
+        sprite: [
+            "............",
+            ".....##.....",
+            ".....##.....",
+            ".##########.",
+            "#oooooooooo#",
+            "#owwoooowwo#",
+            "#ow#oooow#o#",
+            "#oooooooooo#",
+            "#ooo####ooo#",
+            ".##########.",
+            "...#oooo#...",
+            ".##oooooo##.",
+        ],
+    },
+];
+
+/// 角色名对应的形象；空串和不认识的名字算终端。
+pub fn persona(key: &str) -> &'static Persona {
+    CAST.iter().find(|persona| persona.key == key).unwrap_or(&CAST[9])
+}
+
+/// 一条事件算在谁头上：研究者的决定算研究者的，其余按记录的角色。
+pub fn of_event(event: &Event) -> &'static Persona {
+    match event.kind.as_str() {
+        "decide" => persona("researcher"),
+        _ => persona(&event.actor),
+    }
+}
+
+/// 这条事件有没有这个角色的份。独立评估除了提交的角色，还算评估方的。
+pub fn involves(event: &Event, key: &str) -> bool {
+    of_event(event).key == key || (key == "evaluator" && event.kind == "submit")
+}
+
+/// 向白色靠拢的浅色，`keep` 是保留原色的比例。
+pub fn tint(color: u32, keep: f32) -> u32 {
+    let mix = |shift: u32| {
+        let channel = ((color >> shift) & 0xff) as f32;
+        ((channel * keep + 255.0 * (1.0 - keep)).round() as u32) << shift
+    };
+    mix(16) | mix(8) | mix(0)
+}
+
+fn paint(cell: u8, color: u32) -> Option<u32> {
+    Some(match cell {
+        b'#' => 0x1f2328,
+        b'o' => color,
+        b'+' => tint(color, 0.35),
+        b'w' => 0xffffff,
+        b'y' => 0xf2c14e,
+        b'r' => 0xe5534b,
+        b'G' => 0x2da44e,
+        b's' => 0xf1c9a5,
+        b'm' => 0x9aa4af,
+        _ => return None,
+    })
+}
+
+/// 像素头像。`side` 取 12 的倍数，格子才是整数个像素。
+pub fn avatar(key: &str, side: f32) -> Div {
+    let persona = persona(key);
+    let (sprite, color) = (persona.sprite, persona.color);
+    let pad = (side / 8.0).round();
+    let picture = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let cell = bounds.size.width / GRID as f32;
+            for (row, line) in sprite.iter().enumerate() {
+                for (column, code) in line.bytes().enumerate() {
+                    let Some(fill) = paint(code, color) else { continue };
+                    let origin = point(bounds.origin.x + cell * column as f32, bounds.origin.y + cell * row as f32);
+                    window.paint_quad(gpui::fill(Bounds { origin, size: size(cell, cell) }, rgb(fill)));
+                }
+            }
+        },
+    )
+    .w(px(side))
+    .h(px(side));
+    div().flex_none().p(px(pad)).rounded_md().bg(rgb(tint(color, 0.14))).child(picture)
+}
+
+/// 头像加名字，用在时间线和运行记录的每一行。
+pub fn chip(persona: &'static Persona) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(avatar(persona.key, 24.0))
+        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(persona.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_sprite_is_a_full_grid_of_known_cells() {
+        for persona in &CAST {
+            for line in persona.sprite {
+                assert_eq!(line.len(), GRID, "{}：{line}", persona.key);
+                assert!(line.bytes().all(|cell| cell == b'.' || paint(cell, 0).is_some()), "{}：{line}", persona.key);
+            }
+        }
+    }
+
+    #[test]
+    fn events_map_to_personas() {
+        let event = |kind: &str, actor: &str| Event { kind: kind.to_string(), actor: actor.to_string(), ..Default::default() };
+        assert_eq!(of_event(&event("eval", "implementer")).key, "implementer");
+        assert_eq!(of_event(&event("decide", "terminal")).key, "researcher");
+        assert_eq!(of_event(&event("init", "")).key, "terminal");
+        assert_eq!(persona("someone-new").key, "terminal");
+        assert!(involves(&event("submit", "main"), "evaluator") && involves(&event("submit", "main"), "main"));
+        assert!(!involves(&event("eval", "main"), "evaluator"));
+        assert_eq!(tint(0x000000, 0.0), 0xffffff);
+        assert_eq!(tint(0x123456, 1.0), 0x123456);
+    }
+}

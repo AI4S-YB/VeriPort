@@ -5,6 +5,8 @@
 //! - “总览”和“时间线”页：只读的结果和过程。所有数字都来自 veriport-core，
 //!   与 `veriport status`、`veriport report`、`veriport log` 完全一致。
 
+mod cast;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -17,7 +19,7 @@ use veriport_core::findings::{Class, Finding};
 use veriport_core::lock::{self, CheckReport};
 use veriport_core::attest::Trust;
 use veriport_core::eval::Layer;
-use veriport_core::events::{self, actor_label, EvalBrief, Event, Group};
+use veriport_core::events::{self, EvalBrief, Event, Group};
 use veriport_core::launch::{self, Detection, Progress, Run, State};
 use veriport_core::report::{self, layer_note, percent, ratio, status_label, Summary, Verdict};
 use veriport_core::Project;
@@ -32,7 +34,6 @@ const AMBER: u32 = 0x9a6700;
 const RED: u32 = 0xcf222e;
 const GRAY: u32 = 0x57606a;
 const BLUE: u32 = 0x0969da;
-const PURPLE: u32 = 0x8250df;
 const FAINT: u32 = 0xd0d7de;
 
 /// 时间线最多显示最近多少条事件。
@@ -84,6 +85,8 @@ struct Dashboard {
     events: Vec<Event>,
     /// 时间线只看哪一类事件；空表示全部。
     filter: Option<Group>,
+    /// 时间线只看这个角色的事件（角色形象的名字，见 cast）。
+    actor: Option<&'static str>,
     newest_first: bool,
     /// 展开了全部未通过检查的评估事件（按事件序号）。
     expanded: std::collections::HashSet<usize>,
@@ -113,6 +116,7 @@ impl Dashboard {
             tab,
             events: Vec::new(),
             filter,
+            actor: None,
             newest_first: false,
             expanded: Default::default(),
         };
@@ -262,14 +266,6 @@ fn layer_color(passed: usize, total: usize) -> u32 {
         0 => FAINT,
         _ if passed == total => GREEN,
         _ => RED,
-    }
-}
-
-fn actor_color(actor: &str) -> u32 {
-    match actor {
-        "implementer" | "perf" => BLUE,
-        "validator" | "triager" => PURPLE,
-        _ => GRAY,
     }
 }
 
@@ -451,6 +447,7 @@ fn layers(s: &Summary) -> Div {
                 .flex()
                 .items_center()
                 .gap_2()
+                .child(cast::avatar("evaluator", 24.0))
                 .child(heading("五层验证"))
                 .child(badge(kind_label, kind_color))
                 .child(muted(format!("{} · {}", evaluation.kind(), evaluation.evaluated_at))),
@@ -611,7 +608,9 @@ impl Dashboard {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(badge(actor_label(&event.actor), actor_color(&event.actor)))
+                .child(cast::chip(cast::of_event(event)))
+                // 独立评估的数字是评估方测的，不是提交的那个角色。
+                .children((event.kind == "submit").then(|| cast::chip(cast::persona("evaluator"))))
                 .child(div().font_weight(FontWeight::MEDIUM).child(event.title.clone())),
         );
         if let Some(brief) = &event.eval {
@@ -679,6 +678,7 @@ impl Dashboard {
 
         let mut indices: Vec<usize> = (0..self.events.len())
             .filter(|index| self.filter.is_none_or(|group| self.events[*index].group() == group))
+            .filter(|index| self.actor.is_none_or(|key| cast::involves(&self.events[*index], key)))
             .collect();
         let hidden = indices.len().saturating_sub(TIMELINE_LIMIT);
         indices.drain(..hidden);
@@ -717,7 +717,67 @@ impl Dashboard {
             let before = previous[index].and_then(|i| self.events[i].eval.as_ref());
             list = list.child(self.event_row(index, before, cx));
         }
-        div().flex().flex_col().gap_4().child(trend(&evals)).child(self.filters(cx)).child(list)
+        div().flex().flex_col().gap_4().child(self.cast_card(cx)).child(trend(&evals)).child(self.filters(cx)).child(list)
+    }
+
+    /// 出场的角色：头像、外号、职责和各自的事件数；点一个只看它的事件，再点一次取消。
+    fn cast_card(&self, cx: &mut Context<Self>) -> Div {
+        let mut strip = div().flex().flex_wrap().gap_2();
+        for (index, persona) in cast::CAST.iter().enumerate() {
+            let count = self.events.iter().filter(|event| cast::involves(event, persona.key)).count();
+            // “某个角色”只在运行记录里用，时间线上的事件都有确定的角色。
+            if persona.key == "agent" {
+                continue;
+            }
+            let selected = self.actor == Some(persona.key);
+            let key = persona.key;
+            strip = strip.child(
+                div()
+                    .id(("cast", index))
+                    .w(px(232.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(if selected { persona.color } else { BORDER }))
+                    .bg(rgb(if selected { cast::tint(persona.color, 0.08) } else { CARD }))
+                    .when(count == 0, |this| this.opacity(0.45))
+                    .cursor_pointer()
+                    .child(cast::avatar(persona.key, 36.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(persona.name))
+                                    .child(muted(format!("“{}”　{count} 条", persona.nick))),
+                            )
+                            .child(muted(persona.duty)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.actor = if this.actor == Some(key) { None } else { Some(key) };
+                        cx.notify();
+                    })),
+            );
+        }
+        card()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(heading("角色"))
+                    .child(muted("点一个角色只看它的事件。研究者的事件是 veriport decide 记下的决定；评估方出现在每次独立评估上。")),
+            )
+            .child(strip)
     }
 }
 
@@ -1053,8 +1113,8 @@ impl Dashboard {
                 .items_center()
                 .gap_2()
                 .child(badge(state.label(), color))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(run.config.request.clone()))
-                .child(muted(format!("{model}　{}　{}", run.elapsed_text(), run.id)))
+                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(run.config.request.clone()))
+                .child(muted(format!("{model}　{}　{}", run.elapsed_text(), run.id)).flex_none())
                 .child(div().flex_1());
             if *state == State::Running {
                 let target = run.clone();
@@ -1076,8 +1136,39 @@ impl Dashboard {
                 })));
             }
             let mut body = div().flex().flex_col().gap_1().child(top);
-            for line in &progress.recent {
-                body = body.child(muted(line.clone()));
+            // 正在运行时，先说现在是谁在干活。
+            if *state == State::Running {
+                if let Some(key) = progress.who.iter().rev().find(|key| !key.is_empty()) {
+                    let persona = cast::persona(key);
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(cast::avatar(persona.key, 36.0))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(format!("现在：{}", persona.name)))
+                            .child(muted(persona.duty)),
+                    );
+                }
+            }
+            for (line, key) in progress.recent.iter().zip(&progress.who) {
+                // 行首的称呼由头像代替。
+                let persona = (!key.is_empty()).then(|| cast::persona(key));
+                let text = match persona {
+                    Some(persona) => line.strip_prefix(persona.name).map(|rest| rest.trim_start_matches('　')).unwrap_or(line).to_string(),
+                    None => line.clone(),
+                };
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(match persona {
+                            Some(persona) => cast::chip(persona),
+                            None => div().flex_none(),
+                        })
+                        .child(div().flex_1().min_w_0().child(muted(text))),
+                );
             }
             if let Some(result) = &progress.result {
                 body = body.child(div().text_xs().child(result.clone()));
@@ -1232,7 +1323,7 @@ impl Render for Dashboard {
             )
             .child(
                 card()
-                    .child(heading("一致之后：由研究者决定"))
+                    .child(div().flex().items_center().gap_2().child(cast::avatar("researcher", 24.0)).child(heading("一致之后：由研究者决定")))
                     .child(muted(format!("参考软件自身的问题（照原样复现的疑似 bug 和假设）：{}", s.reference_issues_text())))
                     .child(muted(format!(
                         "复现之后的建议：{} 条待决定，其中会改变结果的 {} 条",
@@ -1257,7 +1348,7 @@ impl Render for Dashboard {
 }
 
 fn main() {
-    // 用法：veriport-ui [工作目录或项目目录] [--launch] [--timeline] [--only=eval|denied|agent]
+    // 用法：veriport-ui [工作目录或项目目录] [--launch] [--timeline] [--only=eval|denied|agent] [--height=像素]
     let args: Vec<String> = std::env::args().skip(1).collect();
     let filter = args.iter().find_map(|arg| match arg.as_str() {
         "--only=eval" => Some(Group::Eval),
@@ -1275,7 +1366,8 @@ fn main() {
     };
     let dir = args.iter().find(|arg| !arg.starts_with("--")).map_or_else(|| PathBuf::from("."), PathBuf::from);
     application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1120.), px(780.)), cx);
+        let height = args.iter().find_map(|arg| arg.strip_prefix("--height=")?.parse::<f32>().ok()).unwrap_or(780.);
+        let bounds = Bounds::centered(None, size(px(1120.), px(height)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

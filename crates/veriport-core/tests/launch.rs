@@ -81,7 +81,8 @@ fn a_run_starts_detached_reports_progress_and_finishes() {
     assert!(env.contains(&format!("CLAUDE_CONFIG_DIR={}", work.canonicalize().unwrap().join(launch::RUNS_DIR).display())));
 
     let progress = run.progress();
-    assert_eq!(progress.recent, ["主会话　Bash：veriport worth"]);
+    assert_eq!(progress.recent, ["监督者　Bash：veriport worth"]);
+    assert_eq!(progress.who, ["main"]);
     // “思考进度”事件不进记录：它们占原始输出的九成。
     let log = fs::read_to_string(&run.log).unwrap();
     assert!(log.contains("\"type\":\"assistant\"") && !log.contains("thinking_tokens"), "{log}");
