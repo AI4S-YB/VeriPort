@@ -1,0 +1,257 @@
+<div align="center">
+
+# VeriPort
+
+**经过验证的科学软件移植。**
+
+一句话进去，一份 Rust 重写出来；<br/>
+它对照原软件的真实输出，由写代码的 Agent 够不着的评估方来核对。
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-2563eb.svg)](LICENSE)
+[![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-b7410e.svg)](rust-toolchain.toml)
+[![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-6b4fbb.svg)](.claude-plugin/plugin.json)
+[![Status: early](https://img.shields.io/badge/status-early-9a6700.svg)](#现状)
+
+[English](README.md) · **简体中文**
+
+</div>
+
+```
+/veriport:port 用 Rust 重写 bwa
+```
+
+![角色和一次运行的时间线](docs/cast.png)
+
+## 为什么做这个
+
+让编程 Agent 把一个生信工具移植到 Rust，一个下午就够了。移植之后算出来的科学结果还是不是原来那个，是另一个问题；测试是 Agent 自己写的时候，“测试全过”回答不了它。
+
+VeriPort 来自[一篇关于 AI 辅助 Rust 开发生信软件的 Perspective](https://maxapress.com/article/doi/10.48130/gcomm-0026-0018)，文章总结了这类移植出错的三种方式。这里对每一种给出的是机制，而不是写给模型的一句叮嘱：
+
+| 失败模式 | 表现 | VeriPort 的做法 |
+|---|---|---|
+| **层级误判** | 解析器改了五遍，问题其实出在 gzip 读取 | 每个阶段报告读进、输出、丢弃了多少条记录，评估器直接指出**首个分歧阶段** |
+| **语义漂移** | 更快的版本悄悄改了取整方式或对输入顺序的依赖 | 对照参考软件真实输出的五层验证，加上对没人写过测试的输入做交叉检验 |
+| **目标替代** | “让测试通过”变成了目标本身 | 写代码的 Agent 改不了验收清单，看不到留出数据，也填不了报告里的数字 |
+
+## 流程
+
+```mermaid
+flowchart LR
+    R(["一句话"]) --> P["画像<br/>摸清参考软件"]
+    P --> W{"值得<br/>重写吗？"}
+    W -- "不建议" --> H1[["研究者决定"]]
+    W -- "值得" --> C["契约与里程碑<br/>批准后锁定"]
+    C --> V
+    subgraph M ["每个里程碑"]
+        direction LR
+        V["验证 Agent<br/>验收清单"] --> I["实现 Agent<br/>Rust 代码"]
+        I --> E["独立评估方<br/>五层验证，带签名"]
+        E --> T["分类 Agent<br/>给每条差异定性"]
+        T -. "bug" .-> I
+    end
+    T --> X["交叉检验<br/>清单之外的输入"]
+    X --> F["性能<br/>先诊断，再优化"]
+    F --> REP["报告"]
+    REP --> H2[["研究者决定"]]
+```
+
+让这个循环不走样的是四件事：
+
+- **角色权限是强制的。** 每次工具调用都先过 hook。实现 Agent 碰不了规格和验收清单，验证 Agent 碰不了实现，谁也不能手写参考结果。
+- **哈希锁。** 契约一经批准，它和所有验收证据只增不改。有文件被改动，结论直接变成“不可发布”。
+- **独立的评估方。** 算数的那次评估在沙箱目录或另一台服务器上进行，留出数据从不出现在开发机上；它返回一份带签名的评估证明，绑定被评估的那一版代码。
+- **只有人能做的决定。** `veriport decide` 对所有 Agent 都拒绝执行；Agent 写在文件里的“决定”不算数，并且会在报告里被点名。
+
+## 角色
+
+六个角色 Agent、一个监督者，以及两个永远不是 Agent 的角色。桌面界面给每个角色一个形象，一眼能看出一次运行里谁做了什么。
+
+| 角色 | 做什么 | 不能做什么 |
+|---|---|---|
+| **监督者** | 调度角色、推进里程碑、记账本 | 写代码、写验收检查 |
+| **画像 Agent** | 构建并运行参考软件；记录值不值得重写 | 起草契约 |
+| **规格 Agent** | 契约、规格、里程碑 | 判断值不值得重写 |
+| **实现 Agent** | 写 Rust 实现 | 看留出数据，改规格和检查 |
+| **验证 Agent** | 用 YAML 声明检查什么；采集参考结果 | 改实现 |
+| **分类 Agent** | 给每条差异定性；记录参考软件自身的问题 | 替研究者记下裁决 |
+| **性能 Agent** | 先诊断，再带着证据一次优化一项 | 未经裁决改变结果 |
+| **评估方** | 构建、运行、比对、签名 | （一个确定性的程序，不是模型） |
+| **研究者** | 批准、裁决、决定下一步 | （你） |
+
+## 五层验证
+
+验证 Agent 不写测试代码，只声明要检查什么；执行的是评估器。
+
+| 层次 | 回答的问题 |
+|---|---|
+| **单元** | 函数是否符合预期？ |
+| **差分** | 是否复现参考软件的输出和各阶段的记录数？ |
+| **属性** | 是否确定、与线程数无关、每个阶段记录数守恒？ |
+| **变形** | 输入被打乱、拆成多个 gzip 块或重复一遍之后，输出是否按预期变化？ |
+| **留出数据** | 能否泛化到开发中没见过的数据？ |
+
+任何一层没有检查，本身就是未达标的原因。每一项未通过的检查自动建成一条“未分类”的发现记录。
+
+清单之外还有**交叉检验**：生成几百份变异输入，让两份独立写成的实现互相比，分歧由参考软件裁决，再把每处分歧缩减成最小复现。在第一个真实目标上，它找到了一个五层验证全部放过的 bug。
+
+## 报告说什么
+
+结论是六种之一，工具从不说“可以发布”：
+
+| 结论 | 含义 |
+|---|---|
+| **不建议重写** | 参考软件在持续维护而且已经够快，或者已有在维护的更快实现。流程在写任何代码之前停下，等研究者决定 |
+| **研究者决定不重写** | 如字面 |
+| **契约尚未批准** | 如字面 |
+| **未达标** | 有缺失或未通过的项，报告逐条列出 |
+| **不可发布** | 已锁定的验收证据被改动 |
+| **满足契约** | 每项检查都在一次带签名的独立评估中通过，待研究者审查 |
+
+“满足契约”说的是移植与参考软件一致，不是说参考软件是对的。所以报告在结论之后还有：
+
+- **这个结论有多大份量**：验收清单的厚度（用例、检查项、探测、交叉检验的输入，以及在清单**之外**才发现的差异），由工具来数。
+- **参考软件自身的问题**：被原样搬过来的疑似 bug 和写死的假设，每条有证据和对结果的影响。
+- **性能证据**：用时、内存、硬件计数器、各阶段用时，输出经过校验。
+- **复现之后的建议**：下一步值得做什么，分成输出保持一致的和会改变输出的两类。
+
+每一项最后都落到研究者的一个决定上：`veriport decide R0001 --decision keep|fix|upstream --by 姓名`。
+
+## 快速开始
+
+需要 Rust 1.100 及以上和 [Claude Code](https://claude.com/claude-code)。
+
+```bash
+git clone https://github.com/AI4S-YB/VeriPort.git && cd VeriPort
+cargo install --path crates/veriport-cli
+cargo install --path crates/veriport-ui     # 可选：桌面界面
+```
+
+配置一次独立评估方（试用时放在同一台机器上即可；要依赖结果时请用另一台服务器）：
+
+```bash
+veriport keygen      # 在评估方运行：打印公钥，私钥留在那里
+# 在开发机的 ~/.config/veriport/evaluator.yaml 里写：
+#   public_keys: ["<公钥>"]
+#   ssh: "eval@server"                 # 留空表示评估方是本机的一个目录
+#   remote: "/srv/veriport/{project}"
+```
+
+然后开始一次移植。在 Claude Code 里：
+
+```bash
+claude --plugin-dir .
+```
+```
+/veriport:port 用 Rust 重写 seqkit
+```
+
+或者无头地在后台运行，用模型网关上的任何模型：
+
+```bash
+veriport doctor                                   # 检测 Claude Code、插件和模型网关
+veriport -C ~/ports launch --request "用 Rust 重写 seqkit" --model <模型> --permission-mode bypassPermissions
+veriport -C ~/ports runs                          # 每个角色此刻在做什么
+```
+
+`bypassPermissions` 让模型不经确认运行命令；移植要构建和运行参考软件，离不开它。只在你愿意交给它的目录和机器上用。
+
+查看进度和结果：
+
+```bash
+veriport status          # 里程碑、五层验证、发现
+veriport log             # 谁做了什么，什么被拦下了
+veriport report          # 写出 validation/REPORT.md 并打印结论
+veriport-ui ~/ports      # 同样的内容，在窗口里看
+```
+
+不用模型、两分钟看完整个循环：重放自带的示例。它埋了两个错误，一个被变形测试发现并定位到读取阶段，另一个在开发数据上看不出来，被交叉检验找到。
+
+```bash
+cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/veriport-demo
+```
+
+## 桌面界面
+
+基于 [GPUI](https://www.gpui.rs)。三页，和命令行读同一份数据、用同一套判定逻辑：**运行**（检测、配置并启动 Claude Code，可选模型）、**总览**（结论、里程碑、五层验证、发现）、**时间线**（每一次评估、每一次被拦下的动作、角色之间的每一次交接）。
+
+| 运行 | 总览 |
+|---|---|
+| ![运行页](docs/launch.png) | ![总览](docs/dashboard.png) |
+
+## 语言
+
+| 对象 | 默认 | 怎么改 |
+|---|---|---|
+| 命令行输出 | 英文 | `veriport --lang zh …` 或 `VERIPORT_LANG=zh` |
+| `validation/REPORT.md` | 你提需求时用的语言 | `veriport init --report-lang en\|zh`、`veriport lang zh`，或只对这一份：`veriport report --language zh` |
+| Agent 的提示词 | 英文 | 固定。提示词引用的是英文输出，所以 Agent 的运行环境保持默认即可 |
+| 桌面界面 | 中文 | 目前只有中文 |
+
+## 命令
+
+<details>
+<summary>全部命令（都接受 <code>-C &lt;目录&gt;</code>）</summary>
+
+| 命令 | 作用 |
+|---|---|
+| `veriport init --request "…"` | 用内置模板建立项目 |
+| `veriport doctor` | 检测 Claude Code、插件、模型网关和可用的模型 |
+| `veriport launch` / `runs` / `runs stop <编号>` | 在后台启动一次无头的移植；列出运行和它们在做什么；停止其中一个 |
+| `veriport worth` / `worth set …` | 第一道关口：值不值得重写。画像 Agent 记下带出处的事实，结论由工具推出 |
+| `veriport approve` | 批准并锁定契约 |
+| `veriport capture --input … --out … -- <命令>` | 运行参考软件，把输出、用时、内存和阶段计数存为参考结果 |
+| `veriport seal` | 封存新增的参考结果、输入和验收检查 |
+| `veriport eval` | 就地运行五层验证，不签名 |
+| `veriport submit` | 把当前代码提交给独立评估方，取回签名的评估证明 |
+| `veriport crosscheck [--peer <目录>]` | 在清单之外的输入上，与对照实现或参考软件互相比 |
+| `veriport shadow <目录>` | 为独立的第二份实现建立工作副本 |
+| `veriport bench` | 性能证据：用时、内存、硬件计数器、各阶段用时、输出校验 |
+| `veriport issue new\|list` | 参考软件自身的问题 |
+| `veriport advice new\|list` | 复现之后的建议 |
+| `veriport decide <编号> --decision … --by <姓名>` | 研究者的裁决。对所有 Agent 拒绝执行 |
+| `veriport thickness [--against <项目>]` | 验收清单有多厚 |
+| `veriport corpus status\|import\|export` | 探测库：同一个软件的各次移植共用 |
+| `veriport lang [en\|zh]` | 查看或设置报告的语言 |
+| `veriport check` / `status` / `log` / `report [--gate]` | 校验锁；汇总；事件日志；生成报告 |
+| `veriport finding new\|list`、`milestone`、`tick`、`relock` | 记录与维护 |
+| `veriport evaluate`、`keygen` | 评估方：接收、评估并签名；生成签名密钥 |
+| `veriport guard` | hook 入口 |
+
+</details>
+
+## 仓库结构
+
+| 路径 | 内容 |
+|---|---|
+| `crates/veriport-core` | 项目模型、哈希锁、读写防护、评估器、沙箱、评估证明、发现记录、报告 |
+| `crates/veriport-cli` | `veriport` 命令，也是 Agent hook 的执行体 |
+| `crates/veriport-ui` | 桌面界面 |
+| `template/` | 每个移植项目的初始仓库，编译时嵌入程序 |
+| `template/vendor/veriport-trace` | 零依赖的小库，移植出的程序用它报告阶段计数 |
+| `agents/`、`skills/`、`hooks/`、`.claude-plugin/` | Claude Code 插件：一个入口技能、六个角色 Agent、防护 hook |
+| `examples/readstats` | 一个完整的小例子，`demo.sh` 可以重放 |
+| `docs/` | 截图和详细说明 |
+
+## 现状
+
+还在早期，这里照实说。
+
+- **只在一个小目标上完整验证过**：一个 177 行的 bash + awk 脚本（Aiden Lab 计算 Hi-C 图谱分辨率的脚本），由几个不同的模型各移植了一遍。BWA、STAR 这样的大工具是目标，还不是证据。
+- **一句话还做不到完全无人值守。** 留出数据要由人在评估方准备，这是设计使然。
+- **实测过的是 macOS。** 经 SSH 的评估方和 Linux 上的 `bwrap` 沙箱已经写好，但没有在真实环境里运行过。
+- **防护是 hook，不是安全边界。** 它挡得住按工具规则行事的 Agent；只有独立的评估服务器，才让结果不依赖 Agent 守规矩。
+
+全部已知限制和每个机制的细节见[详细说明](docs/guide.zh-CN.md)。
+
+## 开发
+
+```bash
+cargo test --workspace --exclude veriport-ui
+VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/veriport-demo
+claude plugin validate .
+```
+
+## 许可
+
+[MIT](LICENSE) © 2026 AI4S-YB
