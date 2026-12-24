@@ -136,6 +136,8 @@ flowchart LR
 
 ## 快速开始
 
+**Windows 实验版**支持原生 Claude Code 和 ConPTY。解压完整 ZIP 后双击 `bin\veriport-ui.exe`。评估和性能测试建议在 Linux 或 WSL 2 中运行。详见[Windows 上手说明](docs/getting-started.zh-CN.md#windows-桌面版实验性)。
+
 第一次真实运行的完整准备步骤见 **[上手文档](docs/getting-started.zh-CN.md)**。macOS 上从 [Releases](https://github.com/AI4S-YB/VeriPort/releases) 下载压缩包，打开 `VeriPort.app`，按“环境”页做就行，只有准备留出数据时要用终端。Linux 和 Windows 的 WSL 上下载 Linux 的压缩包，运行里面的 `start-web.sh`，同样的界面会在浏览器里打开。命令行的简要版：
 
 需要 Rust 1.100 及以上和 [Claude Code](https://claude.com/claude-code)。

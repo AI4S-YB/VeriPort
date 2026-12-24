@@ -525,6 +525,8 @@ fn run_command(
     timeout: f64,
     max_file_bytes: Option<u64>,
 ) -> Result<Exec> {
+    #[cfg(not(unix))]
+    let _ = max_file_bytes;
     command.stdin(Stdio::null()).stdout(File::create(stdout)?).stderr(File::create(stderr)?);
     #[cfg(unix)]
     {

@@ -4,7 +4,7 @@
 //! 所以它们无法伪造一份“独立评估通过”的证明。本地评估产生的证明没有签名，报告会如实标注。
 
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -382,7 +382,7 @@ pub fn config_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("VERIPORT_HOME") {
         return PathBuf::from(path);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = std::env::home_dir().unwrap_or_default();
     home.join(".config/veriport")
 }
 
@@ -406,8 +406,7 @@ pub fn keygen(path: &Path) -> Result<String> {
         );
     }
     let mut seed = [0u8; 32];
-    fs::File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(&mut seed))
+    getrandom::fill(&mut seed)
         .context(t!("cannot read system randomness", "无法读取系统随机数"))?;
     let key = SigningKey::from_bytes(&seed);
     if let Some(parent) = path.parent() {

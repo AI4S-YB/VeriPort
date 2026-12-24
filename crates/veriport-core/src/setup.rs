@@ -156,7 +156,7 @@ fn system_proxy() -> Option<String> {
     if !cfg!(target_os = "macos") || ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"].into_iter().any(set) {
         return None;
     }
-    let output = Command::new("/usr/sbin/scutil").arg("--proxy").stdin(Stdio::null()).output().ok()?;
+    let output = crate::background_command("/usr/sbin/scutil").arg("--proxy").stdin(Stdio::null()).output().ok()?;
     parse_system_proxy(&String::from_utf8_lossy(&output.stdout))
 }
 
@@ -172,7 +172,7 @@ fn parse_system_proxy(text: &str) -> Option<String> {
 
 fn curl(args: &[&str]) -> Result<Command> {
     let program = which("curl").context(t!("curl not found", "没有找到 curl"))?;
-    let mut command = Command::new(program);
+    let mut command = crate::background_command(program);
     command.args(["-fsSL", "--connect-timeout", "8"]).args(args).stdin(Stdio::null());
     if let Some(proxy) = system_proxy() {
         command.args(["--proxy", &proxy]);
@@ -231,12 +231,12 @@ fn download(url: &str, part: &Path, total: u64, job: &Job) -> Result<()> {
     let (mut mark, mut mark_done, mut speed) = (Instant::now(), done, 0.0);
     job.transfer(done, total, 0.0);
     // 网络卡住时读取会一直等：取消由旁边的线程结束 curl，读取随之返回。
-    let (pid, finished) = (child.id(), AtomicBool::new(false));
+    let finished = AtomicBool::new(false);
     let copied: Result<()> = std::thread::scope(|scope| {
         scope.spawn(|| {
             while !finished.load(Ordering::Relaxed) {
                 if job.cancelled() {
-                    terminate(pid);
+                    let _ = child.kill();
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -280,17 +280,6 @@ fn download(url: &str, part: &Path, total: u64, job: &Job) -> Result<()> {
     }
     job.transfer(done, total, speed);
     Ok(())
-}
-
-/// 结束一个还没有回收的子进程。
-fn terminate(pid: u32) {
-    #[cfg(unix)]
-    // SAFETY: pid 是本进程刚启动、尚未 wait 的子进程，编号不会被别的进程占用。
-    unsafe {
-        libc::kill(pid as libc::pid_t, libc::SIGTERM);
-    }
-    #[cfg(not(unix))]
-    let _ = pid;
 }
 
 fn hash_file<D: Digest>(path: &Path) -> Result<Vec<u8>> {
@@ -405,6 +394,7 @@ pub fn platform() -> Result<String> {
     };
     match std::env::consts::OS {
         "macos" => Ok(format!("darwin-{arch}")),
+        "windows" => Ok(format!("win32-{arch}")),
         "linux" => {
             let musl = ["x86_64", "aarch64"].iter().any(|arch| Path::new(&format!("/lib/libc.musl-{arch}.so.1")).exists());
             Ok(format!("linux-{arch}{}", if musl { "-musl" } else { "" }))
@@ -477,7 +467,7 @@ fn release_on(source: &Source, platform: &str) -> Result<Release> {
             let checksum = entry["checksum"].as_str().unwrap_or_default();
             let digest = attest::from_hex::<32>(checksum).context(t!("no checksum in the manifest", "清单里没有校验和"))?.to_vec();
             let size = entry["size"].as_u64().context(t!("no size in the manifest", "清单里没有大小"))?;
-            Ok(Release { url: format!("{}/{version}/{platform}/claude", source.base), version, size, digest })
+            Ok(Release { url: format!("{}/{version}/{platform}/claude{}", source.base, std::env::consts::EXE_SUFFIX), version, size, digest })
         }
     }
 }
@@ -605,14 +595,14 @@ fn install_from(measured: &Measured, downloads: &Path, job: &Job) -> Result<()> 
 
     job.step(t!("Installing", "安装"));
     let target = managed_claude();
-    let staged = target.with_extension("new");
+    let staged = target.with_extension(if cfg!(windows) { "new.exe" } else { "new" });
     match source.kind {
         Kind::Npm => extract_claude(&part, &staged)?,
         Kind::Official => fs::copy(&part, &staged).map(|_| ())?,
     }
     make_executable(&staged)?;
     // 先确认它能运行，再换掉旧的那一份。
-    let output = Command::new(&staged).arg("--version").stdin(Stdio::null()).output().context(t!("the installed program does not run", "装好的程序无法运行"))?;
+    let output = crate::background_command(&staged).arg("--version").stdin(Stdio::null()).output().context(t!("the installed program does not run", "装好的程序无法运行"))?;
     if !output.status.success() {
         let _ = fs::remove_file(&staged);
         bail!("{}", tf!("the installed program does not run: {}", "装好的程序无法运行：{}", String::from_utf8_lossy(&output.stderr).trim()));
@@ -633,6 +623,8 @@ pub fn rust_sources() -> Vec<Source> {
 
 fn rust_target() -> Result<&'static str> {
     Ok(match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "x86_64-pc-windows-msvc",
+        ("windows", "aarch64") => "aarch64-pc-windows-msvc",
         ("macos", "aarch64") => "aarch64-apple-darwin",
         ("macos", "x86_64") => "x86_64-apple-darwin",
         ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
@@ -654,7 +646,7 @@ pub fn install_rust(sources: &[Source], job: &Job) -> Result<()> {
                     crate::lang::set_for_thread(lang);
                     // 工具链清单在，才说明这个镜像是完整的。
                     let speed = fetch(&format!("{}/dist/channel-rust-stable.toml.sha256", source.base))
-                        .and_then(|_| measure(&format!("{}/rustup/dist/{target}/rustup-init", source.base)));
+                        .and_then(|_| measure(&format!("{}/rustup/dist/{target}/rustup-init{}", source.base, std::env::consts::EXE_SUFFIX)));
                     match &speed {
                         Ok(speed) => job.say(tf!("  {}: {:.1} MB/s", "  {}：{:.1} MB/s", source.label(), speed / 1e6)),
                         Err(error) => job.say(tf!("  {}: not usable ({error:#})", "  {}：不可用（{error:#}）", source.label())),
@@ -688,8 +680,9 @@ pub fn install_rust(sources: &[Source], job: &Job) -> Result<()> {
 
 fn rust_from(source: &Source, target: &str, downloads: &Path, job: &Job) -> Result<()> {
     job.step(tf!("Installing Rust from {}", "从{}安装 Rust", source.label()));
-    let rel = format!("rustup/dist/{target}/rustup-init");
-    let part = downloads.join("rustup-init");
+    let name = format!("rustup-init{}", std::env::consts::EXE_SUFFIX);
+    let rel = format!("rustup/dist/{target}/{name}");
+    let part = downloads.join(name);
     let _ = fs::remove_file(&part);
     let size = remote_size(&format!("{}/{rel}", source.base)).unwrap_or(0);
     download(&format!("{}/{rel}", source.base), &part, size, job)?;
@@ -709,7 +702,7 @@ fn rust_from(source: &Source, target: &str, downloads: &Path, job: &Job) -> Resu
     }
     job.say(note);
     make_executable(&part)?;
-    let mut command = Command::new(&part);
+    let mut command = crate::background_command(&part);
     command
         .args(["-y", "--no-modify-path", "--profile", "minimal", "-c", "rustfmt", "-c", "clippy"])
         .env("RUSTUP_DIST_SERVER", &source.base)
@@ -758,7 +751,7 @@ fn stream(mut command: Command, job: &Job) -> Result<()> {
 /// 用浏览器登录 Claude 账号：运行 `claude auth login`，它打开浏览器并等登录完成。VeriPort 不经手任何凭据。
 pub fn login(claude: &Path, job: &Job) -> Result<()> {
     job.step(t!("Waiting for you to sign in in the browser", "等你在浏览器里完成登录"));
-    let mut command = Command::new(claude);
+    let mut command = crate::background_command(claude);
     command.args(["auth", "login"]);
     stream(command, job)
 }
@@ -802,8 +795,20 @@ pub fn strip_ansi(text: &str) -> String {
 
 /// 有没有能用的 C 链接器。macOS 上 `/usr/bin/cc` 总是在，没装命令行工具时它只会弹窗，所以问 xcode-select。
 pub fn has_linker() -> bool {
+    #[cfg(windows)]
+    {
+        // 从资源管理器启动时 MSVC 通常不在 PATH，由 Visual Studio Installer 查找。
+        let vswhere = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from)
+            .map(|dir| dir.join("Microsoft Visual Studio/Installer/vswhere.exe"));
+        which("cl").is_some() || vswhere.is_some_and(|path| {
+            crate::background_command(path)
+                .args(["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"])
+                .output().is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
+        })
+    }
+    #[cfg(not(windows))]
     if cfg!(target_os = "macos") {
-        Command::new("/usr/bin/xcode-select").arg("-p").stdin(Stdio::null()).output().is_ok_and(|output| output.status.success())
+        crate::background_command("/usr/bin/xcode-select").arg("-p").stdin(Stdio::null()).output().is_ok_and(|output| output.status.success())
     } else {
         ["cc", "gcc", "clang"].iter().any(|name| which(name).is_some())
     }
@@ -831,7 +836,7 @@ pub fn request_command_line_tools() -> Result<()> {
     if !cfg!(target_os = "macos") {
         bail!("{}", t!("install a C compiler with the system's package manager (it needs administrator rights)", "用系统的包管理器安装 C 编译器（需要管理员权限）"));
     }
-    let output = Command::new("/usr/bin/xcode-select").arg("--install").stdin(Stdio::null()).output()?;
+    let output = crate::background_command("/usr/bin/xcode-select").arg("--install").stdin(Stdio::null()).output()?;
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -872,7 +877,7 @@ pub fn setup_local_evaluator(home: &Path) -> Result<()> {
 
 /// 默认的评估方目录：家目录下，在任何移植的工作目录之外。
 pub fn default_evaluator_home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("veriport-evaluator")
+    std::env::home_dir().unwrap_or_default().join("veriport-evaluator")
 }
 
 #[cfg(test)]

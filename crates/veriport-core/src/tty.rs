@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(not(windows))]
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +14,6 @@ use serde::{Deserialize, Serialize};
 /// 会被模型一句 `pkill -f <任务里的词>` 误伤。
 pub const JOB_ENV: &str = "VERIPORT_TTY_JOB";
 /// 屏幕记录超过这么大就换一个新文件，由程序重画一遍。界面上的转圈动画每小时能写几十 MB。
-#[cfg(unix)]
 const SCREEN_LIMIT: u64 = 24 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,7 +21,7 @@ pub struct Job {
     pub command: Vec<String>,
     /// 屏幕记录。
     pub screen: PathBuf,
-    /// 按键从这里进来。
+    /// 按键从这里进来。Windows 无界面运行时为空，screen 指向 stream-json 日志。
     pub keys: PathBuf,
     /// 结束时写下退出码的文件。
     pub exit: PathBuf,
@@ -45,16 +45,25 @@ impl Link {
     /// 托管进程不在时返回空。
     #[cfg(unix)]
     pub fn open(keys: &Path) -> Option<Self> {
-        use std::io::Write;
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
         // 非阻塞打开：另一头没有人读时立刻失败，而不是把界面卡住。
-        let mut pipe = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(keys).ok()?;
+        let pipe = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(keys).ok()?;
         if !pipe.metadata().ok()?.file_type().is_fifo() {
             return None;
         }
         // SAFETY: 描述符有效；只是换回阻塞方式，让长的粘贴能完整写进去。
         unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, 0) };
+        Some(Self::writer(pipe))
+    }
+
+    #[cfg(windows)]
+    pub fn open(keys: &Path) -> Option<Self> {
+        windows::connect(keys).map(Self::writer)
+    }
+
+    fn writer(mut pipe: std::fs::File) -> Self {
+        use std::io::Write;
         let (sender, messages) = std::sync::mpsc::channel::<Message>();
         // 写在单独的线程里：对方一时读不过来，界面也不停。
         std::thread::spawn(move || {
@@ -65,10 +74,10 @@ impl Link {
                 }
             }
         });
-        Some(Self { sender })
+        Self { sender }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     pub fn open(_: &Path) -> Option<Self> {
         None
     }
@@ -79,9 +88,48 @@ impl Link {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn host(_: &Job) -> Result<i32> {
     anyhow::bail!("{}", t!("the terminal is not available on this system", "这个系统上没有终端页"))
+}
+
+#[cfg(windows)]
+pub(crate) mod windows;
+#[cfg(windows)]
+pub use windows::host;
+
+/// 程序打开了哪些终端模式（备用屏幕、鼠标、括号粘贴等）。换新的屏幕记录时要先把它们写回去。
+#[derive(Default)]
+struct Modes {
+    on: std::collections::BTreeMap<u16, bool>,
+    /// 正读到一半的 `ESC [ ? …`。
+    partial: Vec<u8>,
+}
+
+impl Modes {
+    fn read(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            match (self.partial.len(), byte) {
+                (_, 0x1b) => self.partial = vec![byte],
+                (1, b'[') | (2, b'?') => self.partial.push(byte),
+                (3..=40, b'0'..=b'9' | b';') => self.partial.push(byte),
+                (3..=41, b'h' | b'l') => {
+                    for mode in String::from_utf8_lossy(&self.partial[3..]).split(';').filter_map(|mode| mode.parse().ok()) {
+                        // 2026 是“这一帧还没画完”，不是持续的状态。
+                        if mode != 2026 {
+                            self.on.insert(mode, byte == b'h');
+                        }
+                    }
+                    self.partial.clear();
+                }
+                _ => self.partial.clear(),
+            }
+        }
+    }
+
+    fn replay(&self) -> String {
+        self.on.iter().map(|(mode, on)| format!("\x1b[?{mode}{}", if *on { 'h' } else { 'l' })).collect()
+    }
 }
 
 #[cfg(unix)]
@@ -89,7 +137,6 @@ pub use unix::host;
 
 #[cfg(unix)]
 mod unix {
-    use std::collections::BTreeMap;
     use std::fs::{self, File};
     use std::io::{ErrorKind, Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -107,40 +154,6 @@ mod unix {
 
     extern "C" fn on_term(_: libc::c_int) {
         STOP.store(true, Ordering::Relaxed);
-    }
-
-    /// 程序打开了哪些终端模式（备用屏幕、鼠标、括号粘贴等）。换新的屏幕记录时要先把它们写回去。
-    #[derive(Default)]
-    pub(super) struct Modes {
-        on: BTreeMap<u16, bool>,
-        /// 正读到一半的 `ESC [ ? …`。
-        partial: Vec<u8>,
-    }
-
-    impl Modes {
-        pub(super) fn read(&mut self, bytes: &[u8]) {
-            for &byte in bytes {
-                match (self.partial.len(), byte) {
-                    (_, 0x1b) => self.partial = vec![byte],
-                    (1, b'[') | (2, b'?') => self.partial.push(byte),
-                    (3..=40, b'0'..=b'9' | b';') => self.partial.push(byte),
-                    (3..=41, b'h' | b'l') => {
-                        for mode in String::from_utf8_lossy(&self.partial[3..]).split(';').filter_map(|mode| mode.parse().ok()) {
-                            // 2026 是“这一帧还没画完”，不是持续的状态。
-                            if mode != 2026 {
-                                self.on.insert(mode, byte == b'h');
-                            }
-                        }
-                        self.partial.clear();
-                    }
-                    _ => self.partial.clear(),
-                }
-            }
-        }
-
-        pub(super) fn replay(&self) -> String {
-            self.on.iter().map(|(mode, on)| format!("\x1b[?{mode}{}", if *on { 'h' } else { 'l' })).collect()
-        }
     }
 
     fn open_pty(size: libc::winsize) -> Result<(File, OwnedFd)> {
@@ -303,9 +316,9 @@ mod unix {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use super::unix::Modes;
+    use super::Modes;
 
     #[test]
     fn modes_are_followed_even_when_a_sequence_is_split() {

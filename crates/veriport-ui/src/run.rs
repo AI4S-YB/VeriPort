@@ -9,6 +9,11 @@ impl Dashboard {
             .flex_col()
             .gap_5()
             .child(title(t!("Run", "运行"), t!("Say in one sentence what to port. VeriPort's agents do the rest and you watch.", "用一句话说清楚要移植什么，剩下的由各个角色去做，你来监督。")));
+        #[cfg(windows)]
+        let page = page.child(note(t!(
+            "Windows preview · Use native Claude Code here. For evaluation and benchmarks, use Linux or WSL. Windows has no evaluation sandbox.",
+            "Windows 实验版支持原生 Claude Code。评估和性能测试请在 Linux 或 WSL 中运行，原生 Windows 暂无评估沙箱。"
+        ), AMBER));
         // 有运行时先看运行；第一次用时配置在前。
         if self.runs.is_empty() {
             page.child(self.start_card(cx))

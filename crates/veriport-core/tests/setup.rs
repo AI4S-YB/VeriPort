@@ -1,9 +1,10 @@
 //! 环境配置：用本机的假下载源和假模型服务检查安装、换源、续传、校验和连接。不访问外网，不调用模型。
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
@@ -86,10 +87,8 @@ fn handle(mut stream: TcpStream, seen: &Log, answer: &dyn Fn(&Request) -> (u16, 
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("sh").args(["-c", "sha256sum 2>/dev/null || shasum -a 256"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(bytes).unwrap();
-    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()[..64].to_string()
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// 一个假的发布源：程序是 `program`，清单里的校验和是 `checksum`。
@@ -101,7 +100,7 @@ fn release_source(id: &'static str, program: Vec<u8>, checksum: String) -> (Sour
         "/9.9.9/manifest.json" => {
             (200, format!(r#"{{"platforms":{{"{platform}":{{"checksum":"{checksum}","size":{size}}}}}}}"#).into_bytes())
         }
-        path if path.ends_with("/claude") => (200, program.clone()),
+        path if path.ends_with(if cfg!(windows) { "/claude.exe" } else { "/claude" }) => (200, program.clone()),
         _ => (404, Vec::new()),
     });
     (Source { id, kind: Kind::Official, base }, log)
@@ -111,8 +110,17 @@ fn release_source(id: &'static str, program: Vec<u8>, checksum: String) -> (Sour
 fn installing_skips_bad_sources_and_resumes_a_partial_download() {
     veriport_core::lang::set_for_thread(veriport_core::lang::Lang::En);
     let home = home();
+    #[cfg(windows)]
+    let mut program = {
+        let src = home.join("fixture.rs");
+        let exe = home.join("fixture.exe");
+        fs::write(&src, r#"fn main() { println!("9.9.9 (Claude Code)"); }"#).unwrap();
+        assert!(std::process::Command::new("rustc").arg(src).arg("-o").arg(&exe).status().unwrap().success());
+        fs::read(exe).unwrap()
+    };
+    #[cfg(unix)]
     let mut program = b"#!/bin/sh\necho '9.9.9 (Claude Code)'\nexit 0\n".to_vec();
-    program.resize(400_000, b'#');
+    program.resize(program.len().max(400_000), b'#');
     let good_sum = sha256(&program);
     let dead = Source { id: "dead", kind: Kind::Official, base: "http://127.0.0.1:1".into() };
     // 内容被换过的源：校验和对不上。
@@ -136,6 +144,7 @@ fn installing_skips_bad_sources_and_resumes_a_partial_download() {
     assert!(log.lock().unwrap().iter().any(|request| request.headers.to_ascii_lowercase().contains("range: bytes=150000-")));
     let installed = setup::managed_claude();
     assert_eq!(fs::read(&installed).unwrap(), program);
+    #[cfg(unix)]
     assert_ne!(fs::metadata(&installed).unwrap().permissions().mode() & 0o111, 0);
     assert_eq!(fs::read_dir(&downloads).unwrap().count(), 0, "装好之后不留下载文件");
 
@@ -164,7 +173,9 @@ fn a_saved_key_is_private_and_goes_only_to_its_own_address() {
 
     let connection = Connection { base_url: base.clone(), api_key: "sk-test-1".into(), model: "m".into(), ..Default::default() };
     launch::save_connection(&connection).unwrap();
+    #[cfg(unix)]
     let mode = fs::metadata(home.join("connection.json")).unwrap().permissions().mode() & 0o777;
+    #[cfg(unix)]
     assert_eq!(mode, 0o600);
     assert!(!format!("{connection:?}").contains("sk-test-1"), "密钥不应出现在调试输出里");
 

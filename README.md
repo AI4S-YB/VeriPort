@@ -136,6 +136,8 @@ Each of those ends in a decision for the researcher: `veriport decide R0001 --de
 
 ## Quick start
 
+**Windows desktop preview** runs native Claude Code via ConPTY. Extract the entire ZIP and open `bin\veriport-ui.exe`. For evaluation and benchmarks use Linux or WSL 2. See [Windows setup](docs/getting-started.md#windows-desktop-experimental).
+
 Setting up for a first real run, step by step: **[Getting started](docs/getting-started.md)**. On macOS, download the archive from [Releases](https://github.com/AI4S-YB/VeriPort/releases), open `VeriPort.app` and follow its Setup tab: the command line is only needed to prepare the holdout data. On Linux, and on Windows with WSL, download the Linux archive and run `start-web.sh` in it: the same pages open in your browser. The command-line version, in short:
 
 Requires Rust 1.100 or later and [Claude Code](https://claude.com/claude-code).

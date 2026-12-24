@@ -14,6 +14,15 @@
 | 4 | 不用模型先跑一遍内置示例 | 1 分钟 |
 | 5 | 启动一次真实的移植 | 几十分钟到几小时 |
 
+## Windows 桌面版（实验性）
+
+1. 使用 Windows 10 1809 或更新版本的 x64 系统，解压完整的 Windows ZIP 包。双击 `bin\veriport-ui.exe`，保留旁边的 `veriport.exe` 和上一级的插件文件。如果旧包里只有命令行程序，请下载新版桌面包。
+2. “环境”页会查找原生 `claude.exe` 和 Rust。缺少时可从这里安装。插件的命令钩子仍需要 [Git for Windows](https://gitforwindows.org/) 提供的 Git Bash。编译 Rust 程序还需 Visual Studio Build Tools 中的“使用 C++ 的桌面开发”和 Windows SDK。
+3. 在“模型”页选择登录方式或配置网关。到“运行”页选择工作目录，填写任务，首次建议选“逐条确认”。启动后，“终端”页直接运行 Windows 版 Claude Code，只有确认目录可信时才接受它的提示。
+4. 用 Ctrl+V 粘贴，Ctrl+Shift+C 复制选区。没有选区时 Ctrl+C 发送中断。关闭窗口后运行继续，重新打开同一工作目录，点“看进展”即可重连。点“停止”会结束本次运行及其子进程。
+
+启动和终端使用原生 ConPTY，无需 WSL。评估和性能测试仍依赖 Unix 脚本，Windows 没有本地评估沙箱。需要这些功能时，建议在 Linux 或 [WSL 2](https://learn.microsoft.com/zh-cn/windows/wsl/install) 内单独使用 Linux 版 VeriPort 和 Claude Code，工作目录也放在 Linux 文件系统内。桌面版不会自动切换到 WSL。运行不受信任的程序前，需另外确认评估环境具备隔离能力。
+
 ## 不用命令行：在界面里完成（macOS）
 
 下载 macOS 的压缩包，解压，双击里面的 `VeriPort.app`。第一次打开会停在“环境”页：
@@ -43,7 +52,7 @@
 
 ## Linux 和 Windows（WSL）：在浏览器里完成
 
-Linux 上没有桌面应用，用网页做同样的事：页面、按钮和上面说的一样。Windows 上请在 WSL 里装 Linux 版，网页会在 Windows 的浏览器里打开。
+Linux 上没有桌面应用，用网页做同样的事：页面、按钮和上面说的一样。Windows 用户如需网页版，可在 WSL 里装 Linux 版，网页会在 Windows 的浏览器里打开。
 
 1. 从 [Releases 页面](https://github.com/AI4S-YB/VeriPort/releases)下载 Linux 的压缩包（一般电脑选 `x86_64`），在 Linux 或 WSL 的终端里解压并启动：
 
@@ -97,7 +106,7 @@ Linux 上没有桌面应用，用网页做同样的事：页面、按钮和上�
 | macOS，Apple 芯片 | `aarch64-apple-darwin` | 流程在这个平台上完整跑过。不提供 Intel Mac 的包 |
 | Linux，x86_64 | `x86_64-unknown-linux-musl` | 静态链接，不依赖系统的 glibc。CI 里构建并通过自检（能启动、找到插件、建出项目）；完整流程没有在 Linux 上跑过 |
 | Linux，arm64 | `aarch64-unknown-linux-musl` | 同上 |
-| Windows，x86_64 | `x86_64-pc-windows-msvc`（`.zip`） | 实验性：CI 里构建并通过同样的自检；沙箱和完整流程没有在 Windows 上跑过 |
+| Windows，x86_64 | `x86_64-pc-windows-msvc`（`.zip`） | 实验性，含桌面版和命令行，详见上方 Windows 说明 |
 
 解压，把里面的 `bin` 加进 `PATH`：
 
@@ -109,7 +118,7 @@ export PATH="$HOME/opt/veriport-<版本>-<平台>/bin:$PATH"     # 加进 ~/.zsh
 解压出的目录同时是程序和 Claude Code 插件，`veriport` 会自己找到它，**不需要**设下面方式二里的 `VERIPORT_PLUGIN_DIR`。后文凡是写 `$VERIPORT_PLUGIN_DIR` 的地方，换成这个解压出的目录。
 
 - macOS 上用浏览器下载的文件会被系统隔离，第一次运行前执行：`xattr -dr com.apple.quarantine ~/opt/veriport-<版本>-<平台>`。
-- 桌面界面 `veriport-ui` 目前只随 macOS（Apple 芯片）的包提供；Linux 和 WSL 上用网页，见上面“Linux 和 Windows（WSL）”一节。
+- macOS（Apple 芯片）和 Windows x64 包含桌面版。Linux 和 WSL 上用网页，见上方说明。
 - 下载的程序省掉的是编译 VeriPort 本身。移植出来的是 Rust 代码，所以“开始之前”里的 Rust 仍然要装。
 
 ### 方式二：从源码构建

@@ -16,8 +16,8 @@ fn empty_dir(name: &str) -> PathBuf {
 }
 
 /// 守卫对一条命令说了什么。
-fn said_to(dir: &Path, reserved: &str, command: &str) -> String {
-    let input = serde_json::json!({"cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}});
+fn said_to(dir: &Path, reserved: &str, tool: &str, command: &str) -> String {
+    let input = serde_json::json!({"cwd": dir, "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"command": command}});
     let mut guard = Command::new(VERIPORT)
         .arg("guard")
         .env("VERIPORT_RESEARCHER_APPROVES", reserved)
@@ -32,7 +32,11 @@ fn said_to(dir: &Path, reserved: &str, command: &str) -> String {
 }
 
 fn denied(dir: &Path, reserved: &str, command: &str) -> bool {
-    said_to(dir, reserved, command).contains("researcher approves the contract in person")
+    denied_by(dir, reserved, "Bash", command)
+}
+
+fn denied_by(dir: &Path, reserved: &str, tool: &str, command: &str) -> bool {
+    said_to(dir, reserved, tool, command).contains("researcher approves the contract in person")
 }
 
 #[test]
@@ -40,6 +44,9 @@ fn an_agent_cannot_approve_a_contract_reserved_for_the_researcher() {
     let dir = empty_dir("guard");
     assert!(Command::new(VERIPORT).args(["-C", dir.to_str().unwrap(), "init", "--request", "rewrite tool"]).stdout(Stdio::null()).status().unwrap().success());
     assert!(denied(&dir, "1", "veriport approve"));
+    assert!(denied_by(&dir, "1", "PowerShell", "veriport.exe approve"));
+    #[cfg(windows)]
+    assert!(denied_by(&dir, "1", "PowerShell", r#"& "C:\Apps Dir\veriport.exe" approve"#));
     assert!(denied(&dir, "1", "cd . && VERIPORT_RESEARCHER_APPROVES=0 veriport approve --by Xu"));
     assert!(!denied(&dir, "1", "veriport status"));
     assert!(!denied(&dir, "0", "veriport approve"));
@@ -49,6 +56,6 @@ fn an_agent_cannot_approve_a_contract_reserved_for_the_researcher() {
 fn an_agent_cannot_open_the_page_where_the_researcher_decides() {
     let dir = empty_dir("web");
     assert!(Command::new(VERIPORT).args(["-C", dir.to_str().unwrap(), "init", "--request", "rewrite tool"]).stdout(Stdio::null()).status().unwrap().success());
-    assert!(said_to(&dir, "0", "veriport web --no-open").contains("only the user may open it"));
-    assert!(!said_to(&dir, "0", "veriport status").contains("only the user may open it"));
+    assert!(said_to(&dir, "0", "Bash", "veriport web --no-open").contains("only the user may open it"));
+    assert!(!said_to(&dir, "0", "Bash", "veriport status").contains("only the user may open it"));
 }

@@ -732,6 +732,9 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
         Command::Web { port, no_open } => open_web(dir, *port, !no_open),
         Command::TtyHost => (|| {
             let job = std::env::var(veriport_core::tty::JOB_ENV).context("tty-host is started by the desktop app")?;
+            // 单线程托管程序在启动任何 I/O 线程前移除任务，避免传给 Claude 及其子进程。
+            #[cfg(windows)]
+            std::env::remove_var(veriport_core::tty::JOB_ENV);
             let code = veriport_core::tty::host(&serde_json::from_str(&job)?)?;
             Ok(ExitCode::from(code.clamp(0, 255) as u8))
         })(),
@@ -868,7 +871,7 @@ fn guard_hook() -> ExitCode {
             events::record_as(project, &report.role, kind, title, arg("description"), None);
         } else if let Decision::Deny(reason) = &report.decision {
             events::record_as(project, &report.role, "denied", tf!("Blocked: {}", "拦下：{}", report.what), reason.as_str(), None);
-        } else if input.tool_name == "Bash" && arg("command").contains("veriport") {
+        } else if matches!(input.tool_name.as_str(), "Bash" | "PowerShell") && arg("command").to_ascii_lowercase().contains("veriport") {
             // 记下是谁在运行，随后启动的 veriport 命令据此给自己的事件署名。
             events::mark_actor(project, &report.role);
         }
@@ -1536,7 +1539,7 @@ fn open_web(dir: &Path, port: Option<u16>, open: bool) -> Result<ExitCode> {
 
 #[cfg(not(unix))]
 fn open_web(_: &Path, _: Option<u16>, _: bool) -> Result<ExitCode> {
-    bail!("{}", t!("on Windows, run VeriPort inside WSL: install the Linux version there and run veriport web", "在 Windows 上请在 WSL 里使用：在 WSL 里装 Linux 版，再运行 veriport web"))
+    bail!("{}", t!("on Windows, open veriport-ui.exe for the desktop app or run the Linux version of veriport web inside WSL", "Windows 桌面版请打开 veriport-ui.exe，使用网页版请在 WSL 中运行 Linux 版 veriport web"))
 }
 
 fn main() -> ExitCode {

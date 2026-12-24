@@ -87,6 +87,8 @@ fn mentions_path(command: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
+    #[cfg(windows)]
+    let command = command.replace('\\', "/");
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
     command.match_indices(name).any(|(start, _)| {
         let before = command[..start].chars().next_back();
@@ -98,6 +100,9 @@ fn mentions_path(command: &str, name: &str) -> bool {
 /// 命令里调用的 veriport 子命令。只看 `veriport` 之后的第一个非选项词，
 /// 引号里的自由文本（标题、说明）不算：`advice new --cost "需要研究者 relock"` 不是在运行 relock。
 fn veriport_subcommands(command: &str) -> Vec<String> {
+    // Windows 的绝对路径也可能写成反斜杠形式。
+    #[cfg(windows)]
+    let command = command.replace('\\', "/");
     // 按 shell 的规则粗略切词：引号里的内容是一个词，并标记为“带引号”。
     let mut words: Vec<(String, bool)> = Vec::new();
     let mut current = String::new();
@@ -136,7 +141,7 @@ fn veriport_subcommands(command: &str) -> Vec<String> {
         // `veriport`、`/path/to/veriport`、`"$VERIPORT"`、`cargo run -p veriport-cli --` 都算。
         let name = words[index].0.rsplit('/').next().unwrap_or_default().trim_matches(['$', '{', '}']).to_lowercase();
         index += 1;
-        if name != "veriport" && name != "veriport-cli" {
+        if !matches!(name.as_str(), "veriport" | "veriport.exe" | "veriport-cli" | "veriport-cli.exe") {
             continue;
         }
         // 跳过全局选项（-C <目录>）和其他以 - 开头的词。
@@ -446,7 +451,7 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         root: root.clone(),
         role: role_from_agent_type(input.agent_type.as_deref()),
         what: match (tool, &target, &root) {
-            ("Bash", _, _) => tf!("Bash: {}", "Bash：{}", clip(arg("command").unwrap_or(""), 120)),
+            ("Bash" | "PowerShell", _, _) => tf!("{tool}: {}", "{tool}：{}", clip(arg("command").unwrap_or(""), 120)),
             (_, Some(path), Some(root)) => {
                 format!("{tool} {}", relative(root, path).unwrap_or_else(|| path.to_string_lossy().into_owned()))
             }
@@ -462,7 +467,7 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         report.decision = key_denied();
         return report;
     }
-    if !matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "Read" | "Grep" | "Glob" | "Bash") {
+    if !matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "Read" | "Grep" | "Glob" | "Bash" | "PowerShell") {
         return report;
     }
     // 评估方在本机时，它的目录对所有角色（包括主会话）都不可见。
@@ -499,7 +504,7 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
 
     report.decision = match (tool, op, target) {
         // 这次运行说好了契约由研究者本人批准。已经批准的不拦：再运行一次只会说明是谁批准的。
-        ("Bash", _, _) if !locked && reserved_approval() && veriport_subcommands(arg("command").unwrap_or("")).iter().any(|sub| sub == "approve") => {
+        ("Bash" | "PowerShell", _, _) if !locked && reserved_approval() && veriport_subcommands(arg("command").unwrap_or("")).iter().any(|sub| sub == "approve") => {
             Decision::Deny(
                 t!(
                     "veriport: in this run the researcher approves the contract in person, on the Decisions page of the app or in a terminal. Explain the key points of the contract, say that it is waiting for approval, and end your turn. When they tell you to go on, run veriport approve again: once it reports who approved the contract, continue",
@@ -508,7 +513,7 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
                 .to_string(),
             )
         }
-        ("Bash", _, _) => config.decide_bash(locked, role, arg("command").unwrap_or("")),
+        ("Bash" | "PowerShell", _, _) => config.decide_bash(locked, role, arg("command").unwrap_or("")),
         (_, Some(op), Some(path)) => match relative(&project.root, &path) {
             Some(rel) => config.decide(locked, role, op, &rel),
             None => Decision::Allow,
@@ -529,6 +534,9 @@ mod tests {
     #[test]
     fn only_the_subcommand_counts_not_free_text() {
         assert_eq!(veriport_subcommands("veriport -C /p relock --by x"), ["relock"]);
+        assert_eq!(veriport_subcommands("veriport.exe approve"), ["approve"]);
+        #[cfg(windows)]
+        assert_eq!(veriport_subcommands(r#""C:\Apps Dir\VeriPort.exe" relock"#), ["relock"]);
         assert_eq!(veriport_subcommands("cd /p && \"$VERIPORT\" decide R0001 --decision fix --by x"), ["decide"]);
         assert_eq!(veriport_subcommands("cargo run -q -p veriport-cli -- keygen"), ["keygen"]);
         assert_eq!(veriport_subcommands("./target/debug/veriport report; veriport submit"), ["report", "submit"]);

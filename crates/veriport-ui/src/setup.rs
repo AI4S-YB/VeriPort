@@ -60,10 +60,10 @@ impl Dashboard {
         let Some(detection) = self.detection.clone() else { return };
         let source = self.source;
         self.start_job(cx, move |job| {
-            if detection.evaluator.is_none() {
+            if !cfg!(windows) && detection.evaluator.is_none() {
                 setup::setup_local_evaluator(&setup::default_evaluator_home())?;
             }
-            if !detection.linker {
+            if !cfg!(windows) && !detection.linker {
                 // 系统自己的安装窗口，由用户在里面确认；不等它装完。
                 if let Err(error) = setup::request_command_line_tools() {
                     job.say(format!("  {error:#}"));
@@ -113,8 +113,8 @@ impl Dashboard {
         for (absent, name) in [
             (detection.claude.path.is_none(), "Claude Code"),
             (detection.cargo.path.is_none(), "Rust"),
-            (!detection.linker, t!("build tools", "编译工具")),
-            (detection.evaluator.is_none(), t!("the evaluator", "评估方")),
+            (!cfg!(windows) && !detection.linker, t!("build tools", "编译工具")),
+            (!cfg!(windows) && detection.evaluator.is_none(), t!("the evaluator", "评估方")),
         ] {
             if absent {
                 missing.push(name);
@@ -127,7 +127,7 @@ impl Dashboard {
                     .items_center()
                     .gap_4()
                     .child(cast::avatar("main", 36.))
-                    .child(div().flex_1().min_w_0().child(heading(t!("This computer is ready", "这台电脑已经准备好了"))).child(muted(t!("Next, connect a model.", "接下来接上模型。"))))
+                    .child(div().flex_1().min_w_0().child(heading(if cfg!(windows) { t!("Claude Code and Rust detected", "已检测到 Claude Code 和 Rust") } else { t!("This computer is ready", "这台电脑已经准备好了") })).child(muted(t!("Next, connect a model.", "接下来接上模型。"))))
                     .child(primary("setup-next", t!("Next: models", "下一步：模型"), true).on_click(cx.listener(|this, _, _, cx| this.go(Tab::Models, cx)))),
             );
         }
@@ -166,7 +166,7 @@ impl Dashboard {
     }
 
     pub fn setup_page(&self, cx: &mut Context<Self>) -> Div {
-        let page = div().flex().flex_col().gap_5().child(title(t!("Setup", "环境"), t!("VeriPort installs what it needs. You do not have to open a terminal.", "需要的东西由 VeriPort 来装，不用打开终端。")));
+        let page = div().flex().flex_col().gap_5().child(title(t!("Setup", "环境"), if cfg!(windows) { t!("Install Git for Windows for the plugin hooks. WSL is optional.", "插件钩子需要 Git for Windows 提供的 Git Bash。WSL 可选。") } else { t!("VeriPort installs what it needs. You do not have to open a terminal.", "需要的东西由 VeriPort 来装，不用打开终端。") }));
         let Some(detection) = self.detection.clone() else {
             return page.child(card().p_5().child(muted(t!("Checking what is installed on this computer…", "正在检查这台电脑上装了什么…"))));
         };
@@ -184,6 +184,8 @@ impl Dashboard {
         let (rust_ok, rust) = tool(&detection.cargo);
         let linker = if detection.linker {
             muted(t!("installed", "已安装"))
+        } else if cfg!(windows) {
+            muted(t!("Install Visual Studio Build Tools with Desktop development with C++ and Windows SDK.", "请安装 Visual Studio Build Tools，勾选“使用 C++ 的桌面开发”和 Windows SDK。"))
         } else if cfg!(target_os = "macos") {
             muted(t!("missing; macOS will show its own install window", "没有安装；macOS 会弹出它自己的安装窗口"))
         } else {
@@ -191,6 +193,7 @@ impl Dashboard {
         };
         let (evaluator_ok, evaluator) = match &detection.evaluator {
             Some(place) => (Some(true), mono(short_path(std::path::Path::new(place))).truncate()),
+            None if cfg!(windows) => (None, muted(t!("Use Linux or WSL for evaluation. Windows has no sandbox.", "评估请使用 Linux 或 WSL。Windows 暂无评估沙箱。"))),
             None => (None, muted(tf!("will be a folder on this computer: {}", "会放在本机的一个目录里：{}", short_path(&setup::default_evaluator_home())))),
         };
         let mut list = panel()

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -132,11 +132,12 @@ fn search_dirs() -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         dirs.extend(exe.parent().map(Path::to_path_buf));
     }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = std::env::home_dir() {
         for rel in [".local/bin", ".cargo/bin", ".claude/local", ".npm-global/bin"] {
             dirs.push(home.join(rel));
         }
     }
+    #[cfg(unix)]
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
     // 界面替用户装的那一份排在最后：用户自己装过的优先。
     dirs.extend(crate::setup::managed_claude().parent().map(Path::to_path_buf));
@@ -144,6 +145,18 @@ fn search_dirs() -> Vec<PathBuf> {
 }
 
 pub fn which(name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let file = format!("{name}.exe");
+    #[cfg(windows)]
+    let name = if Path::new(name).extension().is_none() { file.as_str() } else { name };
+    #[cfg(windows)]
+    if name == "veriport.exe" {
+        // 优先使用与桌面版配套的托管程序。
+        let sibling = std::env::current_exe().ok()?.with_file_name(name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
     search_dirs().into_iter().map(|dir| dir.join(name)).find(|path| is_executable(path))
 }
 
@@ -160,7 +173,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 fn version_of(path: &Path) -> String {
-    let output = Command::new(path).arg("--version").stdin(Stdio::null()).output();
+    let output = crate::background_command(path).arg("--version").stdin(Stdio::null()).output();
     match output {
         Ok(output) => String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or_default().trim().to_string(),
         Err(error) => tf!("cannot run: {error}", "无法运行：{error}"),
@@ -181,6 +194,7 @@ pub fn plugin_dir() -> Option<PathBuf> {
         return has_plugin(&dir).then_some(dir);
     }
     let exe = std::env::current_exe().ok()?;
+    #[cfg(unix)]
     let exe = exe.canonicalize().unwrap_or(exe);
     // macOS 的 VeriPort.app 里，程序在 Contents/MacOS，插件在 Contents/Resources。
     exe.ancestors().flat_map(|dir| [dir.to_path_buf(), dir.join("Resources")]).find(|dir| has_plugin(dir))
@@ -355,7 +369,7 @@ fn request(url: &str, key: &str, auth: Auth, body: Option<&str>, seconds: u32) -
         Auth::ApiKey => format!("header = \"x-api-key: {key}\"\n"),
     };
     config += "header = \"anthropic-version: 2023-06-01\"\n";
-    let mut command = Command::new(curl);
+    let mut command = crate::background_command(curl);
     command.args(["-s", "-S", "--max-time", &seconds.to_string(), "-w", "\n%{http_code}", "-K", "-"]);
     if let Some(body) = body {
         command.args(["-H", "content-type: application/json", "--data-binary", body]);
@@ -454,7 +468,7 @@ pub fn detect(gateway: &str) -> Detection {
 
 /// 用户自己的 Claude Code 登录了没有。问不出来时为空。
 pub fn logged_in(claude: &Path) -> Option<bool> {
-    let output = Command::new(claude).args(["auth", "status", "--json"]).stdin(Stdio::null()).output().ok()?;
+    let output = crate::background_command(claude).args(["auth", "status", "--json"]).stdin(Stdio::null()).output().ok()?;
     serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()?.get("loggedIn")?.as_bool()
 }
 
@@ -613,7 +627,7 @@ fn plugin_with_models(plugin: &Path, config: &Config, id: &str) -> Result<PathBu
         if model.is_empty() {
             continue;
         }
-        let Some(rest) = text.strip_prefix("---\n") else {
+        let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
             bail!("{}", tf!("cannot set the model of the role {role}: {} has no frontmatter", "无法设置角色 {role} 的模型：{} 没有文件头", path.display()));
         };
         // JSON 字符串也是合法的 YAML：模型名里有什么字符都不会破坏文件头。
@@ -644,6 +658,10 @@ pub struct Run {
     pub config: Config,
     pub workdir: PathBuf,
     pub pid: u32,
+    /// Windows 会复用 PID。只连接创建时间也相符的托管进程。
+    #[cfg(windows)]
+    #[serde(default)]
+    pub created: u64,
     pub started_at: String,
     /// 逐条消息（stream-json）。
     pub log: PathBuf,
@@ -670,7 +688,7 @@ pub struct Session {
 /// 随机的会话编号（UUID 第 4 版）。
 fn session_id() -> Result<String> {
     let mut bytes = [0u8; 16];
-    std::io::Read::read_exact(&mut fs::File::open("/dev/urandom")?, &mut bytes)?;
+    getrandom::fill(&mut bytes)?;
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -715,13 +733,17 @@ pub fn start(workdir: &Path, config: &Config, detection: &Detection) -> Result<R
         bail!("{}", t!("the detection result is incomplete", "检测结果不完整"));
     };
     fs::create_dir_all(workdir).with_context(|| tf!("cannot create {}", "无法创建 {}", workdir.display()))?;
+    #[cfg(not(windows))]
     let workdir = workdir.canonicalize()?;
+    // 避免给 Git Bash 和插件传入 Windows 扩展路径前缀。
+    #[cfg(windows)]
+    let workdir = std::path::absolute(workdir)?;
     let runs = workdir.join(RUNS_DIR);
     fs::create_dir_all(&runs)?;
     save_config(&workdir, config)?;
 
     let stamp = chrono::Local::now();
-    let id = format!("{}-{}", stamp.format("%Y%m%d-%H%M%S"), slug(&config.model));
+    let id = format!("{}-{}", stamp.format(if cfg!(windows) { "%Y%m%d-%H%M%S%6f" } else { "%Y%m%d-%H%M%S" }), slug(&config.model));
     let (log, errors, exit) = (runs.join(format!("{id}.jsonl")), runs.join(format!("{id}.err")), runs.join(format!("{id}.exit")));
 
     let per_role = config.role_models.values().any(|model| !model.is_empty());
@@ -732,6 +754,7 @@ pub fn start(workdir: &Path, config: &Config, detection: &Detection) -> Result<R
     // - 时间上限；
     // - 结束时写下退出码。
     // 整个进程组一起结束：`stop` 向进程组发信号，这里的 trap 负责善后。
+    #[cfg(not(windows))]
     let script = r#"
 part="$VERIPORT_RUN_EXIT.part"
 ( "$@"; echo $? > "$part" ) | grep --line-buffered -v '"subtype":"thinking_tokens"' > "$VERIPORT_RUN_LOG" &
@@ -764,10 +787,11 @@ kill -s TERM -- "-$$" 2>/dev/null
 exit "$status"
 "#;
     // 脚本写进出错记录的那句话跟随输出语言；脚本本身不变。
+    #[cfg(not(windows))]
     let script = script.replace("到达时间上限，已停止", t!("time limit reached, stopped", "到达时间上限，已停止"));
     let seconds = (config.max_hours.max(0.0) * 3600.0) as u64;
     let home = if config.via_gateway() { runs.join("claude-config").join(slug(&config.model)) } else { claude_home() };
-    let session = match config.terminal && cfg!(unix) {
+    let session = match config.terminal && cfg!(any(unix, windows)) {
         true => Some(Session { id: session_id()?, home: home.clone(), screen: runs.join(format!("{id}.screen")), keys: runs.join(format!("{id}.keys")) }),
         false => None,
     };
@@ -776,22 +800,36 @@ exit "$status"
         arguments.extend(["--model".to_string(), config.model.clone()]);
     }
     arguments.extend(["--plugin-dir".to_string(), plugin.to_string_lossy().into_owned(), "--permission-mode".to_string(), config.permission_mode.clone()]);
+    let host = |command, screen, keys| -> Result<std::process::Command> {
+        let job = crate::tty::Job { command, screen, keys, exit: exit.clone(), seconds };
+        let mut command = crate::background_command(veriport);
+        command.arg("tty-host").env(crate::tty::JOB_ENV, serde_json::to_string(&job)?);
+        Ok(command)
+    };
     let mut command = match &session {
         Some(session) => {
             arguments.splice(0..0, [claude.to_string_lossy().into_owned()]);
             arguments.extend(["--session-id".to_string(), session.id.clone()]);
-            let job = crate::tty::Job { command: arguments, screen: session.screen.clone(), keys: session.keys.clone(), exit: exit.clone(), seconds };
-            let mut command = Command::new(veriport);
-            command.arg("tty-host").env(crate::tty::JOB_ENV, serde_json::to_string(&job)?);
-            command
+            host(arguments, session.screen.clone(), session.keys.clone())?
         }
+        #[cfg(windows)]
         None => {
-            let mut command = Command::new("sh");
+            arguments.splice(0..0, [claude.to_string_lossy().into_owned(), "-p".to_string()]);
+            arguments.extend(["--output-format".to_string(), "stream-json".to_string(), "--verbose".to_string()]);
+            host(arguments, log.clone(), PathBuf::new())?
+        }
+        #[cfg(not(windows))]
+        None => {
+            let mut command = crate::background_command("sh");
             command.arg("-c").arg(script).arg("veriport-run").arg(claude).arg("-p").args(arguments);
             command.args(["--output-format", "stream-json", "--verbose"]);
             command
         }
     };
+    #[cfg(windows)]
+    if session.is_some() {
+        command.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
+    }
     command.current_dir(&workdir);
 
     // hook 要能找到 veriport 和 claude。
@@ -799,6 +837,7 @@ exit "$status"
     path.extend(std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default());
     // 实现 Agent 要用 cargo；界面从 Finder 启动时它不在 PATH 里。
     path.extend(detection.cargo.path.as_deref().and_then(Path::parent).map(Path::to_path_buf));
+    #[cfg(unix)]
     path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     command.env("PATH", std::env::join_paths(path)?);
     // Agent 的提示词引用的是英文输出：不管启动它的人在终端里用什么语言，这次会话里 veriport 都说英文。
@@ -861,6 +900,8 @@ exit "$status"
         config: config.clone(),
         workdir,
         pid: child.id(),
+        #[cfg(windows)]
+        created: crate::tty::windows::created(&child)?,
         started_at: stamp.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         log,
         errors,
@@ -868,7 +909,7 @@ exit "$status"
         session,
     };
     fs::write(runs.join(format!("{id}.run.json")), serde_json::to_string_pretty(&run)? + "\n")?;
-    // 不等它结束：句柄丢掉后进程继续运行，由 sh 那一层写下退出码。
+    // 不等它结束：句柄丢掉后进程继续运行，由托管进程写下退出码。
     drop(child);
     Ok(run)
 }
@@ -877,7 +918,7 @@ exit "$status"
 fn claude_home() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude"))
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".claude"))
 }
 
 /// 工作目录下的全部运行，最新的在前。
@@ -893,6 +934,7 @@ pub fn list(workdir: &Path) -> Vec<Run> {
     runs
 }
 
+#[cfg(not(windows))]
 fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -911,6 +953,9 @@ impl Run {
         match fs::read_to_string(&self.exit).ok().and_then(|text| text.trim().parse::<i32>().ok()) {
             Some(0) => State::Finished,
             Some(code) => State::Failed(code),
+            #[cfg(windows)]
+            None if crate::tty::windows::alive(self.pid, self.created) => State::Running,
+            #[cfg(not(windows))]
             None if alive(self.pid) => State::Running,
             None => State::Lost,
         }
@@ -949,6 +994,9 @@ impl Run {
         unsafe {
             libc::killpg(self.pid as libc::pid_t, libc::SIGTERM);
         }
+        #[cfg(windows)]
+        crate::tty::windows::stop(self.pid, self.created)?;
+        #[cfg(not(windows))]
         if !self.exit.exists() {
             // sh 那一层可能来不及写退出码；补上，免得状态一直显示“进程已不在”。
             let _ = fs::write(&self.exit, "143\n");

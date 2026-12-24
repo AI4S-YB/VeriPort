@@ -41,6 +41,11 @@ esac
 
 cargo build --release --locked --target "$target" -p veriport-cli
 
+# A Windows release must contain the matching UI and CLI.
+case $target in
+    *windows*) test -f "target/$target/release/veriport-ui.exe" || { echo "Build veriport-ui first" >&2; exit 1; } ;;
+esac
+
 stage="$out/$name"
 if [ -e "$stage" ]; then
     echo "package.sh: $stage already exists; remove it or choose another output directory" >&2
@@ -48,7 +53,6 @@ if [ -e "$stage" ]; then
 fi
 mkdir -p "$stage/bin" "$stage/docs"
 cp "target/$target/release/veriport$exe" "$stage/bin/"
-# The desktop app is optional: it is included when a release build of it exists for this target.
 if [ -f "target/$target/release/veriport-ui$exe" ]; then
     cp "target/$target/release/veriport-ui$exe" "$stage/bin/"
     case $target in
@@ -88,6 +92,7 @@ if [ "$smoke" = "--smoke" ]; then
     esac
     program="$check/$name/bin/veriport$exe"
     unset VERIPORT_PLUGIN_DIR
+    if [ "$exe" = ".exe" ]; then test -s "$check/$name/bin/veriport-ui.exe"; fi
     "$program" --version
     # doctor exits with an error when Claude Code is missing, which is the case on a build machine; only the plugin line matters here.
     report=$("$program" doctor 2>&1 || true)

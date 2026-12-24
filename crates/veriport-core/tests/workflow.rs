@@ -17,7 +17,7 @@ fn project(name: &str) -> Project {
     template::init(&dir, "用 Rust 重写 bwa").unwrap();
 
     let contract = dir.join("veriport/contract.yaml");
-    let text = fs::read_to_string(&contract).unwrap();
+    let text = fs::read_to_string(&contract).unwrap().replace("\r\n", "\n");
     assert!(text.contains("request: \"用 Rust 重写 bwa\""));
     // 版本号故意不加引号：YAML 会把它读成数字，解析不能因此失败。
     fs::write(&contract, text.replacen("  name: \"\"\n  version: \"\"", "  name: bwa\n  version: 0.7", 1)).unwrap();
@@ -288,7 +288,8 @@ fn a_local_evaluator_directory_is_off_limits_to_every_role() {
     fs::create_dir_all(&base).unwrap();
     let base = base.canonicalize().unwrap();
     let home = base.join("homes/tool-rs");
-    write(&project, "veriport/evaluator.yaml", &format!("public_keys: []\nssh: \"\"\nremote: \"{}/homes/{{project}}\"\n", base.display()));
+    let remote = serde_json::to_string(&base.join("homes").join("{project}")).unwrap();
+    write(&project, "veriport/evaluator.yaml", &format!("public_keys: []\nssh: \"\"\nremote: {remote}\n"));
     fs::create_dir_all(home.join("holdout/d1/oracle")).unwrap();
     fs::write(home.join("holdout/d1/oracle/stages.json"), "{}").unwrap();
     let oracle = home.join("holdout/d1/oracle/stages.json").to_string_lossy().into_owned();

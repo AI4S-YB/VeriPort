@@ -22,7 +22,7 @@ pub const BLUE: u32 = 0x2563c9;
 pub const GRAY: u32 = 0x56616f;
 
 /// 路径、模型名和终端用等宽字体：它们要逐字核对。
-pub const MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else { "DejaVu Sans Mono" };
+pub const MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" };
 
 /// 一页的标题和一句说明。
 pub fn title(text: impl Into<SharedString>, note: impl Into<SharedString>) -> Div {

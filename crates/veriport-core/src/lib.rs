@@ -60,6 +60,19 @@ pub mod worth;
 
 mod loose;
 
+/// 后台探测、安装和托管进程不弹出单独的控制台窗口。
+fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let command = std::process::Command::new(program);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = command;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        command
+    };
+    command
+}
+
 /// 让命令行在输出管道被关闭时（例如接了 `| head`）安静退出，而不是报错崩溃。
 pub fn quiet_on_closed_pipe() {
     #[cfg(unix)]

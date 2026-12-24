@@ -19,7 +19,7 @@ fn write(name: &str, value: &str) {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    std::env::home_dir().unwrap_or_default()
 }
 
 pub fn remember_workdir(dir: &Path) {

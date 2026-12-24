@@ -9,6 +9,8 @@
 //! - “总览”和“时间线”页：只读的结果和过程。所有数字都来自 veriport-core，
 //!   与 `veriport status`、`veriport report`、`veriport log` 完全一致。
 
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod cast;
 mod decide;
 mod input;
@@ -366,7 +368,8 @@ fn startup_workdir(given: Option<&String>) -> PathBuf {
         return PathBuf::from(dir);
     }
     match std::env::current_dir() {
-        Ok(dir) if dir.parent().is_some() && dir != prefs::home() => PathBuf::from("."),
+        Ok(dir) if dir.parent().is_some() && dir != prefs::home()
+            && !(cfg!(windows) && std::env::current_exe().is_ok_and(|exe| exe.parent() == Some(dir.as_path()))) => PathBuf::from("."),
         _ => prefs::last_workdir(),
     }
 }
@@ -1096,7 +1099,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("VeriPort".into()),
+                    title: Some(if cfg!(windows) { t!("VeriPort · Windows (experimental)", "VeriPort · Windows（实验性）") } else { "VeriPort" }.into()),
                     // macOS：侧栏一直铺到窗口顶上，窗口按钮画在它上面。
                     appears_transparent: cfg!(target_os = "macos"),
                     traffic_light_position: cfg!(target_os = "macos").then(|| gpui::point(px(16.), px(16.))),

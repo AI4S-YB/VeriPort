@@ -97,7 +97,12 @@ fn file_number(meta: &fs::Metadata) -> u64 {
     std::os::unix::fs::MetadataExt::ino(meta)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn file_number(meta: &fs::Metadata) -> u64 {
+    std::os::windows::fs::MetadataExt::creation_time(meta)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn file_number(_: &fs::Metadata) -> u64 {
     0
 }
@@ -226,7 +231,7 @@ impl Screen {
     fn read(&mut self, cx: &mut Context<Self>) -> bool {
         let Ok(mut file) = fs::File::open(&self.path) else { return false };
         let Ok(meta) = file.metadata() else { return false };
-        if self.file != file_number(&meta) {
+        if self.file != file_number(&meta) || meta.len() < self.offset {
             if self.file != 0 {
                 self.term = Term::new(Config::default(), &self.size, self.outbox.clone());
                 self.parser = Processor::new();
@@ -329,7 +334,10 @@ impl Screen {
             return;
         }
         let key = &event.keystroke;
-        if key.modifiers.platform {
+        // Windows 保留 Ctrl+C 中断；有选区时复制。Ctrl+Shift+C/V 始终操作剪贴板。
+        let clipboard = cfg!(windows) && key.modifiers.control && !key.modifiers.alt
+            && (key.modifiers.shift || key.key == "v" || key.key == "c" && self.term.selection_to_string().is_some_and(|s| !s.is_empty()));
+        if key.modifiers.platform || clipboard {
             match key.key.as_str() {
                 "c" => {
                     if let Some(text) = self.term.selection_to_string().filter(|text| !text.is_empty()) {

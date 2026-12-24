@@ -14,6 +14,15 @@ There are five steps. The first four are done once:
 | 4 | Replay the bundled example, without a model | 1 minute |
 | 5 | Launch a real port | tens of minutes to hours |
 
+## Windows desktop (experimental)
+
+1. On x64 Windows 10 version 1809 or newer, extract the entire Windows ZIP. Open `bin\veriport-ui.exe`. Keep `veriport.exe` beside it and the plugin files in the parent directory. If your existing archive only has the CLI, download the updated desktop build.
+2. Setup looks for native `claude.exe` and Rust and can install missing tools. Plugin hooks still need Git Bash from [Git for Windows](https://gitforwindows.org/). To build Rust programs, install Visual Studio Build Tools with Desktop development with C++ and the Windows SDK.
+3. Choose a login or gateway on Models. On Run, choose a working directory, enter a task and select **Ask me each time** for your first run. Start opens native Claude Code on Terminal. Accept the directory prompt only if you trust the folder.
+4. Paste with Ctrl+V and copy a selection with Ctrl+Shift+C. Ctrl+C interrupts when there is no selection. Closing the window leaves the session running. Reopen the same directory and click **Watch** to reconnect. **Stop** ends the run and its descendants.
+
+Native ConPTY sessions work without WSL. Evaluation and benchmarks still depend on Unix scripts and Windows has no evaluation sandbox. For those stages, use the Linux CLI and Claude Code inside Linux or [WSL 2](https://learn.microsoft.com/windows/wsl/install), with a working directory on the Linux filesystem. The desktop app does not switch to WSL automatically. Verify isolation separately before running untrusted programs.
+
 ## Without the command line: set it up in the app (macOS)
 
 Download the macOS archive, unpack it and double-click `VeriPort.app`. The first time, it opens on the Setup tab:
@@ -43,7 +52,7 @@ Steps 1 to 3 below are the command-line way; if you have set things up in the ap
 
 ## Linux and Windows (WSL): set it up in the browser
 
-There is no desktop app for Linux; a web page does the same, with the same pages and buttons as above. On Windows, install the Linux version inside WSL; the page opens in your Windows browser.
+There is no desktop app for Linux; a web page does the same, with the same pages and buttons as above. For the browser interface on Windows, install the Linux version inside WSL. The page opens in your Windows browser.
 
 1. Download the Linux archive from the [Releases page](https://github.com/AI4S-YB/VeriPort/releases) (`x86_64` for most computers), then unpack and start it in a Linux or WSL terminal:
 
@@ -97,7 +106,7 @@ Download the archive for your platform from the [Releases page](https://github.c
 | macOS, Apple silicon | `aarch64-apple-darwin` | The whole workflow has run on this platform. There is no archive for Intel Macs |
 | Linux, x86_64 | `x86_64-unknown-linux-musl` | Statically linked, independent of the system glibc. Built in CI and passes a self-check there (it starts, finds the plugin and creates a project); the whole workflow has not run on Linux |
 | Linux, arm64 | `aarch64-unknown-linux-musl` | Same |
-| Windows, x86_64 | `x86_64-pc-windows-msvc` (`.zip`) | Experimental: built in CI and passes the same self-check; the sandbox and the whole workflow have not run on Windows |
+| Windows, x86_64 | `x86_64-pc-windows-msvc` (`.zip`) | Experimental desktop and CLI. See Windows desktop above |
 
 Unpack it and put its `bin` on your `PATH`:
 
@@ -109,7 +118,7 @@ export PATH="$HOME/opt/veriport-<version>-<platform>/bin:$PATH"     # add it to 
 The unpacked directory is both the program and the Claude Code plugin, and `veriport` finds it on its own. You do **not** need the `VERIPORT_PLUGIN_DIR` of option 2. Wherever the rest of this guide writes `$VERIPORT_PLUGIN_DIR`, use the unpacked directory.
 
 - On macOS a file downloaded with a browser is quarantined. Before the first run: `xattr -dr com.apple.quarantine ~/opt/veriport-<version>-<platform>`.
-- The desktop app `veriport-ui` currently ships only in the macOS (Apple silicon) archive; on Linux and in WSL use the web page, see "Linux and Windows (WSL)" above.
+- The macOS (Apple silicon) and Windows x64 archives include the desktop app. For Linux and WSL, see the browser instructions above.
 - The download saves you compiling VeriPort itself. A port produces Rust code, so the Rust from "Before you start" is still needed.
 
 ### Option 2: build from source

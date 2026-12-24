@@ -5826,6 +5826,7 @@ dependencies = [
  "chrono",
  "ed25519-dalek",
  "flate2",
+ "getrandom 0.4.4",
  "globset",
  "include_dir",
  "libc",
@@ -5835,6 +5836,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha2",
  "tar",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
