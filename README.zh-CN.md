@@ -136,6 +136,8 @@ flowchart LR
 
 ## 快速开始
 
+第一次真实运行的完整准备步骤见 **[上手文档](docs/getting-started.zh-CN.md)**。简要版：
+
 需要 Rust 1.100 及以上和 [Claude Code](https://claude.com/claude-code)。
 
 ```bash
@@ -160,14 +162,14 @@ veriport keygen      # 在评估方运行：打印公钥，私钥留在那里
 claude --plugin-dir .
 ```
 ```
-/veriport:port 用 Rust 重写 seqkit
+/veriport:port 用 Rust 重写 fastx_trimmer
 ```
 
 或者无头地在后台运行，用模型网关上的任何模型：
 
 ```bash
 veriport doctor                                   # 检测 Claude Code、插件和模型网关
-veriport -C ~/ports launch --request "用 Rust 重写 seqkit" --model <模型> --permission-mode bypassPermissions
+veriport -C ~/ports launch --request "用 Rust 重写 fastx_trimmer" --model <模型> --permission-mode bypassPermissions
 veriport -C ~/ports runs                          # 每个角色此刻在做什么
 ```
 
@@ -248,7 +250,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 | `template/vendor/veriport-trace` | 零依赖的小库，移植出的程序用它报告阶段计数 |
 | `agents/`、`skills/`、`hooks/`、`.claude-plugin/` | Claude Code 插件：一个入口技能、六个角色 Agent、防护 hook |
 | `examples/readstats` | 一个完整的小例子，`demo.sh` 可以重放 |
-| `docs/` | 截图和详细说明 |
+| `docs/` | 上手文档、详细说明和截图 |
 
 ## 现状
 

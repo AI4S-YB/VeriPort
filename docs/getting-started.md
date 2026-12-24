@@ -1,0 +1,315 @@
+# Getting started: from install to a first real run
+
+English · [简体中文](getting-started.zh-CN.md)
+
+This guide covers everything a real test needs: setting up Claude Code, setting up VeriPort, launching a port, and the steps during a run that only you can take. These steps were verified on macOS (Apple silicon); the few that were not are listed at the end. Linux has not been tested yet.
+
+There are five steps. The first four are done once:
+
+| Step | What | Roughly |
+|---|---|---|
+| 1 | Install VeriPort | 10 minutes, mostly compiling |
+| 2 | Set up Claude Code and a model | 5 minutes |
+| 3 | Set up the independent evaluator | 5 minutes |
+| 4 | Replay the bundled example, without a model | 1 minute |
+| 5 | Launch a real port | tens of minutes to hours |
+
+## Before you start
+
+You need:
+
+- **Rust**: install [rustup](https://rustup.rs); the repository's `rust-toolchain.toml` selects 1.100.1 for you.
+- **Claude Code**: `claude --version` works in your terminal. This guide was checked against 2.1.353.
+- **A model you can use**, one of:
+  - your own Claude Code login;
+  - a model gateway that speaks the Anthropic API (this lets you use any model).
+- **The tool you want to rewrite runs on this machine.** VeriPort collects the expected answers by running the reference software. If it cannot run, nothing can be verified.
+
+## 1. Install VeriPort
+
+```bash
+git clone https://github.com/AI4S-YB/VeriPort.git
+cd VeriPort
+cargo install --path crates/veriport-cli     # the veriport command
+cargo install --path crates/veriport-ui      # optional: the desktop app, veriport-ui
+```
+
+`cargo install` puts the programs in `~/.cargo/bin`. From there they cannot find the plugin in the repository, so tell them where the source is. Add this line to `~/.zshrc` (or your shell's startup file), with the path of your clone:
+
+```bash
+export VERIPORT_PLUGIN_DIR="$HOME/src/VeriPort"
+```
+
+Check the install:
+
+```bash
+veriport --version
+```
+
+## 2. Set up Claude Code
+
+VeriPort does not replace Claude Code: a port is a Claude Code session with the VeriPort plugin loaded. This step confirms three things: Claude Code works, a model works, and the plugin can be found.
+
+### 2.1 Choose how to reach a model
+
+**Option A: your own Claude Code login.** First check that it works without the interactive UI:
+
+```bash
+claude -p "say ok"
+```
+
+A one-line reply means it works. If you get an error (for example, the subscription you are logged in with cannot be used from the command line), run `/login` again inside `claude`, or use option B.
+
+**Option B: a model gateway.** A gateway is a local or remote service that speaks the Anthropic API. VeriPort looks for one at `http://127.0.0.1:3425` by default.
+
+- Different address: add `--gateway <address>` to each command.
+- The gateway needs a key: set the environment variable `VERIPORT_GATEWAY_KEY`.
+- The model and the gateway are passed only to the one process being launched, through environment variables, and that process uses its own Claude Code configuration directory inside the working directory. Your usual login, settings and plugins are neither brought in nor changed.
+
+### 2.2 Let Claude Code find the plugin
+
+- **Launching with `veriport launch` or the desktop app**: nothing to do. The launcher loads the plugin itself.
+- **Using interactive Claude Code**: name the plugin directory when you start it.
+
+  ```bash
+  claude --plugin-dir "$VERIPORT_PLUGIN_DIR"
+  ```
+
+  Or install it permanently: inside Claude Code run `/plugin marketplace add AI4S-YB/VeriPort`, then `/plugin install veriport@veriport`.
+
+The plugin's guard hook calls the `veriport` command. After step 1 it is on your `PATH`. When the hook cannot find it, it refuses every read and write inside a VeriPort project instead of silently allowing them.
+
+### 2.3 Check everything
+
+```bash
+veriport doctor
+```
+
+Four ticks mean you can go on:
+
+```
+✓ Claude Code  2.1.353 (Claude Code)  ~/.local/bin/claude
+✓ veriport     veriport 0.1.0  ~/.cargo/bin/veriport
+✓ plugin dir   ~/src/VeriPort
+✓ gateway      http://127.0.0.1:3425, 70 models
+    deepseek/deepseek-flash
+    …
+```
+
+- A cross on `plugin dir`: `VERIPORT_PLUGIN_DIR` is not set, or does not point at the cloned repository.
+- A cross on `gateway`: ignore it with option A; with option B, start the gateway first.
+- Write model names exactly as this list shows them.
+
+To exclude models you do not want used, put this in `~/.config/veriport/launch.json`:
+
+```json
+{"blocked_models": ["some-model-name"]}
+```
+
+Excluded models are greyed out in the list, and neither the command line nor the app will launch them.
+
+## 3. Set up the independent evaluator
+
+The verdict "meets the contract" only counts results signed by the evaluator. The evaluator holds the signing key and the holdout data, where the agents that write code cannot reach them. Without this step the workflow still runs, but the verdict cannot reach "meets the contract".
+
+For a first test, **another directory on the same machine** is enough:
+
+```bash
+veriport keygen
+```
+
+It writes the private key to `~/.config/veriport/evaluator.key` and prints a public key. Put the public key in `~/.config/veriport/evaluator.yaml`:
+
+```yaml
+public_keys: ["<the public key printed above>"]
+ssh: ""                                            # empty: the evaluator is on this machine
+remote: "/Users/you/veriport-evaluator/{project}"  # the evaluator's directory, outside the agents' working directory
+```
+
+Every new project picks this up automatically. `{project}` is replaced with the project's directory name.
+
+The two deployments give different guarantees:
+
+| Deployment | Setting | Good for |
+|---|---|---|
+| Another directory on this machine | `ssh` empty | Trying it out and day-to-day development. The key and the holdout data are on the same machine as the agents, separated by the sandbox and the hook, which cannot stop a deliberately crafted command |
+| Another server | `ssh: "eval@server"`, with `veriport keygen` run on the server | The final evaluation before you rely on a result. The code for this path is written but has not been tested |
+
+The configuration directory is `~/.config/veriport` by default. The environment variable `VERIPORT_HOME` moves it.
+
+## 4. Replay the bundled example, without a model
+
+This costs no model usage and takes about a minute. It confirms that the install, the evaluator, the sandbox and signing all work:
+
+```bash
+examples/readstats/demo.sh /tmp/veriport-demo
+```
+
+It uses its own temporary evaluator and leaves your step 3 configuration alone. The last line gives the location of the report, which should begin with:
+
+```
+Verdict: meets the contract, pending researcher review
+```
+
+Look at the project the example leaves behind in the app (three pages: Run, Overview, Timeline):
+
+```bash
+veriport-ui /tmp/veriport-demo/project
+```
+
+## 5. Launch a real port
+
+Pick an empty working directory. The model creates the project directory under it (usually named `<tool>-rs`). Have the reference tool's source or install method ready, and say where it is in your one sentence.
+
+### 5.1 A trial run first, to check the connection
+
+```bash
+mkdir -p ~/ports
+veriport -C ~/ports launch --request "rewrite fastx_trimmer in Rust" --model <model>
+```
+
+With your own login, replace `--model <model>` with `--own-login`.
+
+The default is a **trial run**: the model can read and write files, but commands are not executed, so the workflow stops at its first step. It only confirms that the model, the gateway and the plugin all work, and ends within a minute or two.
+
+### 5.2 The real run
+
+```bash
+veriport -C ~/ports launch --request "rewrite fastx_trimmer in Rust; the source is in ~/src/fastx_toolkit" \
+  --model <model> --permission-mode bypassPermissions --max-hours 3
+```
+
+**`bypassPermissions` means the model runs commands without asking.** A port has to build and run the reference software, so only this mode can finish. Use it only in a directory and on a machine you are willing to hand over:
+
+- In one real run, an agent cleaned up its own processes with `pkill -f <name>` and also ended other processes of the same user with similar names.
+- The hook guards the files of a VeriPort project and the `veriport` command. It does not control what the model does outside the project.
+- If you can, run it as a dedicated system user or on a dedicated machine.
+
+Common options:
+
+| Option | What it does |
+|---|---|
+| `--model` | Model of the main session, written as in the `veriport doctor` list |
+| `--subagent-model` | Model of the role agents; defaults to the main session's model |
+| `--own-login` | Bypass the gateway and use your own Claude Code login |
+| `--max-hours` | Time limit, 3 hours by default; the process is ended when it is reached. 0 means no limit |
+| `--gateway` | Address of the gateway |
+
+The run continues in the background after you close the terminal. To watch and stop it:
+
+```bash
+veriport -C ~/ports runs                  # the state of each run and what each role did most recently
+veriport -C ~/ports runs stop <id>        # stop a run
+```
+
+### 5.3 The same in the app
+
+```bash
+veriport-ui ~/ports --launch
+```
+
+The Run page does the checks of step 2.3, takes the sentence, the model and the choice between trial and real run, and starts and stops runs. When the directory already holds a project, the other two pages show its results and timeline. The app starts in English; the button at the top right switches to Chinese.
+
+### 5.4 Or inside interactive Claude Code
+
+```bash
+cd ~/ports
+claude --plugin-dir "$VERIPORT_PLUGIN_DIR"
+```
+
+Then type:
+
+```
+/veriport:port rewrite fastx_trimmer in Rust
+```
+
+Here Claude Code's own permission settings decide whether each command runs, and you can watch it step by step.
+
+## 6. Three things only you can do during a run
+
+No agent is allowed to do these for you, and saying so in the conversation does not count. Only commands you run in a terminal do. Run the commands below in the project directory, or add `-C <project directory>`.
+
+### 6.1 The first gate: is it worth rewriting?
+
+After profiling, the tool judges whether the rewrite is worth doing. When the reference is still maintained and efficient enough, or a maintained faster implementation already exists, the workflow stops:
+
+```bash
+veriport worth                                        # the assessment and its evidence
+veriport decide W --decision proceed --by "Your Name"  # rewrite it anyway
+veriport decide W --decision stop --by "Your Name"     # do not
+```
+
+After deciding to proceed, launch again with the same `launch` command, and say in the sentence that the project already exists and work should continue from where `veriport/ledger.md` left off.
+
+### 6.2 Prepare the holdout data
+
+Holdout data are inputs no agent has seen during development. They test whether the implementation generalizes. The validator only states the requirements, in the project's `validation/holdout-request.md`: which input sets are needed, and the command that captures the reference result for each. Preparing the data is yours:
+
+1. Make a staging directory outside the agents' working directory and copy the project's `references/` into it (the capture commands use the reference software in it).
+2. Put each input set under `holdout/<dataset>/` in the staging directory, as requested. Do not copy from the project's development data.
+3. In the staging directory, capture the reference results with the commands given in `holdout-request.md`. They look like this:
+
+   ```bash
+   veriport -C <staging directory> capture --input holdout/<dataset> --out holdout/oracle/<case> -- '<command that runs the reference software>'
+   ```
+
+   You do not need to run the `veriport seal` that the command suggests when it finishes.
+
+4. Move the whole `holdout/` from the staging directory into the evaluator's directory (where `remote` in step 3 points).
+
+Without holdout data the workflow still proceeds, but the holdout layer has no checks and the verdict cannot reach "meets the contract". This is where the one-sentence entry point is not yet fully unattended.
+
+### 6.3 Decisions once the port agrees
+
+When the implementation agrees with the reference, the report lists what is waiting for you. The tool only brings the implementation into agreement with the reference. Whether to fix the reference software's own problems, and whether to accept the advice, is your call:
+
+```bash
+veriport issue list        # issues in the reference software itself (R0001…)
+veriport advice list       # advice after reproduction (A0001…)
+veriport finding list      # findings (F0001…)
+
+veriport decide R0001 --decision keep|fix|upstream --by "Your Name"
+veriport decide A0001 --decision accept|decline --by "Your Name"
+veriport decide F0001 --decision acceptable|reference-defect|bug --by "Your Name"
+```
+
+Pending decisions (Q1, Q2…) are listed in the project's `decisions/queue.md`; for those, `--decision` takes the option you choose.
+
+## 7. Read the result
+
+```bash
+veriport status      # verdict, milestones, five layers, findings
+veriport log         # the timeline: who did what and when, and what was blocked
+veriport report      # writes validation/REPORT.md and prints the verdict
+veriport-ui <project directory>
+```
+
+There are six verdicts. They are computed from numbers and the state of the locks, never from what an agent says. The report's "Reasons the contract is not met" section is the list of what remains.
+
+The command line prints English by default; `--lang zh` or `VERIPORT_LANG=zh` switches it. The report file follows the language of your request, and `veriport lang zh|en` sets it.
+
+## Troubleshooting
+
+**`veriport doctor` cannot find the plugin directory.** `VERIPORT_PLUGIN_DIR` is not set, or does not point at the repository directory that contains `.claude-plugin/`.
+
+**Every read and write in the project is refused, with a message that the `veriport` command was not found.** The hook cannot find the program. Check that `~/.cargo/bin` is on your `PATH`.
+
+**The run ends after a minute or two having done nothing.** That was a trial run. A real run needs `--permission-mode bypassPermissions`.
+
+**The workflow stops after profiling.** The first gate judged the rewrite not recommended. See 6.1.
+
+**The verdict stays "not met".** Read "Reasons the contract is not met" in the report. Common ones: the holdout data is not prepared yet (6.2); the code changed after the last independent evaluation and needs another `veriport submit`.
+
+**The run reached its time limit.** The process is ended and the project stays as it was at that moment. Launch again with the same command and have it continue from `veriport/ledger.md`.
+
+**You want to compare models on the same task.** Give each model its own working directory and keep everything else the same.
+
+## How far this has been verified
+
+- The whole workflow has run end to end on one 177-line AWK script, with five models over time. Larger tools have not been tried.
+- It has only run on macOS (Apple silicon). The Linux sandbox (`bwrap`) and the evaluator over SSH have not been tested.
+- Steps in this guide that have not been tested:
+  - Launching with your own Claude Code login (`--own-login`): every real run so far went through a model gateway.
+  - Installing the plugin permanently (`/plugin marketplace add`), and a whole port inside interactive Claude Code (5.4).
+  - Installing the desktop app with `cargo install`: the command line install was verified; the app has only been built with `cargo build`.
+- Every known limitation is in the [detailed guide](guide.zh-CN.md) (Chinese).

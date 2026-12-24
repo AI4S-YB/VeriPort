@@ -136,6 +136,8 @@ Each of those ends in a decision for the researcher: `veriport decide R0001 --de
 
 ## Quick start
 
+Setting up for a first real run, step by step: **[Getting started](docs/getting-started.md)**. The short version:
+
 Requires Rust 1.100 or later and [Claude Code](https://claude.com/claude-code).
 
 ```bash
@@ -160,14 +162,14 @@ Then start a port, either inside Claude Code:
 claude --plugin-dir .
 ```
 ```
-/veriport:port rewrite seqkit in Rust
+/veriport:port rewrite fastx_trimmer in Rust
 ```
 
 or headless, in the background, with any model your gateway serves:
 
 ```bash
 veriport doctor                                   # checks Claude Code, the plugin and the model gateway
-veriport -C ~/ports launch --request "rewrite seqkit in Rust" --model <model> --permission-mode bypassPermissions
+veriport -C ~/ports launch --request "rewrite fastx_trimmer in Rust" --model <model> --permission-mode bypassPermissions
 veriport -C ~/ports runs                          # what each role is doing right now
 ```
 
@@ -250,7 +252,7 @@ The app is in English or Chinese: switch with the button at the top right, and i
 | `template/vendor/veriport-trace` | A zero-dependency crate the port uses to report stage counts |
 | `agents/`, `skills/`, `hooks/`, `.claude-plugin/` | The Claude Code plugin: one entry skill, six role agents, the guard hook |
 | `examples/readstats` | A complete small example with a replayable `demo.sh` |
-| `docs/` | Screenshots and the detailed guide |
+| `docs/` | Getting started, the detailed guide and screenshots |
 
 ## Status
 

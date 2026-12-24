@@ -132,7 +132,7 @@ veriport-ui <目录> --timeline        # 桌面界面：直接打开时间线
 
 ```bash
 veriport doctor
-veriport -C ~/ports launch --request "用 Rust 重写 seqkit" --model deepseek/deepseek-flash
+veriport -C ~/ports launch --request "用 Rust 重写 fastx_trimmer" --model deepseek/deepseek-flash
 veriport -C ~/ports runs
 veriport-ui ~/ports            # 同样的事在界面里做；目录下已有项目时直接显示结果
 ```
