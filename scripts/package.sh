@@ -7,6 +7,7 @@
 #
 #   veriport-<version>-<target>/
 #     bin/veriport            (and bin/veriport-ui when it has been built for this target)
+#     start-web.sh            opens VeriPort in the browser (not in the Windows archive: use the Linux one in WSL)
 #     VeriPort.app            macOS, when the desktop app has been built: open it with a double click
 #     .claude-plugin/ agents/ skills/ hooks/ scripts/     the plugin
 #     examples/ docs/ README.md README.zh-CN.md LICENSE
@@ -55,6 +56,10 @@ if [ -f "target/$target/release/veriport-ui$exe" ]; then
     esac
 fi
 cp -R .claude-plugin agents skills hooks scripts examples "$stage/"
+mv "$stage/scripts/start-web.sh" "$stage/"
+case $target in
+    *windows*) rm "$stage/start-web.sh" ;;
+esac
 cp LICENSE README.md README.zh-CN.md "$stage/"
 cp docs/getting-started.md docs/getting-started.zh-CN.md docs/setup-prompt.md "$stage/docs/"
 
@@ -93,6 +98,23 @@ if [ "$smoke" = "--smoke" ]; then
     fi
     "$program" -C "$check/smoke-rs" init --request "smoke test" >/dev/null
     test -f "$check/smoke-rs/veriport/contract.yaml"
+    case $target in
+        *windows*) ;;
+        *)
+            # The page starts and serves itself, but answers nothing else without the link.
+            HOME="$check" "$check/$name/start-web.sh" --no-open --port 38999 >"$check/web.log" 2>&1 </dev/null &
+            page=$!
+            sleep 2
+            served=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:38999/ || true)
+            closed=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:38999/api/state || true)
+            kill "$page"
+            if [ "$served $closed" != "200 403" ]; then
+                echo "package.sh: the web page did not start as expected ($served $closed)" >&2
+                cat "$check/web.log" >&2
+                exit 1
+            fi
+            ;;
+    esac
     echo "smoke test passed: $archive"
 fi
 

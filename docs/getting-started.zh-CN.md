@@ -14,7 +14,7 @@
 | 4 | 不用模型先跑一遍内置示例 | 1 分钟 |
 | 5 | 启动一次真实的移植 | 几十分钟到几小时 |
 
-## 不用终端：在界面里完成（macOS）
+## 不用命令行：在界面里完成（macOS）
 
 下载 macOS 的压缩包，解压，双击里面的 `VeriPort.app`。第一次打开会停在“环境”页：
 
@@ -40,6 +40,28 @@
 - 应用目前没有 Apple 的开发者签名。macOS 拦下它时，到“系统设置 › 隐私与安全性”里选择“仍要打开”。
 
 下面第 1 到第 3 步是命令行的做法，已经在界面里配置好的可以直接看第 5 步。运行中需要你本人决定的事（6.1 和 6.3）在“决定”页有按钮；准备留出数据（6.2）仍要用命令行。
+
+## Linux 和 Windows（WSL）：在浏览器里完成
+
+Linux 上没有桌面应用，用网页做同样的事：页面、按钮和上面说的一样。Windows 上请在 WSL 里装 Linux 版，网页会在 Windows 的浏览器里打开。
+
+1. 从 [Releases 页面](https://github.com/AI4S-YB/VeriPort/releases)下载 Linux 的压缩包（一般电脑选 `x86_64`），在 Linux 或 WSL 的终端里解压并启动：
+
+   ```bash
+   mkdir -p ~/opt && tar -xzf veriport-<版本>-x86_64-unknown-linux-musl.tar.gz -C ~/opt
+   ~/opt/veriport-<版本>-x86_64-unknown-linux-musl/start-web.sh
+   ```
+
+2. 浏览器会自动打开。没有打开时，把终端里显示的链接复制过去。链接只能用一次；要换浏览器或再开一次，在那个终端里按回车就有新的。
+3. 之后照着网页做：“环境”页一键配置，“模型”页填 Base URL 和 API Key，“运行”页启动。
+
+几点说明：
+
+- **使用时不要关闭那个终端窗口。** 关掉它，网页就停了；已经启动的运行不受影响，重新运行 `start-web.sh` 就能接着看。WSL 是例外：所有 WSL 窗口都关掉后，Windows 可能停掉整个 WSL，运行也会跟着中断。
+- 编译工具要管理员密码才能装。缺少时，“环境”页会给出适合你系统的那一行命令，复制到终端里运行即可。
+- WSL 里把工作目录放在 `~` 下面，不要放在 `/mnt/c` 下，后者读写慢很多。
+- 网页只对本机开放，没有链接的人打不开。在远程服务器上运行时，按终端里的提示用 `ssh -L` 转发端口，再在自己的电脑上打开链接。
+- 已经把 `bin` 加进 `PATH` 时，直接运行 `veriport web`；`veriport -C <目录> web` 指定工作目录，`--port` 指定端口，`--no-open` 只显示链接。
 
 ## 让 Agent 替你配置
 
@@ -87,7 +109,7 @@ export PATH="$HOME/opt/veriport-<版本>-<平台>/bin:$PATH"     # 加进 ~/.zsh
 解压出的目录同时是程序和 Claude Code 插件，`veriport` 会自己找到它，**不需要**设下面方式二里的 `VERIPORT_PLUGIN_DIR`。后文凡是写 `$VERIPORT_PLUGIN_DIR` 的地方，换成这个解压出的目录。
 
 - macOS 上用浏览器下载的文件会被系统隔离，第一次运行前执行：`xattr -dr com.apple.quarantine ~/opt/veriport-<版本>-<平台>`。
-- 桌面界面 `veriport-ui` 目前只随 macOS（Apple 芯片）的包提供；其他平台用方式二自己构建。
+- 桌面界面 `veriport-ui` 目前只随 macOS（Apple 芯片）的包提供；Linux 和 WSL 上用网页，见上面“Linux 和 Windows（WSL）”一节。
 - 下载的程序省掉的是编译 VeriPort 本身。移植出来的是 Rust 代码，所以“开始之前”里的 Rust 仍然要装。
 
 ### 方式二：从源码构建
@@ -133,7 +155,7 @@ claude -p "say ok"
 
 ### 2.2 让 Claude Code 找到插件
 
-- **用 `veriport launch` 或桌面界面启动**：不用做任何事，启动器自己加载插件。
+- **用 `veriport launch`、桌面界面或网页启动**：不用做任何事，启动器自己加载插件。
 - **想在交互式的 Claude Code 里用**：启动时指定插件目录。
 
   ```bash
@@ -270,7 +292,8 @@ veriport -C ~/ports runs stop <编号>       # 停止一次运行
 ### 5.3 用界面做同样的事
 
 ```bash
-veriport-ui ~/ports --launch
+veriport-ui ~/ports --launch     # 桌面界面
+veriport -C ~/ports web          # 或者在浏览器里（Linux、WSL、macOS）
 ```
 
 “环境”和“模型”页做第 2、3 步的安装和配置，“运行”页填那句话、选工作目录、选每条命令先问你还是自动运行、启动和停止，“终端”页就是正在运行的 Claude Code 本身。用 `veriport launch` 启动的运行和已经结束的运行，在那里逐行显示记录。目录下已经有项目时，“总览”和“时间线”显示结果和过程。界面默认英文，左下角的按钮切换中文。
@@ -372,7 +395,7 @@ veriport-ui <项目目录>
 ## 目前验证到什么程度
 
 - 完整流程在一个 177 行的 AWK 脚本上跑通过，先后用过五个模型；更大的工具还没有试。
-- 只在 macOS（Apple 芯片）上运行过。Linux 上的沙箱（`bwrap`）和经 SSH 的评估方没有实测。
+- 只在 macOS（Apple 芯片）上运行过。Linux 上的沙箱（`bwrap`）和经 SSH 的评估方没有实测。网页（`veriport web`）也只在 macOS 上操作过；Linux 版编译通过，还没有在真实的 Linux 或 WSL 里用过，包括自动打开 Windows 浏览器。
 - 这份文档里没有实测的步骤：
   - 用自己的 Claude Code 登录启动（`--own-login`）：历次真实运行都经模型网关。
   - 把插件装成常驻插件（`/plugin marketplace add`），以及在交互式的 Claude Code 里走完整个流程（5.4）。

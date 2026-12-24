@@ -2,8 +2,6 @@
 
 use crate::*;
 
-/// Claude 账号登录时可以选的别名。
-const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 impl Dashboard {
     /// 正在选的那一个现在是什么模型；角色没有单独选时为空。
@@ -24,23 +22,7 @@ impl Dashboard {
 
     /// 选定主会话或正在选的那个角色的模型并记住；角色选空表示同主会话。
     pub fn pick_model(&mut self, model: String, cx: &mut Context<Self>) {
-        match self.picking {
-            None => self.config.model = model,
-            Some(role) => {
-                // 旧的“全部角色”设置先摊到每个角色上，改其中一个才不会牵动别的。
-                if !self.config.subagent_model.is_empty() {
-                    let shared = std::mem::take(&mut self.config.subagent_model);
-                    for role in launch::ROLES {
-                        self.config.role_models.entry(role.to_string()).or_insert_with(|| shared.clone());
-                    }
-                }
-                if model.is_empty() {
-                    self.config.role_models.remove(role);
-                } else {
-                    self.config.role_models.insert(role.to_string(), model);
-                }
-            }
-        }
+        self.config.pick(self.picking, model);
         self.tested = None;
         self.save_connection();
         cx.notify();
@@ -158,7 +140,7 @@ impl Dashboard {
 
         let mut filter = None;
         if self.own_login {
-            for (index, alias) in ALIASES.into_iter().enumerate() {
+            for (index, alias) in launch::ALIASES.into_iter().enumerate() {
                 options = options.child(option(("alias", index), mono(alias), picked == alias, alias.to_string(), cx));
             }
         } else {

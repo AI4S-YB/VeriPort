@@ -1,0 +1,583 @@
+//! 网页背后的状态和动作。做的事和桌面界面一样，用的也是 veriport-core 里的同一套代码。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use veriport_core::decide::{self, Draft, Item};
+use veriport_core::events::{self, Event};
+use veriport_core::lang::{self, Lang};
+use veriport_core::launch::{self, Config, Connection, Detection, Progress, Run, State};
+use veriport_core::lock::{self, CheckReport};
+use veriport_core::report::{self, Summary};
+use veriport_core::setup::{self, Job};
+use veriport_core::transcript::{Follower, Kind, Line};
+use veriport_core::tty::{Link, Message};
+use veriport_core::{prefs, t, tf, Project};
+
+/// “运行”页最多列出几次运行。
+const RUNS_SHOWN: usize = 6;
+/// 两次请求隔得比这短，就不重读文件：开着几个标签页时也只读一遍。
+const FRESH: Duration = Duration::from_millis(900);
+/// 同时跟着读的运行记录数。
+const LOGS: usize = 4;
+/// 一次最多给网页多少行记录；第一次打开很长的记录时只给最后这么多行。
+const LINES: usize = 4000;
+
+pub struct App {
+    pub workdir: PathBuf,
+    pub dir: PathBuf,
+    /// 还没有连过模型、也没有运行过：从“环境”页开始。
+    pub first_time: bool,
+    pub config: Config,
+    pub detection: Option<Detection>,
+    pub detecting: bool,
+    detect_again: bool,
+    pub connection: Connection,
+    pub own_login: bool,
+    pub logged_in: Option<bool>,
+    pub testing: bool,
+    pub tested: Option<Result<String, String>>,
+    pub job: Option<Arc<Job>>,
+    pub runs: Vec<(Run, State, Progress)>,
+    check: Option<CheckReport>,
+    pub view: Result<Summary, String>,
+    pub events: Vec<Event>,
+    pub items: Vec<Item>,
+    pub draft: Option<Draft>,
+    pub drafting: bool,
+    pub desk_problem: String,
+    refreshed: Option<Instant>,
+}
+
+struct Log {
+    target: String,
+    lang: Lang,
+    follower: Follower,
+    lines: Vec<Line>,
+}
+
+pub struct Shared {
+    app: Mutex<App>,
+    /// 单独放一份：看终端、送按键时不必等正在重读文件的那把锁。
+    runs: RwLock<Vec<Run>>,
+    links: Mutex<HashMap<String, Link>>,
+    logs: Mutex<Vec<Log>>,
+}
+
+fn lock_of<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 运行在 Windows 的 WSL 里。
+pub fn wsl() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|text| text.to_lowercase().contains("microsoft"))
+}
+
+/// 用户填的目录：可以用 ~；在 WSL 里也认 `C:\Users\…` 这种写法。
+pub fn given_path(text: &str, wsl: bool) -> Result<PathBuf> {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    if wsl && bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
+        return Ok(PathBuf::from(format!("/mnt/{}/{}", (bytes[0] as char).to_ascii_lowercase(), text[3..].replace('\\', "/"))));
+    }
+    let path = match text.strip_prefix('~') {
+        Some("") => prefs::home(),
+        Some(rest) if rest.starts_with('/') => prefs::home().join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(text),
+    };
+    if !path.is_absolute() {
+        bail!("{}", t!("write the full path, starting with / or ~", "请写完整的路径，以 / 或 ~ 开头"));
+    }
+    Ok(path)
+}
+
+impl App {
+    fn new(workdir: PathBuf) -> Self {
+        let saved = launch::load_connection();
+        let first_time = saved.is_none() && launch::list(&workdir).is_empty();
+        let mut config = Config { terminal: true, ..launch::load_config(&workdir) };
+        let own_login = !config.via_gateway();
+        if first_time {
+            config.model.clear();
+        }
+        Self {
+            dir: launch::projects(&workdir).into_iter().next().unwrap_or_else(|| workdir.clone()),
+            workdir,
+            first_time,
+            config,
+            detection: None,
+            detecting: false,
+            detect_again: false,
+            connection: saved.unwrap_or_default(),
+            own_login,
+            logged_in: None,
+            testing: false,
+            tested: None,
+            job: None,
+            runs: Vec::new(),
+            check: None,
+            view: Err(String::new()),
+            events: Vec::new(),
+            items: Vec::new(),
+            draft: None,
+            drafting: false,
+            desk_problem: String::new(),
+            refreshed: None,
+        }
+    }
+
+    fn load(&mut self, full: bool) -> Result<Summary> {
+        let project = Project::discover(&self.dir)?;
+        let check = match (&self.check, full) {
+            (Some(check), false) => check.clone(),
+            _ => lock::check(&project)?,
+        };
+        self.check = Some(check.clone());
+        report::summarize_with(&project, check)
+    }
+
+    /// 当前项目正在进行的运行。
+    pub fn live_run(&self) -> Option<&Run> {
+        let here = self.dir.canonicalize().ok()?;
+        self.runs
+            .iter()
+            .filter(|(_, state, _)| *state == State::Running)
+            .map(|(run, ..)| run)
+            .find(|run| run.project().and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| dir == here))
+    }
+
+    fn refresh(&mut self, full: bool) {
+        self.runs = launch::list(&self.workdir).into_iter().take(RUNS_SHOWN).map(|run| (run.state(), run.progress(), run)).map(|(state, progress, run)| (run, state, progress)).collect();
+        if Project::discover(&self.dir).is_err() {
+            // 还没有项目可看时，留意运行有没有把项目建出来。
+            if let Some(dir) = launch::projects(&self.workdir).into_iter().next() {
+                (self.dir, self.check) = (dir, None);
+            }
+        }
+        self.view = self.load(full).map_err(|error| format!("{error:#}"));
+        (self.events, self.items, self.draft, self.desk_problem) = Default::default();
+        if let Ok(project) = Project::discover(&self.dir) {
+            self.events = events::load(&project);
+            match decide::items(&project) {
+                Ok(items) => self.items = items,
+                Err(error) => self.desk_problem = format!("{error:#}"),
+            }
+            // 草案写到一半时文件可能暂时读不懂，等它写完。
+            self.draft = decide::draft(&project).unwrap_or_default();
+        }
+        self.drafting = self.draft.is_some() && self.live_run().is_some_and(|run| run.crew().get("spec-writer").copied().unwrap_or(false));
+        self.refreshed = Some(Instant::now());
+    }
+
+    /// 还有几件事等着研究者。
+    pub fn waiting(&self) -> usize {
+        self.items.iter().filter(|item| item.ruling.is_none()).count() + usize::from(self.draft.is_some() && !self.drafting)
+    }
+
+    fn save_connection(&mut self) -> Result<()> {
+        if self.connection.base_url.is_empty() && !self.own_login {
+            return Ok(());
+        }
+        self.connection.model = self.config.model.clone();
+        self.connection.subagent_model = self.config.subagent_model.clone();
+        self.connection.role_models = self.config.role_models.clone();
+        launch::save_connection(&self.connection)
+    }
+
+    fn forget_models(&mut self) {
+        self.config.model.clear();
+        self.config.subagent_model.clear();
+        self.config.role_models.clear();
+        self.tested = None;
+    }
+
+    fn set_dir(&mut self, dir: PathBuf) {
+        (self.dir, self.check) = (dir, None);
+        self.refresh(true);
+    }
+
+    /// 页面上显示的是哪个项目，决定就必须记到哪个项目：另一个标签页可能已经换过了。
+    fn project_shown(&self, shown: &str) -> Result<Project> {
+        if Path::new(shown) != self.dir {
+            bail!("{}", t!("the page was showing another project; look again before you decide", "页面上显示的是另一个项目，请看清楚再决定"));
+        }
+        Project::discover(&self.dir)
+    }
+}
+
+impl Shared {
+    pub fn new(workdir: PathBuf) -> Arc<Self> {
+        let shared = Arc::new(Self { app: Mutex::new(App::new(workdir)), runs: Default::default(), links: Default::default(), logs: Default::default() });
+        drop(shared.refreshed(true));
+        shared.detect();
+        shared
+    }
+
+    pub fn app(&self) -> MutexGuard<'_, App> {
+        lock_of(&self.app)
+    }
+
+    /// 读一遍最新的内容再给出状态。
+    pub fn refreshed(&self, force: bool) -> MutexGuard<'_, App> {
+        let mut app = self.app();
+        if force || app.refreshed.is_none_or(|at| at.elapsed() > FRESH) {
+            // 第一次看到一个项目时要核对全部文件，之后只重读小文件。
+            let full = app.check.is_none();
+            app.refresh(full);
+            *self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = app.runs.iter().map(|(run, ..)| run.clone()).collect();
+        }
+        app
+    }
+
+    /// 检测要运行几个命令、查询模型服务，放在后台。
+    pub fn detect(self: &Arc<Self>) {
+        let mut app = self.app();
+        if app.detecting {
+            app.detect_again = true;
+            return;
+        }
+        app.detecting = true;
+        let gateway = match app.config.gateway.trim() {
+            "" => launch::DEFAULT_GATEWAY.to_string(),
+            url => url.to_string(),
+        };
+        drop(app);
+        let shared = self.clone();
+        std::thread::spawn(move || {
+            let detection = launch::detect(&gateway);
+            let mut app = shared.app();
+            if detection.gateway.reachable && !app.own_login {
+                let found = &detection.gateway;
+                if app.connection.base_url.is_empty() {
+                    // 本机正好有默认的网关：直接用它。
+                    app.connection.base_url = found.url.clone();
+                    app.config.gateway = found.url.clone();
+                }
+                if app.connection.base_url == found.url && app.connection.auth != found.auth {
+                    app.connection.auth = found.auth;
+                    let _ = app.save_connection();
+                }
+            }
+            let claude = detection.claude.path.clone().filter(|_| app.own_login);
+            app.detection = Some(detection);
+            app.detecting = false;
+            let again = std::mem::take(&mut app.detect_again);
+            drop(app);
+            if let Some(claude) = claude {
+                let logged_in = launch::logged_in(&claude);
+                shared.app().logged_in = logged_in;
+            }
+            if again {
+                shared.detect();
+            }
+        });
+    }
+
+    fn start_job(self: &Arc<Self>, work: impl FnOnce(&Job) -> Result<()> + Send + 'static) -> Result<()> {
+        let mut app = self.app();
+        if app.job.as_ref().is_some_and(|job| job.snapshot().running()) {
+            bail!("{}", t!("an installation is already running", "已经有一项安装在进行"));
+        }
+        let job = Arc::new(Job::default());
+        app.job = Some(job.clone());
+        drop(app);
+        lock_of(&self.logs).retain(|log| log.target != "setup");
+        let worker = job.clone();
+        std::thread::spawn(move || worker.run(work));
+        let shared = self.clone();
+        std::thread::spawn(move || {
+            let mut step = String::new();
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                let state = job.snapshot();
+                // 每完成一步就重新检测，装好的随即打勾。
+                if !state.running() || step != state.step {
+                    shared.detect();
+                    step = state.step.clone();
+                }
+                if !state.running() {
+                    return;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// 缺的一次装齐。`source` 是下载源的编号，空表示自动选。
+    pub fn install(self: &Arc<Self>, source: &str) -> Result<()> {
+        let Some(found) = self.app().detection.clone() else {
+            bail!("{}", t!("still checking this computer", "正在检查这台电脑"));
+        };
+        let source = setup::claude_sources().iter().map(|known| known.id).find(|id| *id == source);
+        self.start_job(move |job| {
+            if found.evaluator.is_none() {
+                setup::setup_local_evaluator(&setup::default_evaluator_home())?;
+            }
+            if !found.linker && cfg!(target_os = "macos") {
+                if let Err(error) = setup::request_command_line_tools() {
+                    job.say(format!("  {error:#}"));
+                }
+            }
+            if found.claude.path.is_none() {
+                setup::install_claude(&setup::claude_sources(), source, job)?;
+            }
+            if found.cargo.path.is_none() {
+                setup::install_rust(&setup::rust_sources(), job)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn login(self: &Arc<Self>) -> Result<()> {
+        let claude = self.app().detection.as_ref().and_then(|found| found.claude.path.clone()).context(t!("Install Claude Code first", "先安装 Claude Code"))?;
+        self.start_job(move |job| setup::login(&claude, job))
+    }
+
+    /// 用填好的地址和密钥连接。`key` 为空表示用户没有改动它，沿用存下的那个——但只对同一个地址。
+    pub fn connect(self: &Arc<Self>, url: &str, key: Option<&str>) -> Result<()> {
+        let url = launch::normalize_base_url(url)?;
+        let mut app = self.app();
+        app.tested = None;
+        if app.connection.base_url != url {
+            app.forget_models();
+            app.connection.api_key.clear();
+        }
+        if let Some(key) = key {
+            app.connection.api_key = key.trim().to_string();
+        }
+        app.own_login = false;
+        app.connection.base_url = url.clone();
+        app.config.gateway = url;
+        app.save_connection()?;
+        drop(app);
+        self.detect();
+        Ok(())
+    }
+
+    /// 改用自己的 Claude 账号；存下的地址和密钥随之去掉。
+    pub fn use_own_login(self: &Arc<Self>) -> Result<()> {
+        let mut app = self.app();
+        if !app.own_login {
+            app.own_login = true;
+            app.logged_in = None;
+            app.forget_models();
+            app.config.gateway.clear();
+            app.connection = Connection::default();
+            app.save_connection()?;
+        }
+        drop(app);
+        self.detect();
+        Ok(())
+    }
+
+    /// `role` 为空是监督者。
+    pub fn pick_model(&self, role: Option<&str>, model: &str) -> Result<()> {
+        if role.is_some_and(|role| !launch::ROLES.contains(&role)) {
+            bail!("unknown role");
+        }
+        let mut app = self.app();
+        app.config.pick(role, model.trim().to_string());
+        app.tested = None;
+        app.save_connection()
+    }
+
+    /// 六个角色都用同一个模型；空表示都同监督者。
+    pub fn pick_for_all(&self, model: &str) -> Result<()> {
+        let mut app = self.app();
+        app.config.subagent_model.clear();
+        app.config.role_models.clear();
+        if !model.is_empty() {
+            app.config.role_models = launch::ROLES.iter().map(|role| (role.to_string(), model.to_string())).collect();
+        }
+        app.save_connection()
+    }
+
+    pub fn test_model(self: &Arc<Self>, model: &str) {
+        let mut app = self.app();
+        if app.testing || model.is_empty() {
+            return;
+        }
+        (app.testing, app.tested) = (true, None);
+        let (url, model, shared) = (app.config.gateway.clone(), model.to_string(), self.clone());
+        drop(app);
+        std::thread::spawn(move || {
+            let result = launch::test_model(&url, &model);
+            let mut app = shared.app();
+            app.testing = false;
+            // 测试期间换了地址：结果说的已经不是现在这一个。
+            if app.config.gateway != url {
+                return;
+            }
+            app.tested = Some(match result {
+                Ok(auth) => {
+                    app.connection.auth = auth;
+                    if let Some(found) = &mut app.detection {
+                        found.gateway.auth = auth;
+                    }
+                    let _ = app.save_connection();
+                    Ok(tf!("{model} answers", "{model} 可以用"))
+                }
+                Err(error) => Err(format!("{model}: {error:#}")),
+            });
+        });
+    }
+
+    pub fn set_workdir(&self, text: &str) -> Result<()> {
+        let path = given_path(text, wsl())?;
+        if !path.is_dir() {
+            std::fs::create_dir(&path).with_context(|| tf!("cannot create {}", "无法创建 {}", path.display()))?;
+        }
+        let path = path.canonicalize()?;
+        prefs::remember_workdir(&path);
+        let mut app = self.app();
+        app.config.request = launch::load_config(&path).request;
+        app.workdir = path.clone();
+        app.set_dir(launch::projects(&path).into_iter().next().unwrap_or(path));
+        app.refreshed = None;
+        Ok(())
+    }
+
+    /// 看某一次运行建出来的项目。
+    pub fn show_project(&self, id: &str) -> Result<()> {
+        let project = self.run(id)?.project().context(t!("this run has not created a project yet", "这次运行还没有建出项目"))?;
+        self.app().set_dir(project);
+        Ok(())
+    }
+
+    pub fn recheck(&self) {
+        self.app().refresh(true);
+    }
+
+    pub fn start(&self, request: &str, permission_mode: &str, max_hours: f64, confirm_contract: bool) -> Result<String> {
+        let mut app = self.app();
+        app.config.request = request.trim().to_string();
+        app.config.permission_mode = permission_mode.to_string();
+        app.config.max_hours = max_hours;
+        app.config.confirm_contract = confirm_contract;
+        let found = app.detection.clone().context(t!("still checking this computer", "正在检查这台电脑"))?;
+        let run = launch::start(&app.workdir, &app.config, &found)?;
+        prefs::remember_workdir(&run.workdir);
+        drop(app);
+        drop(self.refreshed(true));
+        Ok(run.id)
+    }
+
+    pub fn run(&self, id: &str) -> Result<Run> {
+        let runs = self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        runs.iter().find(|run| run.id == id).cloned().context(t!("no such run", "没有这次运行"))
+    }
+
+    pub fn stop(&self, id: &str) -> Result<()> {
+        self.run(id)?.stop()?;
+        drop(self.refreshed(true));
+        Ok(())
+    }
+
+    pub fn record(&self, shown: &str, id: &str, decision: &str, by: &str, note: &str) -> Result<String> {
+        let mut app = self.app();
+        let project = app.project_shown(shown)?;
+        let (title, _) = decide::record(&project, "terminal", id, decision.trim(), by.trim(), note.trim())?;
+        prefs::remember_researcher(by.trim());
+        app.refresh(true);
+        Ok(tf!("Recorded your decision on {id}: {title}", "已记下你对 {id} 的决定：{title}"))
+    }
+
+    pub fn approve(&self, shown: &str, by: &str) -> Result<String> {
+        let mut app = self.app();
+        let project = app.project_shown(shown)?;
+        if app.drafting {
+            bail!("{}", t!("the spec-writer is still working on it", "规格 Agent 还在写，等它写完"));
+        }
+        let files = decide::approve(&project, "terminal", by.trim())?;
+        prefs::remember_researcher(by.trim());
+        app.refresh(true);
+        Ok(tf!("Contract approved and locked ({files} files)", "契约已批准并锁定（{files} 个文件）"))
+    }
+
+    /// 一件事项或契约的原文。
+    pub fn source(&self, id: &str) -> Result<String> {
+        let app = self.app();
+        let paths = match (&app.draft, app.items.iter().find(|item| item.id == id)) {
+            (Some(draft), _) if id == "contract" => vec![draft.path.clone(), draft.path.with_file_name("milestones.yaml")],
+            (_, Some(item)) => vec![item.path.clone()],
+            _ => bail!("{}", t!("no such record", "没有这条记录")),
+        };
+        Ok(paths.iter().map(|path| std::fs::read_to_string(path).unwrap_or_else(|error| error.to_string())).collect::<Vec<_>>().join("\n\n"))
+    }
+
+    /// 把按键或窗口大小送给一次运行。
+    pub fn send(&self, id: &str, message: Message) -> Result<()> {
+        let mut links = lock_of(&self.links);
+        if let Some(link) = links.get(id) {
+            if link.send(message.clone()) {
+                return Ok(());
+            }
+            links.remove(id);
+        }
+        let run = self.run(id)?;
+        let link = run.session.as_ref().and_then(|session| Link::open(&session.keys)).context(t!("this run no longer takes input", "这次运行已经不接收输入"))?;
+        link.send(message);
+        links.insert(id.to_string(), link);
+        Ok(())
+    }
+
+    /// 一次运行（按编号）或安装过程（`setup`）的逐行记录，从第 `from` 行起。
+    /// 返回：从第几行开始给的、这些行、后面还有没有。
+    pub fn log(&self, target: &str, from: usize) -> (usize, Vec<Line>, bool) {
+        let lang = lang::current();
+        let job = self.app().job.clone().filter(|_| target == "setup");
+        let run = self.run(target).ok();
+        let mut logs = lock_of(&self.logs);
+        // 每行文字带着当时的语言，换了语言就从头再读。
+        logs.retain(|log| log.target != target || log.lang == lang);
+        let at = logs.iter().position(|log| log.target == target).unwrap_or_else(|| {
+            if logs.len() >= LOGS {
+                logs.remove(0);
+            }
+            logs.push(Log { target: target.to_string(), lang, follower: Follower::default(), lines: Vec::new() });
+            logs.len() - 1
+        });
+        let log = &mut logs[at];
+        let mut more = false;
+        if let Some(job) = job {
+            let new = job.snapshot().lines.into_iter().skip(log.lines.len()).map(|text| {
+                let kind = match text.chars().next() {
+                    Some('▸') => Kind::Say,
+                    Some('✓') => Kind::Call,
+                    Some('✗') => Kind::Failure,
+                    _ => Kind::Output,
+                };
+                Line { kind, who: String::new(), at: String::new(), text }
+            });
+            log.lines.extend(new.collect::<Vec<_>>());
+        } else if let Some(path) = run.and_then(|run| run.transcript()) {
+            if log.lines.is_empty() {
+                log.follower = Follower::new(&path);
+            }
+            let (new, unread) = log.follower.poll();
+            log.lines.extend(new);
+            more = unread;
+        }
+        let count = log.lines.len();
+        let start = if from == 0 || from > count { count.saturating_sub(LINES) } else { from };
+        let end = (start + LINES).min(count);
+        (start, log.lines[start..end].to_vec(), more || end < count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_paths_are_understood_inside_wsl() {
+        assert_eq!(given_path(r"C:\Users\Xu\my port", true).unwrap(), PathBuf::from("/mnt/c/Users/Xu/my port"));
+        assert_eq!(given_path("/srv/data ", true).unwrap(), PathBuf::from("/srv/data"));
+        assert_eq!(given_path("~", false).unwrap(), prefs::home());
+        assert!(given_path(r"C:\Users", false).is_err());
+        assert!(given_path("ports", false).is_err());
+    }
+}

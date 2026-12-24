@@ -1,3 +1,6 @@
+#[cfg(unix)]
+mod web;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
@@ -79,6 +82,15 @@ enum Command {
         /// Address of the model gateway
         #[arg(long, default_value_t = launch::default_gateway())]
         gateway: String,
+    },
+    /// Open VeriPort in the browser: set up, start a port, watch it and decide, all on one page. For Linux and WSL; -C chooses the working directory
+    Web {
+        /// Port on this computer; by default the first free one from 3426
+        #[arg(long)]
+        port: Option<u16>,
+        /// Print the link only, do not open a browser
+        #[arg(long)]
+        no_open: bool,
     },
     /// Hold the terminal of a run started from the desktop app (used internally)
     #[command(hide = true)]
@@ -717,6 +729,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             let ready = detection.problems(false).is_empty();
             Ok(if ready { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
+        Command::Web { port, no_open } => open_web(dir, *port, !no_open),
         Command::TtyHost => (|| {
             let job = std::env::var(veriport_core::tty::JOB_ENV).context("tty-host is started by the desktop app")?;
             let code = veriport_core::tty::host(&serde_json::from_str(&job)?)?;
@@ -901,6 +914,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         | Command::Doctor { .. }
         | Command::Launch { .. }
         | Command::TtyHost
+        | Command::Web { .. }
         | Command::Runs { .. }
         | Command::Guard
         | Command::Evaluate { .. }
@@ -1513,12 +1527,29 @@ fn parse_lang(text: &str) -> Result<Lang> {
     Lang::parse(text).with_context(|| format!("unknown language {text:?}: use en or zh"))
 }
 
+#[cfg(unix)]
+fn open_web(dir: &Path, port: Option<u16>, open: bool) -> Result<ExitCode> {
+    let given = dir != Path::new(".");
+    web::run(given.then_some(dir), port, open)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(unix))]
+fn open_web(_: &Path, _: Option<u16>, _: bool) -> Result<ExitCode> {
+    bail!("{}", t!("on Windows, run VeriPort inside WSL: install the Linux version there and run veriport web", "在 Windows 上请在 WSL 里使用：在 WSL 里装 Linux 版，再运行 veriport web"))
+}
+
 fn main() -> ExitCode {
-    veriport_core::quiet_on_closed_pipe();
     let cli = Cli::parse();
+    if !matches!(cli.command, Command::Web { .. }) {
+        // 网页服务要一直开着：某次运行刚好结束、按键没有送到，不能让它跟着退出。
+        veriport_core::quiet_on_closed_pipe();
+    }
     let chosen = match (&cli.lang, veriport_core::lang::from_env()) {
         (Some(flag), _) => Lang::parse(flag).ok_or_else(|| flag.clone()),
         (None, Some(env)) => env,
+        // 网页和桌面界面记着同一个语言选择。
+        (None, None) if matches!(cli.command, Command::Web { .. }) => Ok(veriport_core::prefs::lang().unwrap_or(Lang::En)),
         (None, None) => Ok(Lang::En),
     };
     match chosen {

@@ -29,6 +29,7 @@ macro_rules! tf {
 pub mod advice;
 pub mod attest;
 pub mod bench;
+pub mod cast;
 pub mod checks;
 pub mod compare;
 pub mod corpus;
@@ -41,6 +42,7 @@ pub mod guard;
 pub mod lang;
 pub mod launch;
 pub mod lock;
+pub mod prefs;
 pub mod project;
 pub mod refissue;
 pub mod rulings;

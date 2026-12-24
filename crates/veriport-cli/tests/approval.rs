@@ -1,4 +1,4 @@
-//! 说好由研究者批准契约的运行里，Agent 不能自己批准。
+//! 只能由研究者做的事，Agent 做不了。
 
 use std::fs;
 use std::io::Write;
@@ -15,7 +15,8 @@ fn empty_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn denied(dir: &Path, reserved: &str, command: &str) -> bool {
+/// 守卫对一条命令说了什么。
+fn said_to(dir: &Path, reserved: &str, command: &str) -> String {
     let input = serde_json::json!({"cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}});
     let mut guard = Command::new(VERIPORT)
         .arg("guard")
@@ -27,8 +28,11 @@ fn denied(dir: &Path, reserved: &str, command: &str) -> bool {
         .unwrap();
     guard.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
     let output = guard.wait_with_output().unwrap();
-    let said = String::from_utf8_lossy(&output.stdout).to_string() + &String::from_utf8_lossy(&output.stderr);
-    said.contains("researcher approves the contract in person")
+    String::from_utf8_lossy(&output.stdout).to_string() + &String::from_utf8_lossy(&output.stderr)
+}
+
+fn denied(dir: &Path, reserved: &str, command: &str) -> bool {
+    said_to(dir, reserved, command).contains("researcher approves the contract in person")
 }
 
 #[test]
@@ -39,4 +43,12 @@ fn an_agent_cannot_approve_a_contract_reserved_for_the_researcher() {
     assert!(denied(&dir, "1", "cd . && VERIPORT_RESEARCHER_APPROVES=0 veriport approve --by Xu"));
     assert!(!denied(&dir, "1", "veriport status"));
     assert!(!denied(&dir, "0", "veriport approve"));
+}
+
+#[test]
+fn an_agent_cannot_open_the_page_where_the_researcher_decides() {
+    let dir = empty_dir("web");
+    assert!(Command::new(VERIPORT).args(["-C", dir.to_str().unwrap(), "init", "--request", "rewrite tool"]).stdout(Stdio::null()).status().unwrap().success());
+    assert!(said_to(&dir, "0", "veriport web --no-open").contains("only the user may open it"));
+    assert!(!said_to(&dir, "0", "veriport status").contains("only the user may open it"));
 }

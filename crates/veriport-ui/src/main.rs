@@ -36,6 +36,7 @@ use veriport_core::eval::Layer;
 use veriport_core::events::{self, EvalBrief, Event, Group};
 use veriport_core::lang::{self, Lang};
 use veriport_core::launch::{self, Detection, Progress, Run, State};
+use veriport_core::prefs::{self, remember_workdir, short_path};
 use veriport_core::report::{self, layer_note, percent, ratio, status_label, Summary, Verdict};
 use veriport_core::{t, tf, Project};
 
@@ -336,8 +337,7 @@ impl Dashboard {
     fn set_lang(&mut self, to: Lang, cx: &mut Context<Self>) {
         let other = other_provider();
         lang::set_default(to);
-        let _ = fs::create_dir_all(veriport_core::attest::config_dir());
-        let _ = fs::write(lang_file(), format!("{}\n", to.code()));
+        prefs::remember_lang(to);
         // 没有提供方前缀的模型归在“其他”名下，这个名字跟着语言走。
         if self.provider == other {
             self.provider = other_provider().to_string();
@@ -359,32 +359,16 @@ impl Dashboard {
     }
 }
 
-/// 记住工作目录的文件：从 Finder 启动时没有命令行参数可用。
-fn workdir_file() -> PathBuf {
-    veriport_core::attest::config_dir().join("ui-workdir")
-}
-
-fn remember_workdir(dir: &std::path::Path) {
-    let _ = fs::create_dir_all(veriport_core::attest::config_dir());
-    let _ = fs::write(workdir_file(), dir.to_string_lossy().as_bytes());
-}
-
 /// 工作目录：命令行给的；没有给时是当前目录。当前目录是根目录或家目录（从 Finder、开始菜单启动就是这样）时，
 /// 用上次在界面里选的，都没有就用家目录下的 VeriPort。
 fn startup_workdir(given: Option<&String>) -> PathBuf {
     if let Some(dir) = given {
         return PathBuf::from(dir);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     match std::env::current_dir() {
-        Ok(dir) if dir.parent().is_some() && dir != home => PathBuf::from("."),
-        _ => fs::read_to_string(workdir_file()).ok().map(PathBuf::from).filter(|dir| dir.is_dir()).unwrap_or_else(|| home.join("VeriPort")),
+        Ok(dir) if dir.parent().is_some() && dir != prefs::home() => PathBuf::from("."),
+        _ => prefs::last_workdir(),
     }
-}
-
-/// 记住界面语言的文件，内容只有 `en` 或 `zh`。
-fn lang_file() -> PathBuf {
-    veriport_core::attest::config_dir().join("ui-lang")
 }
 
 /// 命令行上的 `--lang=en|zh` 或 `--lang en|zh`。
@@ -405,7 +389,7 @@ fn dir_arg(args: &[String]) -> Option<&String> {
 fn startup_lang(args: &[String]) -> Lang {
     lang_flag(args)
         .or_else(|| lang::from_env().and_then(Result::ok))
-        .or_else(|| fs::read_to_string(lang_file()).ok().and_then(|text| Lang::parse(&text)))
+        .or_else(prefs::lang)
         .unwrap_or(Lang::En)
 }
 
@@ -932,24 +916,6 @@ impl Dashboard {
             )
             .child(strip)
     }
-}
-
-/// 路径太长会撑破卡片：家目录写成 ~，中间省略。
-fn short_path(path: &std::path::Path) -> String {
-    const MAX: usize = 72;
-    let mut text = path.display().to_string();
-    if let Some(home) = std::env::var_os("HOME").map(|home| home.to_string_lossy().into_owned()) {
-        if !home.is_empty() && text.starts_with(&home) {
-            text = format!("~{}", &text[home.len()..]);
-        }
-    }
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= MAX {
-        return text;
-    }
-    let head: String = chars[..20].iter().collect();
-    let tail: String = chars[chars.len() - (MAX - 21)..].iter().collect();
-    format!("{head}…{tail}")
 }
 
 impl Render for Dashboard {

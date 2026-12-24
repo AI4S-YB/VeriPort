@@ -136,7 +136,7 @@ flowchart LR
 
 ## 快速开始
 
-第一次真实运行的完整准备步骤见 **[上手文档](docs/getting-started.zh-CN.md)**。macOS 上从 [Releases](https://github.com/AI4S-YB/VeriPort/releases) 下载压缩包，打开 `VeriPort.app`，按“环境”页做就行，只有准备留出数据时要用终端。命令行的简要版：
+第一次真实运行的完整准备步骤见 **[上手文档](docs/getting-started.zh-CN.md)**。macOS 上从 [Releases](https://github.com/AI4S-YB/VeriPort/releases) 下载压缩包，打开 `VeriPort.app`，按“环境”页做就行，只有准备留出数据时要用终端。Linux 和 Windows 的 WSL 上下载 Linux 的压缩包，运行里面的 `start-web.sh`，同样的界面会在浏览器里打开。命令行的简要版：
 
 需要 Rust 1.100 及以上和 [Claude Code](https://claude.com/claude-code)。
 
@@ -196,6 +196,8 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 ![Claude Code 在“终端”页里分派各个角色](docs/zh/terminal.png)
 
+**在浏览器里用：** `veriport web` 在网页里提供同样的七页，给 Linux 和 Windows 的 WSL 用，macOS 上也可以。它只对本机开放，要用终端里显示的一次性链接打开。
+
 | 运行 | 总览 |
 |---|---|
 | ![运行页](docs/zh/launch.png) | ![总览](docs/zh/dashboard.png) |
@@ -207,7 +209,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 | 命令行输出 | 英文 | `veriport --lang zh …` 或 `VERIPORT_LANG=zh` |
 | `validation/REPORT.md` | 你提需求时用的语言 | `veriport init --report-lang en\|zh`、`veriport lang zh`，或只对这一份：`veriport report --language zh` |
 | Agent 的提示词 | 英文 | 固定。提示词引用的是英文输出，所以 Agent 的运行环境保持默认即可 |
-| 桌面界面 | 英文 | 窗口右上角的语言按钮（会记住选择）、`veriport-ui --lang=zh`，或 `VERIPORT_LANG=zh` |
+| 桌面界面和网页 | 英文；网页第一次打开时跟随浏览器 | 左下角的语言按钮（会记住选择）、`veriport-ui --lang=zh`，或 `VERIPORT_LANG=zh` |
 
 ## 命令
 
@@ -219,6 +221,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 | `veriport init --request "…"` | 用内置模板建立项目 |
 | `veriport doctor` | 检测 Claude Code、插件、模型网关和可用的模型 |
 | `veriport launch` / `runs` / `runs stop <编号>` | 在后台启动一次无头的移植；列出运行和它们在做什么；停止其中一个 |
+| `veriport web` | 在浏览器里打开 VeriPort。对所有 Agent 拒绝执行 |
 | `veriport worth` / `worth set …` | 第一道关口：值不值得重写。画像 Agent 记下带出处的事实，结论由工具推出 |
 | `veriport approve` | 批准并锁定契约 |
 | `veriport capture --input … --out … -- <命令>` | 运行参考软件，把输出、用时、内存和阶段计数存为参考结果 |
@@ -260,7 +263,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 - **只在一个小目标上完整验证过**：一个 177 行的 bash + awk 脚本（Aiden Lab 计算 Hi-C 图谱分辨率的脚本），由几个不同的模型各移植了一遍。脚本在上游最后一次改动是 2019 年。更大的无人维护的工具是接下来的目标，还不是证据。
 - **一句话还做不到完全无人值守。** 留出数据要由人在评估方准备，这是设计使然。
-- **实测过的是 macOS。** 经 SSH 的评估方和 Linux 上的 `bwrap` 沙箱已经写好，但没有在真实环境里运行过。
+- **实测过的是 macOS。** 经 SSH 的评估方和 Linux 上的 `bwrap` 沙箱已经写好，但没有在真实环境里运行过；`veriport web` 的 Linux 版编译通过，也还没有在真实的 Linux 或 WSL 里用过。
 - **防护是 hook，不是安全边界。** 它挡得住按工具规则行事的 Agent；只有独立的评估服务器，才让结果不依赖 Agent 守规矩。
 
 全部已知限制和每个机制的细节见[详细说明](docs/guide.zh-CN.md)。

@@ -14,7 +14,7 @@ There are five steps. The first four are done once:
 | 4 | Replay the bundled example, without a model | 1 minute |
 | 5 | Launch a real port | tens of minutes to hours |
 
-## Without a terminal: set it up in the app (macOS)
+## Without the command line: set it up in the app (macOS)
 
 Download the macOS archive, unpack it and double-click `VeriPort.app`. The first time, it opens on the Setup tab:
 
@@ -40,6 +40,28 @@ Good to know:
 - The app is not signed with an Apple developer certificate yet. If macOS blocks it, choose *Open Anyway* in System Settings › Privacy & Security.
 
 Steps 1 to 3 below are the command-line way; if you have set things up in the app, go straight to step 5. The decisions only you can make during a run (6.1 and 6.3) have buttons on the Decisions page; preparing the holdout data (6.2) still needs the command line.
+
+## Linux and Windows (WSL): set it up in the browser
+
+There is no desktop app for Linux; a web page does the same, with the same pages and buttons as above. On Windows, install the Linux version inside WSL; the page opens in your Windows browser.
+
+1. Download the Linux archive from the [Releases page](https://github.com/AI4S-YB/VeriPort/releases) (`x86_64` for most computers), then unpack and start it in a Linux or WSL terminal:
+
+   ```bash
+   mkdir -p ~/opt && tar -xzf veriport-<version>-x86_64-unknown-linux-musl.tar.gz -C ~/opt
+   ~/opt/veriport-<version>-x86_64-unknown-linux-musl/start-web.sh
+   ```
+
+2. Your browser opens by itself. If it does not, copy the link from the terminal. A link works once; press Enter in that terminal for a new one, for example to use another browser.
+3. Follow the page from there: *Set up everything* on Setup, the base URL and API key on Models, then start on Run.
+
+Good to know:
+
+- **Keep that terminal window open while you use the page.** Closing it stops the page; a run that has started goes on, and `start-web.sh` shows it again. WSL is the exception: once every WSL window is closed, Windows may shut WSL down, and the run with it.
+- The build tools need the administrator password. If they are missing, the Setup page gives you the one command for your system to copy into a terminal.
+- In WSL, keep the working directory under `~`, not under `/mnt/c`, which is much slower.
+- The page is served to this computer only, and only to whoever has the link. On a remote server, forward the port with `ssh -L` as the terminal tells you, and open the link on your own computer.
+- With `bin` on your `PATH`, run `veriport web`; `veriport -C <directory> web` chooses the working directory, `--port` the port, and `--no-open` only prints the link.
 
 ## Let an agent do the setup
 
@@ -87,7 +109,7 @@ export PATH="$HOME/opt/veriport-<version>-<platform>/bin:$PATH"     # add it to 
 The unpacked directory is both the program and the Claude Code plugin, and `veriport` finds it on its own. You do **not** need the `VERIPORT_PLUGIN_DIR` of option 2. Wherever the rest of this guide writes `$VERIPORT_PLUGIN_DIR`, use the unpacked directory.
 
 - On macOS a file downloaded with a browser is quarantined. Before the first run: `xattr -dr com.apple.quarantine ~/opt/veriport-<version>-<platform>`.
-- The desktop app `veriport-ui` currently ships only in the macOS (Apple silicon) archive; on other platforms, build it with option 2.
+- The desktop app `veriport-ui` currently ships only in the macOS (Apple silicon) archive; on Linux and in WSL use the web page, see "Linux and Windows (WSL)" above.
 - The download saves you compiling VeriPort itself. A port produces Rust code, so the Rust from "Before you start" is still needed.
 
 ### Option 2: build from source
@@ -133,7 +155,7 @@ A one-line reply means it works. If you get an error (for example, the subscript
 
 ### 2.2 Let Claude Code find the plugin
 
-- **Launching with `veriport launch` or the desktop app**: nothing to do. The launcher loads the plugin itself.
+- **Launching with `veriport launch`, the desktop app or the web page**: nothing to do. The launcher loads the plugin itself.
 - **Using interactive Claude Code**: name the plugin directory when you start it.
 
   ```bash
@@ -270,7 +292,8 @@ veriport -C ~/ports runs stop <id>        # stop a run
 ### 5.3 The same in the app
 
 ```bash
-veriport-ui ~/ports --launch
+veriport-ui ~/ports --launch     # the desktop app
+veriport -C ~/ports web          # or in the browser (Linux, WSL, macOS)
 ```
 
 The Setup and Models pages do the installation and configuration of steps 2 and 3; the Run page takes the sentence, the working directory and whether Claude Code asks before each command, and starts and stops runs; the Terminal page is the running Claude Code itself. Runs started with `veriport launch`, and finished runs, are shown there line by line. When the directory already holds a project, Overview and Timeline show its results and history. The app starts in English; the button at the bottom left switches to Chinese.
@@ -372,7 +395,7 @@ The command line prints English by default; `--lang zh` or `VERIPORT_LANG=zh` sw
 ## How far this has been verified
 
 - The whole workflow has run end to end on one 177-line AWK script, with five models over time. Larger tools have not been tried.
-- It has only run on macOS (Apple silicon). The Linux sandbox (`bwrap`) and the evaluator over SSH have not been tested.
+- It has only run on macOS (Apple silicon). The Linux sandbox (`bwrap`) and the evaluator over SSH have not been tested. The web page (`veriport web`) has also only been used on macOS; the Linux build compiles but has not been used on a real Linux or WSL machine, including opening the Windows browser.
 - Steps in this guide that have not been tested:
   - Launching with your own Claude Code login (`--own-login`): every real run so far went through a model gateway.
   - Installing the plugin permanently (`/plugin marketplace add`), and a whole port inside interactive Claude Code (5.4).

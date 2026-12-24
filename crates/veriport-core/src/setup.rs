@@ -809,6 +809,23 @@ pub fn has_linker() -> bool {
     }
 }
 
+/// Linux 上装编译工具（和下载要用的 curl）的命令，按这台机器的包管理器给出。要管理员密码，所以由用户自己运行。
+pub fn compiler_command() -> Option<&'static str> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    [
+        ("apt-get", "sudo apt-get update && sudo apt-get install -y build-essential curl"),
+        ("dnf", "sudo dnf install -y gcc gcc-c++ make curl"),
+        ("yum", "sudo yum install -y gcc gcc-c++ make curl"),
+        ("pacman", "sudo pacman -S --needed base-devel curl"),
+        ("zypper", "sudo zypper install -y gcc gcc-c++ make curl"),
+        ("apk", "sudo apk add build-base curl"),
+    ]
+    .into_iter()
+    .find_map(|(manager, command)| which(manager).map(|_| command))
+}
+
 /// 请 macOS 弹出它自己的“安装命令行开发者工具”窗口。安装由系统完成，用户在窗口里确认。
 pub fn request_command_line_tools() -> Result<()> {
     if !cfg!(target_os = "macos") {

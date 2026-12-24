@@ -224,6 +224,15 @@ impl GuardConfig {
                 .to_string(),
             );
         }
+        if runs("web") {
+            return Decision::Deny(
+                t!(
+                    "veriport: web opens the page where the researcher starts runs and records decisions; only the user may open it, in person, in a terminal",
+                    "veriport：web 打开的网页用来启动运行、记录研究者的决定，只能由用户本人在终端里打开"
+                )
+                .to_string(),
+            );
+        }
         if runs("evaluate") || runs("keygen") {
             return Decision::Deny(
                 t!(

@@ -1,0 +1,1019 @@
+// VeriPort in the browser. The program decides and words almost everything (see src/web/view.rs);
+// this file lays it out, keeps what is being typed, and shows the terminal.
+//
+// Text from the program, the models and the files is only ever set as text, never as HTML.
+"use strict";
+
+// ───────────── building and updating the page ─────────────
+
+const EVENTS = ["onclick", "oninput", "onkeydown", "onsubmit"];
+const SVG = "http://www.w3.org/2000/svg";
+
+/** h("div.card.big", {onclick}, child, …): children may be nodes, strings, arrays or empty. */
+function h(spec, ...rest) {
+  const [tag, ...classes] = spec.split(".");
+  const node = document.createElement(tag || "div");
+  if (classes.length) node.className = classes.join(" ");
+  if (rest.length && rest[0] && rest[0].constructor === Object) {
+    for (const [name, value] of Object.entries(rest.shift())) {
+      if (EVENTS.includes(name)) node[name] = value;
+      else if (name === "class") node.className += " " + value;
+      else if (name === "value") node.value = value;
+      else if (value === true) node.setAttribute(name, "");
+      else if (value !== false && value != null) node.setAttribute(name, value);
+    }
+  }
+  node.append(...rest.flat(9).filter((child) => child != null && child !== false && child !== ""));
+  if (tag === "button" && !node.hasAttribute("type")) node.type = "button";
+  return node;
+}
+
+/** Make `old` look like `next` without replacing what stays: focus, selection, scrolling and input methods survive. */
+function patch(old, next) {
+  if (old.nodeType !== next.nodeType || old.nodeName !== next.nodeName || (old.nodeType === 1 && old.getAttribute("data-key") !== next.getAttribute("data-key"))) {
+    old.replaceWith(next);
+    return;
+  }
+  if (old.nodeType !== 1) {
+    if (old.nodeValue !== next.nodeValue) old.nodeValue = next.nodeValue;
+    return;
+  }
+  for (const { name } of [...old.attributes]) if (!next.hasAttribute(name)) old.removeAttribute(name);
+  for (const { name, value } of [...next.attributes]) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+  for (const name of EVENTS) old[name] = next[name];
+  if (old.nodeName === "INPUT" && old.value !== next.value) old.value = next.value;
+  if (old.hasAttribute("data-keep")) return;
+  const [before, after] = [[...old.childNodes], [...next.childNodes]];
+  after.forEach((child, at) => (before[at] ? patch(before[at], child) : old.append(child)));
+  before.slice(after.length).forEach((child) => child.remove());
+}
+
+/** Pixel pictures: one character per cell. */
+function pixels(rows, paint, side) {
+  const svg = document.createElementNS(SVG, "svg");
+  for (const [name, value] of Object.entries({ width: side, height: side, viewBox: `0 0 ${rows.length} ${rows.length}`, "shape-rendering": "crispEdges", "aria-hidden": "true" })) svg.setAttribute(name, value);
+  const cells = {};
+  rows.forEach((row, y) => [...row].forEach((cell, x) => {
+    const color = paint(cell);
+    if (color) cells[color] = (cells[color] || "") + `M${x} ${y}h1v1h-1z`;
+  }));
+  for (const [color, d] of Object.entries(cells)) {
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("fill", color);
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+function tint(color, keep) {
+  const parts = [1, 3, 5].map((at) => Math.round(parseInt(color.slice(at, at + 2), 16) * keep + 255 * (1 - keep)));
+  return "#" + parts.map((part) => part.toString(16).padStart(2, "0")).join("");
+}
+
+const LOGO = ["............", "..........o.", ".........oo.", "........ooo.", ".......ooo..", ".m....ooo...", ".mm..ooo....", ".mmmooo.....", "..mmoo......", "...mo.......", "............", "............"];
+const ICONS = {
+  setup: ["...oo....", "ooooooooo", "...oo....", ".........", "......oo.", "ooooooooo", "......oo.", ".........", "........."],
+  models: ["..o.o.o..", ".ooooooo.", "oo.....oo", ".o.ooo.o.", "oo.ooo.oo", ".o.ooo.o.", "oo.....oo", ".ooooooo.", "..o.o.o.."],
+  run: [".oo......", ".oooo....", ".oooooo..", ".oooooooo", ".oooooooo", ".oooooo..", ".oooo....", ".oo......", "........."],
+  terminal: [".........", "ooooooooo", "o.......o", "o.o.....o", "o..o....o", "o.o..oo.o", "o.......o", "ooooooooo", "........."],
+  decide: ["........o", ".......oo", "oooooooo.", "o....oo..", "o.oooo.o.", "o..oo..o.", "o......o.", "oooooooo.", "........."],
+  overview: [".........", "......oo.", "......oo.", "...oo.oo.", "...oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "........."],
+  timeline: ["oo.......", "oo.oooooo", ".........", "oo.......", "oo.oooo..", ".........", "oo.......", "oo.oooooo", "........."],
+};
+
+// ───────────── state ─────────────
+
+/** What the program last said. */
+let S = null;
+/** The roles: names, duties, pictures; fetched again when the language changes. */
+let P = null;
+let E = { hidden: 0, rows: [] };
+/** What only this page knows: where the user is and what is half filled in. */
+const ui = {
+  tab: null, busy: "", toast: "", offline: false,
+  source: "",
+  editing: false, viaLogin: null, url: null, key: "", keyTouched: false, picking: null, filter: "", provider: "",
+  request: null, mode: "acceptEdits", hours: 3, confirm: false,
+  target: null, waiting: false, question: "",
+  name: null, pick: null, answer: "", note: "", reading: null, outcome: null,
+  group: "", actor: "", newest: false, open: new Set(),
+  folders: null,
+};
+let token = localStorage.getItem("veriport-token") || "";
+
+const T = (en, zh) => (S && S.lang === "zh" ? zh : en);
+
+class Refused extends Error {}
+
+async function call(path, body, raw) {
+  const options = { headers: { "X-VeriPort-Token": token } };
+  if (body) Object.assign(options, { method: "POST", body: JSON.stringify(body) });
+  const response = await fetch(path, options);
+  if (response.status === 403) throw new Refused();
+  if (raw && response.ok) return response;
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error || response.statusText);
+  return answer;
+}
+
+/** Do something in the program and show the new state. Returns what it said, or undefined when it failed. */
+async function act(name, body = {}) {
+  try {
+    const answer = await call("/api/" + name, body);
+    accept(answer.state);
+    return answer.said ?? true;
+  } catch (error) {
+    fail(error);
+  }
+}
+
+function fail(error) {
+  if (error instanceof Refused) return gate();
+  if (error instanceof TypeError) ui.offline = true;
+  else ui.toast = error.message;
+  render();
+}
+
+let stateText = "";
+function accept(state) {
+  ui.offline = false;
+  const text = JSON.stringify(state);
+  if (text === stateText) return;
+  stateText = text;
+  const before = S;
+  S = state;
+  if (!before || before.workdir !== S.workdir) {
+    ui.request = S.config.request;
+    if (!before) Object.assign(ui, { mode: S.config.permission_mode, hours: S.config.max_hours, confirm: S.config.confirm_contract, name: S.desk.researcher });
+    Object.assign(ui, { target: null, pick: null, reading: null, outcome: null });
+  } else if (before.dir !== S.dir) {
+    Object.assign(ui, { pick: null, reading: null, outcome: null });
+  }
+  if (ui.url === null || (before && before.connection.url !== S.connection.url && !ui.editing)) ui.url = S.connection.url;
+  if (ui.tab === null) {
+    ui.tab = location.hash.slice(1) in ICONS ? location.hash.slice(1) : S.summary ? "overview" : S.firstTime && !S.runs.length ? "setup" : "run";
+  }
+  // Without Claude Code there is nothing to run yet.
+  if (!before?.detection && S.detection && !S.detection.claude.path && ui.tab === "run") ui.tab = "setup";
+  const names = providers();
+  if (!names.includes(ui.provider)) ui.provider = provider(S.config.model) && names.includes(provider(S.config.model)) ? provider(S.config.model) : names[0] || "";
+  if (!before || before.eventCount !== S.eventCount || before.dir !== S.dir || before.lang !== S.lang) loadEvents();
+  render();
+}
+
+async function loadEvents() {
+  try {
+    E = await call("/api/events");
+    render();
+  } catch { /* the next poll says so */ }
+}
+
+async function poll() {
+  for (;;) {
+    if (!document.hidden && token) {
+      try {
+        accept(await call("/api/state"));
+      } catch (error) {
+        if (error instanceof Refused) return gate();
+        ui.offline = true;
+        render();
+      }
+    }
+    const quick = S && (S.job?.running || S.detecting || S.testing);
+    await new Promise((done) => {
+      const timer = setTimeout(done, ui.offline ? 1500 : quick ? 500 : 2500);
+      wake = () => { clearTimeout(timer); done(); };
+    });
+  }
+}
+let wake = () => {};
+document.addEventListener("visibilitychange", () => document.hidden || wake());
+
+function go(tab) {
+  ui.tab = tab;
+  history.replaceState(null, "", "#" + tab);
+  document.querySelector("main")?.scrollTo(0, 0);
+  render();
+}
+
+// ───────────── small parts ─────────────
+
+const persona = (key) => P.cast.find((one) => one.key === key) || P.cast.find((one) => one.key === "terminal");
+
+function avatar(key, side = 24) {
+  const who = persona(key);
+  const paint = (cell) => (cell === "o" ? who.color : cell === "+" ? tint(who.color, 0.35) : P.paint[cell]);
+  return h("span.avatar", { style: `padding:${Math.round(side / 8)}px;background:${tint(who.color, 0.14)}` }, pixels(who.sprite, paint, side));
+}
+
+const chip = (key) => h("span.chip", { style: `color:${persona(key).color}` }, avatar(key), persona(key).name);
+const title = (text, note) => h("div", h("h1", text), note && h("p", note));
+const badge = (text, color) => h("span.badge", { class: color }, text);
+const mark = (ok) => h("span.mark", { class: ok === true ? "green" : ok === false ? "red" : "amber" }, ok === true ? "✓" : ok === false ? "✗" : "!");
+const pill = (text, onclick, more = {}) => h("button.pill", { onclick, ...more }, text);
+const primary = (text, onclick, ready = true) => h("button.primary", { onclick, disabled: !ready }, text);
+const segments = (options, current, choose) => h("div", h("div.segments", options.map(([value, text]) => h("button", { class: value === current ? "on" : "", "aria-pressed": String(value === current), onclick: () => choose(value) }, text))));
+const field = (name, ...content) => h("div.field", h("label", name), h("div.grow", ...content));
+const set = (values) => { Object.assign(ui, values); render(); };
+
+function textInput(name, placeholder, more = {}) {
+  return h("input", { type: "text", spellcheck: "false", autocomplete: "off", placeholder, "aria-label": placeholder, value: ui[name] ?? "", oninput: (event) => set({ [name]: event.target.value }), ...more });
+}
+
+/** Enter submits, but not the Enter that ends an input method's composition. */
+const onEnter = (action) => (event) => { if (event.key === "Enter" && !event.isComposing) action(); };
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = h("textarea", { style: "position:fixed;opacity:0" });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+}
+
+// ───────────── setup ─────────────
+
+function missing() {
+  const found = S.detection;
+  return [[!found.claude.path, "Claude Code"], [!found.cargo.path, "Rust"], [!found.evaluator, T("the evaluator", "评估方")]].filter(([absent]) => absent).map(([, name]) => name);
+}
+
+function jobProgress(details = true) {
+  const { running, step, download, fraction, outcome } = S.job;
+  return h("div.col",
+    h("div.row",
+      running ? null : mark(outcome.ok),
+      running
+        ? h("div.grow", h("div.strong", step), h("div.muted", download))
+        : h("div.grow", { class: outcome.ok ? "" : "red" }, outcome.ok ? T("Installation finished", "安装完成") : outcome.text),
+      running && pill(T("Cancel", "取消"), () => act("cancel")),
+      details && pill(T("Details", "看过程"), () => { ui.target = "setup"; go("terminal"); })),
+    running && fraction != null && h("div.bar.blocks", h("i", { style: `width:${(fraction * 100).toFixed(1)}%` })));
+}
+
+function setupPage() {
+  const head = title(T("Setup", "环境"), T("VeriPort installs what it needs and tells you about the rest.", "需要的东西由 VeriPort 来装，装不了的会告诉你怎么办。"));
+  const found = S.detection;
+  if (!found) return [head, h("div.card.big", h("div.muted", T("Checking what is installed on this computer…", "正在检查这台电脑上装了什么…")))];
+  const absent = missing();
+  const blocked = !found.linker || !found.curl;
+  let top;
+  if (S.job?.running) {
+    top = h("div.card.big", jobProgress());
+  } else if (absent.length) {
+    top = h("div.card.big",
+      h("div.row", avatar("implementer", 36),
+        h("div.grow", h("h2", T(`Still missing: ${absent.join(", ")}`, `还缺：${absent.join("、")}`)), h("div.muted", T("VeriPort installs them for you. No administrator rights needed.", "由 VeriPort 来装，不需要管理员权限。"))),
+        primary(T("Set up everything", "一键配置"), () => act("install", { source: ui.source }), found.curl)),
+      !found.claude.path && h("div.row.wrap", h("span.muted", T("Download Claude Code from", "Claude Code 从哪里下载")),
+        segments([["", T("Fastest for you", "自动选最快的")], ...S.sources.map((source) => [source.id, source.label])], ui.source, (source) => set({ source }))),
+      S.job && !S.job.outcome.ok && jobProgress());
+  } else if (!blocked) {
+    top = h("div.card.big", h("div.row", avatar("main", 36),
+      h("div.grow", h("h2", T("This computer is ready", "这台电脑已经准备好了")), h("div.muted", T("Next, connect a model.", "接下来接上模型。"))),
+      primary(T("Next: models", "下一步：模型"), () => go("models"))));
+  }
+  const manual = blocked && h("div.card.big",
+    h("div.row", mark(null), h("div.grow",
+      h("h2", T("One step for you: install the build tools", "有一步要你来：安装编译工具")),
+      h("div.muted", found.compilerCommand
+        ? T("They need the administrator password, so run this yourself in a terminal. Then check again.", "这一步要管理员密码，所以请你自己在终端里运行下面这行，装好后点“重新检查”。")
+        : T("Install a C compiler and curl with the system's package manager, then check again.", "请用系统的包管理器安装 C 编译器和 curl，再点“重新检查”。"))),
+      pill(S.detecting ? T("Checking…", "检查中…") : T("Check again", "重新检查"), () => act("detect"))),
+    found.compilerCommand && h("div.command", h("code", found.compilerCommand), pill(T("Copy", "复制"), () => copy(found.compilerCommand))));
+  const item = (ok, name, what, ...detail) => h("div.line", mark(ok), h("div.what", h("div.strong", name), h("div.muted", what)), h("div.grow", ...detail));
+  const tool = ({ path, version }) => (path ? [h("div.mono.cut", path), h("div.muted.cut", version)] : [h("span.muted", T("not installed", "没有安装"))]);
+  return [head, manual, top,
+    h("div.panel",
+      item(!!found.claude.path, "Claude Code", T("does the porting work", "移植工作由它来做"), ...tool(found.claude)),
+      item(!!found.cargo.path, "Rust", T("builds the port", "构建写出来的实现"), ...tool(found.cargo)),
+      item(!blocked, T("Build tools", "编译工具"), T("Rust and the reference software need them", "Rust 和参考软件都要用"),
+        h("span.muted", blocked ? T(`missing: ${[!found.linker && "C compiler", !found.curl && "curl"].filter(Boolean).join(", ")}`, `缺少：${[!found.linker && "C 编译器", !found.curl && "curl"].filter(Boolean).join("、")}`) : T("installed", "已安装"))),
+      item(found.evaluator ? true : null, T("Evaluator", "评估方"), T("checks the results independently and signs them", "独立核对结果并签名"),
+        found.evaluator ? h("div.mono.cut", found.evaluator) : h("span.muted", T(`will be a folder on this computer: ${found.evaluatorHome}`, `会放在本机的一个目录里：${found.evaluatorHome}`))),
+      !found.complete && item(false, "VeriPort", T("its own files", "自己的文件"),
+        h("span.note.red", T("the plugin files are missing next to the program: unpack VeriPort again and keep its files together", "程序旁边缺少插件文件：请重新解压 VeriPort，不要把里面的文件拆开")))),
+    h("div", pill(S.detecting ? T("Checking…", "检查中…") : T("Check again", "重新检查"), () => act("detect")))];
+}
+
+// ───────────── models ─────────────
+
+const provider = (model) => (model.includes("/") ? model.split("/")[0] : model ? T("other", "其他") : "");
+const providers = () => [...new Set((S.detection?.gateway.models || []).map((model) => provider(model.id)))];
+
+function modelsReady() {
+  if (!S.detection) return null;
+  return S.connection.ownLogin ? S.connection.loggedIn !== false : S.detection.gateway.reachable && !!S.config.model;
+}
+
+/** The key and everything the model reads travel unencrypted to another machine. */
+function inClear(url) {
+  const rest = /^\s*http:\/\/(\[[^\]]*\]|[^/:?]*)/i.exec(url || "");
+  return !!rest && !["127.0.0.1", "localhost", "[::1]"].includes(rest[1].toLowerCase());
+}
+
+async function connect() {
+  const body = { url: ui.url };
+  if (ui.keyTouched) body.key = ui.key;
+  if (await act("connect", body)) {
+    set({ editing: false, viaLogin: null, key: "", keyTouched: false, url: S.connection.url });
+    wake();
+  }
+}
+
+function connectionCard() {
+  const { url, hasKey, ownLogin, loggedIn } = S.connection;
+  const gateway = S.detection?.gateway;
+  const viaLogin = ui.viaLogin ?? ownLogin;
+  if (!ownLogin && !viaLogin && !ui.editing && url && gateway && (gateway.reachable || S.detecting)) {
+    const count = gateway.models.length;
+    const [ok, text] = S.detecting ? [null, T("Connecting…", "正在连接…")]
+      : count ? [true, T(`Connected, ${count} models`, `已连接，${count} 个模型`)]
+      : [null, T(`Reachable; ${gateway.problem}`, `地址能访问；${gateway.problem}`)];
+    return h("div.panel", h("div.line", mark(ok), h("div.grow", h("div.mono.cut", url), h("div.muted", text)), pill(T("Change", "更改"), () => set({ editing: true }))));
+  }
+  const mode = segments([[false, T("Base URL and API key", "Base URL 和 API Key")], [true, T("Claude account", "Claude 账号")]], viaLogin, (value) => set({ viaLogin: value }));
+  let body;
+  if (viaLogin && !ownLogin) {
+    body = field(T("Account", "账号"), h("div.row", h("div.grow.muted", url ? T("The saved address and key will be removed.", "存下的地址和密钥会随之去掉。") : T("Use your own Claude subscription.", "用你自己的 Claude 订阅。")), primary(T("Use my Claude account", "改用 Claude 账号"), async () => { if (await act("own-login")) set({ viaLogin: null, url: "", key: "", keyTouched: false, editing: false }); })));
+  } else if (viaLogin) {
+    body = field(T("Account", "账号"), !S.detection?.claude.path
+      ? h("div", T("Install Claude Code on the Setup page first.", "先到“环境”页安装 Claude Code。"))
+      : h("div.row", h("span", { class: loggedIn ? "green" : loggedIn === false ? "amber" : "gray" }, loggedIn ? T("Signed in", "已登录") : loggedIn === false ? T("Not signed in", "还没有登录") : T("Checking…", "正在检查…")),
+          loggedIn === false && primary(T("Sign in in the browser", "在浏览器里登录"), async () => { if (await act("login")) { ui.target = "setup"; go("terminal"); } })));
+  } else {
+    const kept = hasKey && !ui.keyTouched && ui.url === url;
+    const state = S.detecting ? ["gray", T("Connecting…", "正在连接…")] : url && gateway && !gateway.reachable ? ["red", T(`Not connected: ${gateway.problem}`, `没有连上：${gateway.problem}`)] : null;
+    body = [
+      field("Base URL", textInput("url", "https://api.example.com/anthropic", { onkeydown: onEnter(connect) }),
+        h("div.muted", T("The address your provider gives for Claude Code (Anthropic Messages API).", "服务方给 Claude Code 用的地址（兼容 Anthropic Messages 接口）。")),
+        inClear(ui.url) && h("div.note.red", T("This is plain http to another machine: the key and everything the model reads travel unencrypted.", "这是连到另一台机器的明文 http：密钥和模型读到的内容在路上都没有加密。"))),
+      field("API Key", textInput("key", kept ? T("Saved; leave empty to keep it", "已保存；不改就留空") : T("Paste the key here", "把密钥粘贴到这里"), { type: "password", autocomplete: "new-password", onkeydown: onEnter(connect), oninput: (event) => set({ key: event.target.value, keyTouched: event.target.value !== "" }) }),
+        h("div.muted", T("Stored on this computer, readable only by you, and sent only to the address above.", "存在本机，只有你本人可读，只会发给上面这个地址。"))),
+      field("", h("div.row", primary(T("Save and connect", "保存并连接"), connect, !!(ui.url || "").trim()), url && ui.editing && pill(T("Cancel", "取消"), () => set({ editing: false, url, key: "", keyTouched: false })), state && h("div.grow", { class: state[0] }, state[1]))),
+    ];
+  }
+  return h("div.card.big", field(T("Connect with", "连接方式"), mode), body);
+}
+
+const ownModel = (role) => (role ? S.config.role_models[role] ?? S.config.subagent_model : S.config.model);
+
+function pickModel(model) {
+  ui.filter = "";
+  act("model", { role: ui.picking, model });
+}
+
+function modelsPage() {
+  const chosen = S.connection.ownLogin || S.detection?.gateway.reachable || S.config.model;
+  return [title(T("Models", "模型"), T("Connect a model service, then decide who uses which model.", "先接上模型服务，再决定谁用哪个模型。")),
+    connectionCard(), chosen && h("div.panel.roster", team(), picker()),
+    modelsReady() && h("div", primary(T("Next: start a port", "下一步：启动移植"), () => go("run")))];
+}
+
+function team() {
+  return h("div.team", [null, ...P.roles].map((role) => {
+    const [who, own, on] = [persona(role || "main"), ownModel(role), ui.picking === role];
+    const text = own ? h("div.mono.cut", own)
+      : role ? h("div.muted", T("same as the supervisor", "同监督者"))
+      : S.connection.ownLogin ? h("div.muted", T("Claude Code's default", "Claude Code 的默认模型"))
+      : h("div.note.amber", T("choose a model", "请选一个模型"));
+    return h("button.role", { style: on ? `background:${tint(who.color, 0.1)}` : null, onclick: () => set({ picking: role, filter: "" }) }, avatar(role || "main"),
+      h("div.grow", h("div.strong", { style: on ? `color:${who.color}` : null }, who.name), text));
+  }));
+}
+
+function picker() {
+  const [who, picked] = [persona(ui.picking || "main"), ownModel(ui.picking)];
+  const own = S.connection.ownLogin;
+  const effective = S.models[ui.picking || "main"];
+  const option = (label, on, model, blocked) => h("button.option", { class: on ? "on" : "", disabled: !!blocked, onclick: () => pickModel(model) }, h("span.radio"), h("span.grow.cut", label));
+  const options = [];
+  if (ui.picking) options.push(option(S.config.model ? T(`Same as the supervisor (${S.config.model})`, `同监督者（${S.config.model}）`) : T("Same as the supervisor", "同监督者"), !picked, ""));
+  else if (own) options.push(option(T("Claude Code's default", "Claude Code 的默认模型"), !picked, ""));
+  let families = null;
+  const all = own ? [] : S.detection?.gateway.models || [];
+  const typed = ui.filter.trim();
+  if (own) {
+    options.push(...S.aliases.map((alias) => option(h("span.mono", alias), picked === alias, alias)));
+  } else {
+    const names = providers();
+    if (names.length > 1 && !typed) families = segments(names.map((name) => [name, `${name} ${all.filter((model) => provider(model.id) === name).length}`]), ui.provider, (value) => set({ provider: value }));
+    for (const model of all) {
+      if (typed ? !model.id.toLowerCase().includes(typed.toLowerCase()) : provider(model.id) !== ui.provider) continue;
+      options.push(option(h("span.mono", model.blocked ? T(`${model.id} (excluded)`, `${model.id}（已排除）`) : model.id), picked === model.id, model.id, model.blocked));
+    }
+    if (picked && !typed && !all.some((model) => model.id === picked)) options.push(option(h("span.mono", picked), true, picked));
+  }
+  if (typed && !all.some((model) => model.id === typed)) options.push(option(T(`Use “${typed}”`, `就用“${typed}”`), false, typed));
+  const separate = Object.keys(S.config.role_models).length || S.config.subagent_model;
+  return h("div.picker",
+    h("div.row", avatar(who.key, 36), h("div", h("h2", who.name), h("div.muted", who.duty))),
+    families,
+    textInput("filter", T("Filter the list, or type a model name", "在这里筛选，或者直接写模型名"), { onkeydown: onEnter(() => typed && pickModel(typed)) }),
+    h("div.options", options),
+    h("div.row.small.wrap",
+      !own && pill(S.testing ? T("Testing…", "测试中…") : T("Test this model", "测试这个模型"), () => act("test", { model: effective }), { disabled: S.testing || !effective }),
+      ui.picking && picked && pill(T("Use it for all six roles", "六个角色都用它"), () => act("model-all", { model: picked })),
+      separate && pill(T("Everyone same as the supervisor", "全部改回同监督者"), () => act("model-all", { model: "" }))),
+    S.tested && h("div.note", { class: S.tested.ok ? "green" : "red" }, (S.tested.ok ? "✓ " : "✗ ") + S.tested.text));
+}
+
+// ───────────── run ─────────────
+
+function modelsLine(models) {
+  const groups = new Map();
+  for (const role of ["main", ...P.roles]) groups.set(models[role], [...(groups.get(models[role]) || []), role]);
+  return h("div.row.wrap.grow", [...groups].map(([model, roles]) => h("span.row.small", roles.map((role) => avatar(role)),
+    model ? h("span.mono", model) : S.connection.ownLogin ? h("span.muted", T("Claude Code's default", "Claude Code 的默认模型")) : h("span.note.amber", T("not chosen yet", "还没有选")))));
+}
+
+async function start() {
+  if (ui.busy) return;
+  set({ busy: "start" });
+  const id = await act("start", { request: ui.request, permissionMode: ui.mode, maxHours: ui.hours, confirmContract: ui.confirm });
+  ui.busy = "";
+  if (id) { ui.target = id; go("terminal"); } else render();
+}
+
+function startCard() {
+  const problems = [...(S.problems || [T("still checking this computer", "正在检查这台电脑")])];
+  if (!(ui.request || "").trim()) problems.push(T("say above what to port", "还没有写要移植什么"));
+  const mode = (value, name, what, color) => h("button.mode", { class: ui.mode === value ? "on" : "", "aria-pressed": String(ui.mode === value), onclick: () => set({ mode: value }) }, h("span.strong", name), h("span.note", { class: ui.mode === value ? color : "" }, what));
+  return h("div.card.big",
+    textInput("request", T("One sentence, e.g. rewrite fastx_trimmer in Rust", "一句话，例如：用 Rust 重写 fastx_trimmer"), { class: "large" }),
+    field(T("Directory", "工作目录"), h("div.row", h("span.mono.cut", S.workdirShort), pill(T("Choose…", "选择…"), () => openFolders(S.workdir))),
+      S.workdirSlow && h("div.note.amber", T("This is on the Windows disk, which is several times slower from WSL. A directory under ~ is better.", "这个目录在 Windows 磁盘上，从 WSL 里读写会慢好几倍。放在 ~ 下面更好。"))),
+    field(T("Models", "模型"), h("div.row", modelsLine(S.models), pill(T("Change", "更改"), () => go("models")))),
+    field(T("Mode", "方式"), h("div.modes",
+      mode("acceptEdits", T("Ask me each time", "逐条确认"), T("Claude Code asks in the terminal before it runs a command. Stay at the computer.", "每次要运行命令，Claude Code 都在终端里问你。需要你守在电脑前。"), ""),
+      mode("bypassPermissions", T("On its own", "自动运行"), T("The model runs any command without asking. Use it only in a directory and on a machine you are willing to hand over.", "模型不经确认就能运行任何命令。只在你愿意交给它的目录和机器上用。"), "red"))),
+    field(T("Contract", "契约"), segments([[false, T("Approved automatically", "自动批准")], [true, T("Wait for me", "等我批准")]], ui.confirm, (confirm) => set({ confirm })),
+      h("div.muted", ui.confirm
+        ? T("The run stops when the contract is drafted. You read it and approve it on the Decisions page.", "契约（做什么、做到什么程度）写好后停下，你在“决定”页看过再批准。")
+        : T("The contract says what is ported and how good it has to be. The run goes on as soon as it is drafted.", "契约写明做什么、做到什么程度。写好后不等你，直接往下做。"))),
+    field(T("Time limit", "时间上限"), segments([[1, T("1 hour", "1 小时")], [3, T("3 hours", "3 小时")], [8, T("8 hours", "8 小时")], [0, T("No limit", "不限")]], ui.hours, (hours) => set({ hours }))),
+    field("", h("div.row", primary(ui.busy === "start" ? T("Starting…", "正在启动…") : T("Start", "启动"), start, !problems.length && !ui.busy),
+      h("div.grow", problems.length
+        ? h("span.note.amber", T(`Cannot start yet: ${problems.join("; ")}`, `还不能启动：${problems.join("；")}`))
+        : h("span.muted", S.wsl
+          ? T("Runs in the background and keeps going if you close this page. Keep the WSL window open.", "在后台运行，关掉网页也会继续。WSL 的窗口不要关。")
+          : T("Runs in the background and keeps going if you close this page.", "在后台运行，关掉这个网页也会继续。")))),
+      (S.detection?.warnings || []).map((warning) => h("div.note.amber", T(`Note: ${warning} (see the Setup page)`, `注意：${warning}（见“环境”页）`)))));
+}
+
+const stop = (id) => pill(T("Stop", "停止"), () => confirm(T("Stop this run?", "停止这次运行？")) && act("stop", { run: id }));
+
+function runsCard() {
+  return h("div.col.close", h("h2", T("Runs in this directory", "这个目录里的运行")),
+    h("div.panel", S.runs.map((run) => h("div.line", { "data-key": run.id }, h("div.grow.col.close",
+      h("div.row.small", badge(run.label, run.color), h("span.grow.cut.strong", run.request), h("span.muted", run.elapsed),
+        run.running && stop(run.id),
+        pill(run.running ? T("Watch", "看进展") : T("Log", "看记录"), () => { ui.target = run.id; go("terminal"); }),
+        run.project && pill(T("Results", "看结果"), async () => { if (await act("project", { run: run.id })) go("overview"); })),
+      run.recent.map((step) => h("div.row.small", step.who && chip(step.who), h("span.grow.cut.muted", step.text))),
+      run.result && h("div.muted", run.result),
+      run.errors && h("div.note.red", { style: "white-space:pre-wrap" }, run.errors))))));
+}
+
+function runPage() {
+  const head = title(T("Run", "运行"), T("Say in one sentence what to port. VeriPort's agents do the rest and you watch.", "用一句话说清楚要移植什么，剩下的由各个角色去做，你来监督。"));
+  if (!S.runs.length) return [head, startCard()];
+  return S.runs.some((run) => run.running) ? [head, runsCard(), startCard()] : [head, startCard(), runsCard()];
+}
+
+async function openFolders(path) {
+  try {
+    const folders = await call("/api/dirs?path=" + encodeURIComponent(path || ""));
+    set({ folders: { ...folders, typed: folders.path } });
+  } catch (error) {
+    fail(error);
+  }
+}
+
+function folderDialog() {
+  const { path, parent, names, home, typed } = ui.folders;
+  const close = () => set({ folders: null });
+  const change = (value) => set({ folders: { ...ui.folders, typed: value } });
+  const inside = (name) => (path === "/" ? "/" : path + "/") + name;
+  return h("div.veil", { onclick: (event) => event.target === event.currentTarget && close(), onkeydown: (event) => event.key === "Escape" && close() },
+    h("div.dialog", { role: "dialog", "aria-modal": "true" },
+      h("h2", T("Choose the working directory", "选择工作目录")),
+      h("div.muted", T("The port is created here. Write a new name at the end to make a new folder.", "移植的项目会建在这里。在末尾写一个新名字，就会新建这个目录。")),
+      h("div.row", h("input", { type: "text", spellcheck: "false", "aria-label": T("Path", "路径"), value: typed, oninput: (event) => change(event.target.value), onkeydown: onEnter(() => openFolders(ui.folders.typed)) }), pill(T("Home", "家目录"), () => openFolders(home))),
+      h("div.folders", { "data-key": path }, parent && h("button", { onclick: () => openFolders(parent) }, "↑ .."), names.map((name) => h("button", { onclick: () => openFolders(inside(name)) }, name)),
+        !names.length && h("div.muted", { style: "padding:8px 12px" }, T("No folders in here.", "里面没有子目录。"))),
+      h("div.row", h("div.grow"), pill(T("Cancel", "取消"), close), primary(T("Use this directory", "用这个目录"), async () => { if (await act("workdir", { path: ui.folders.typed })) close(); }, !!typed.trim()))));
+}
+
+// ───────────── terminal ─────────────
+
+/** Claude Code's own screen, in one run. */
+class Screen {
+  constructor(run, box) {
+    this.run = run;
+    this.box = box;
+    this.queue = "";
+    this.sending = false;
+    this.live = false;
+    this.closed = false;
+    const theme = { background: "#10161d", foreground: "#e6edf3", cursor: "#e6edf3", selectionBackground: "#3b5170" };
+    ["#484f58", "#ff7b72", "#7ee787", "#e3b341", "#79c0ff", "#d2a8ff", "#76e3ea", "#d0d7de", "#6e7681", "#ffa198", "#a5f3ad", "#f2cc60", "#a5d6ff", "#e2c5ff", "#b3f0ff", "#ffffff"]
+      .forEach((color, at) => { theme[["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"][at % 8].replace(/^./, (c) => (at < 8 ? c : "bright" + c.toUpperCase()))] = color; });
+    this.term = new Terminal({ fontSize: 13, fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"), theme, scrollback: 5000, allowProposedApi: true, macOptionIsMeta: true });
+    this.fit = new FitAddon.FitAddon();
+    this.term.loadAddon(this.fit);
+    this.term.loadAddon(new Unicode11Addon.Unicode11Addon());
+    this.term.unicode.activeVersion = "11";
+    this.term.open(box);
+    // Old content holds questions that were answered long ago: say nothing until it has all been shown.
+    this.term.onData((data) => this.live && this.type(data));
+    this.term.onBinary((data) => this.live && this.type(data));
+    this.term.onTitleChange((text) => set({ waiting: text.startsWith("✳") }));
+    this.term.onWriteParsed(() => this.look());
+    // Claude Code asks the terminal to put selected text on the clipboard.
+    this.term.parser.registerOscHandler(52, (data) => {
+      const text = data.split(";")[1];
+      if (this.live && text && text !== "?") {
+        try { copy(new TextDecoder().decode(Uint8Array.from(atob(text), (c) => c.charCodeAt(0)))); } catch { /* not text */ }
+      }
+      return true;
+    });
+    this.term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown" || event.isComposing) return true;
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && event.key.toLowerCase() === "c" && this.term.hasSelection()) {
+        copy(this.term.getSelection());
+        this.term.clearSelection();
+        event.preventDefault();
+        return false;
+      }
+      // Leave pasting to the browser: it hands over the text without asking for permission.
+      if (mod && event.key.toLowerCase() === "v") return false;
+      if (event.key === "Enter" && event.shiftKey) {
+        event.preventDefault();
+        this.type("\x1b\r");
+        return false;
+      }
+      return true;
+    });
+    this.observer = new ResizeObserver(() => this.resize());
+    this.observer.observe(box);
+    this.focused = () => document.hidden || this.resize(true);
+    window.addEventListener("focus", this.focused);
+    this.resize(true);
+    this.term.focus();
+    this.follow();
+  }
+
+  resize(force) {
+    if (this.closed || !this.box.clientWidth) return;
+    this.fit.fit();
+    const { cols, rows } = this.term;
+    if (!force && this.size === `${cols}x${rows}`) return;
+    this.size = `${cols}x${rows}`;
+    call("/api/keys", { run: this.run, cols, rows }).catch(() => { this.size = ""; });
+  }
+
+  type(text) {
+    this.queue += text;
+    this.send();
+  }
+
+  /** One request at a time, so keys arrive in the order they were typed. */
+  async send() {
+    if (this.sending) return;
+    this.sending = true;
+    while (this.queue) {
+      const keys = this.queue;
+      this.queue = "";
+      try { await call("/api/keys", { run: this.run, keys }); } catch { /* the run has just ended */ }
+    }
+    this.sending = false;
+  }
+
+  async follow() {
+    let [file, from, end] = ["0", 0, null];
+    while (!this.closed) {
+      if (document.hidden) {
+        await new Promise((done) => document.addEventListener("visibilitychange", done, { once: true }));
+        continue;
+      }
+      let response, bytes;
+      try {
+        response = await call(`/api/screen?run=${encodeURIComponent(this.run)}&file=${file}&from=${from}`, null, true);
+        bytes = new Uint8Array(await response.arrayBuffer());
+      } catch (error) {
+        if (error instanceof Refused) return gate();
+        await new Promise((done) => setTimeout(done, 1000));
+        continue;
+      }
+      if (this.closed) return;
+      const head = (name) => response.headers.get(name);
+      if (bytes.length) {
+        if (head("X-File") !== file) {
+          if (file !== "0") this.term.reset();
+          file = head("X-File");
+          if (end === null) end = Number(head("X-End"));
+        }
+        await new Promise((done) => this.term.write(bytes, done));
+      }
+      from = Number(head("X-Next"));
+      if (!this.live && (end === null ? !bytes.length : from >= end)) {
+        this.live = true;
+        this.resize(true);
+      }
+      if (head("X-Ended")) return wake();
+    }
+  }
+
+  /** Two questions Claude Code asks before it starts; both begin on “No”, so a plain Enter would quit. */
+  look() {
+    const buffer = this.term.buffer.active;
+    let shown = "";
+    for (let row = 0; row < this.term.rows; row++) shown += buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? "";
+    shown = shown.replace(/\s+/g, "");
+    const question = shown.includes("Yes,Itrustthisfolder") ? "trust" : shown.includes("Yes,Iaccept") ? "accept" : "";
+    if (question !== ui.question) set({ question });
+  }
+
+  close() {
+    this.closed = true;
+    this.observer.disconnect();
+    window.removeEventListener("focus", this.focused);
+    this.term.dispose();
+    Object.assign(ui, { waiting: false, question: "" });
+  }
+}
+
+/** The line-by-line record of a run without a screen, or of the installation. */
+class Log {
+  constructor(target, box) {
+    Object.assign(this, { target, box, count: 0, closed: false, lang: S.lang });
+    this.follow();
+  }
+
+  async follow() {
+    while (!this.closed) {
+      let more = false;
+      try {
+        const answer = document.hidden ? null : await call(`/api/log?target=${encodeURIComponent(this.target)}&from=${this.count}`);
+        if (this.closed) return;
+        if (answer) {
+          more = answer.more;
+          this.add(answer);
+        }
+      } catch (error) {
+        if (error instanceof Refused) return gate();
+      }
+      await new Promise((done) => setTimeout(done, more ? 0 : 600));
+    }
+  }
+
+  add({ start, lines }) {
+    const box = this.box;
+    if (start !== this.count) {
+      box.replaceChildren();
+      if (start) box.append(h("div", h("span.text.output", T(`… ${start} earlier lines are not shown`, `… 更早的 ${start} 行没有显示`))));
+    }
+    this.count = start + lines.length;
+    if (!lines.length) return;
+    box.querySelector(".idle")?.remove();
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.append(...lines.map(([kind, who, at, text]) => {
+      const lead = at && !["output", "failure"].includes(kind);
+      const name = lead && who ? persona(who) : null;
+      return h("div", { class: lead ? "lead" : "" },
+        this.target !== "setup" && [h("span.at", lead ? at : " "), h("span.who", { style: name ? `color:${tint(name.color, 0.55)}` : null }, name ? name.name : " ")],
+        h("span.text", { class: kind }, linked(text)));
+    }));
+    while (box.childElementCount > 12000) box.firstElementChild.remove();
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  }
+
+  close() {
+    this.closed = true;
+  }
+}
+
+/** Addresses become links: signing in prints one to open. */
+function linked(text) {
+  return text.split(/(https?:\/\/[^\s"'<>]+)/).map((part, at) => (at % 2 ? h("a", { href: part, target: "_blank", rel: "noreferrer noopener" }, part) : part));
+}
+
+let viewer = null;
+
+function currentTarget() {
+  if (ui.target === "setup" ? S.job : S.runs.some((run) => run.id === ui.target)) return ui.target;
+  return S.job?.running ? "setup" : S.runs[0]?.id ?? (S.job ? "setup" : null);
+}
+
+function terminalPage() {
+  const target = currentTarget();
+  const run = S.runs.find((one) => one.id === target);
+  const live = !!run?.screen;
+  const choices = S.runs.map((one) => [one.id, (one.running ? "● " : "") + one.id.replace(/^\d{4}(\d\d)(\d\d)-(\d\d)(\d\d).*/, "$1-$2 $3:$4")]);
+  if (S.job) choices.push(["setup", T("Installation", "安装过程")]);
+  const working = new Set(run?.running ? Object.keys(run.crew).filter((role) => run.crew[role]) : []);
+  if (live && !ui.waiting) working.add("main");
+  const waits = live && (ui.waiting || ui.question);
+  const question = { trust: T("Claude Code asks whether you trust this directory. To go on: press ↓ to choose Yes, then Enter.", "Claude Code 在问：是否信任这个目录。要继续，按 ↓ 选中 Yes，再按回车。"),
+    accept: T("Claude Code asks whether it may run commands without asking each time. To go on: press ↓ to choose Yes, then Enter.", "Claude Code 在问：是否允许它不经逐条确认就运行命令。同意就按 ↓ 选中 Yes，再按回车。") }[ui.question];
+  return [
+    h("div.row.top", h("div.grow", title(T("Terminal", "终端"), live
+      ? T("This is Claude Code itself. Watch it direct the agents, or click it and type.", "这就是 Claude Code 本身：看它怎么分派各个角色，点一下就能打字。")
+      : target === "setup" ? T("What is being downloaded and installed, step by step.", "逐步看下载和安装了什么。")
+      : T("What Claude Code did, line by line.", "逐行看 Claude Code 做了什么。"))),
+      choices.length > 1 && segments(choices, target, (value) => set({ target: value }))),
+    run && h("div.row", waits ? badge(T("waiting for you", "等你操作"), "amber") : badge(run.label, run.color), h("span.grow.cut.strong", run.request), h("span.muted", run.elapsed), run.running && stop(run.id)),
+    target === "setup" && jobProgress(false),
+    run && h("div.panel.crew", ["main", ...P.roles].map((role) => {
+      const who = persona(role);
+      const seen = role === "main" || role in run.crew;
+      return h("div.member", { class: seen ? "" : "absent", style: working.has(role) ? `background:${tint(who.color, 0.18)}` : null, title: who.duty }, avatar(role),
+        h("span.cut", { style: `color:${who.color}` }, who.name), h("span.mono.cut", run.models[role] ? run.models[role].split("/").pop() : T("default", "默认")));
+    })),
+    live && question && h("div.note.amber", question),
+    h("div.screen", { "data-key": `${target}-${live}-${live || S.lang}` },
+      !live && target && h("div.tools",
+        h("button", { onclick: () => copy([...document.querySelectorAll(".log .text")].map((line) => line.textContent).join("\n")) }, T("Copy all", "复制全部")),
+        h("button", { onclick: () => { const log = document.querySelector(".log"); log.scrollTop = log.scrollHeight; } }, T("Jump to latest", "回到最新"))),
+      live ? h("div.live", { "data-keep": true }) : target ? h("div.log", { "data-keep": true }, h("div.idle", run && !run.running ? T("This run left no output.", "这次运行没有留下输出。") : T("Waiting for the first line…", "等待第一行输出…")))
+        : h("div.idle", T("Nothing to show yet. Start a port on the Run page and follow it here.", "还没有内容。在“运行”页启动一次移植，就能在这里看着它做。")),
+      run?.errors && h("div.log.failure", { style: "flex:none;padding:8px 16px;white-space:pre-wrap" }, h("span.text.failure", run.errors)))];
+}
+
+/** Attach the terminal or the log to the box that the page has for it now. */
+function attach() {
+  const box = document.querySelector(".screen [data-keep]");
+  if (viewer && viewer.box !== box) {
+    viewer.close();
+    viewer = null;
+  }
+  if (box && !viewer) viewer = box.className === "live" ? new Screen(currentTarget(), box) : new Log(currentTarget(), box);
+}
+
+// ───────────── decisions ─────────────
+
+function pick(id, choice) {
+  const other = ui.pick?.id !== id;
+  set({ pick: { id, choice }, outcome: null, ...(other ? { answer: "", note: "" } : {}) });
+}
+
+const named = () => { const name = (ui.name || "").trim(); return name && name !== "auto"; };
+
+async function settle(name, body) {
+  const said = await act(name, { dir: S.dir, by: ui.name.trim(), ...body });
+  if (said) set({ outcome: said, pick: null });
+}
+
+async function read(id) {
+  if (ui.reading?.id === id) return set({ reading: null });
+  try {
+    set({ reading: { id, text: (await call("/api/source?id=" + encodeURIComponent(id))).text } });
+  } catch (error) {
+    fail(error);
+  }
+}
+
+const readButton = (id) => pill(ui.reading?.id === id ? T("Hide the file", "收起原文") : T("Read the file", "看原文"), () => read(id));
+const source = (id) => ui.reading?.id === id && h("pre.source", ui.reading.text);
+const factList = (facts) => facts.length > 0 && h("div.col.tight", facts.map(([name, text]) => h("div.fact", name && h("span", name), h("span.grow", text))));
+
+function itemCard(item) {
+  const mine = ui.pick?.id === item.id ? ui.pick : null;
+  const option = (key, label, means) => h("button.choice", { class: mine?.choice === key ? "on" : "", "aria-pressed": String(mine?.choice === key), onclick: () => pick(item.id, key) }, h("span.radio"), h("span.strong", label), h("span.grow.gray", means));
+  const options = item.choices.map((choice) => option(choice.key, choice.label, choice.means));
+  if (item.open) options.push(option("", options.length ? T("Something else", "都不选，自己写") : T("Write your decision", "写下你的决定"), ""));
+  const answered = mine && (mine.choice || ui.answer.trim());
+  return h("div.card.wide", { "data-key": item.id },
+    h("div.row.top", badge(item.id, "amber"), h("div.grow", h("h2", item.title), h("div.muted", item.kind)), readButton(item.id)),
+    factList(item.facts), source(item.id), h("div.col.close", options),
+    mine && h("div.col.close",
+      !mine.choice && textInput("answer", T("Write what you decide", "写下你的决定")),
+      textInput("note", T("Reason (optional)", "理由（可以不写）")),
+      h("div.row", primary(T("Record", "记录"), () => settle("decide", { id: item.id, decision: mine.choice || ui.answer, note: ui.note }), named() && answered), pill(T("Cancel", "取消"), () => set({ pick: null })),
+        !named() ? h("span.note.amber", T("Write your name above first.", "先在上面写上你的名字。")) : !answered && h("span.note.amber", T("Write what you decide first.", "先写下你的决定。")))));
+}
+
+function contractCard({ reference, facts }) {
+  return h("div.card.wide", { "data-key": "contract" },
+    h("div.row.top", badge(T("Contract", "契约"), "amber"), h("div.grow", h("h2", T(`Approve the contract for ${reference}`, `批准 ${reference} 的移植契约`)), h("div.muted", T("What will be ported, and how good it has to be", "移植什么，做到什么程度"))), readButton("contract")),
+    factList(facts), source("contract"),
+    h("div.row", primary(T("Approve and lock", "批准并锁定"), () => settle("approve", {}), named() && !S.desk.drafting),
+      S.desk.drafting ? h("span.note.amber", T("The spec-writer is still working on it.", "规格 Agent 还在写，等它写完。"))
+        : !named() ? h("span.note.amber", T("Write your name above first.", "先在上面写上你的名字。"))
+        : h("span.muted", T("Once locked, no agent can change it.", "锁定之后，任何 Agent 都不能再改。"))));
+}
+
+function outcomeCard() {
+  if (!ui.outcome) return null;
+  const name = S.dir.split("/").pop();
+  const [next, button] = S.desk.liveRun
+    ? [T("The run does not notice by itself. Tell Claude Code to continue in the terminal.", "正在进行的运行不会自己发现。去终端对 Claude Code 说一声“继续”。"), pill(T("Go to the terminal", "去终端"), () => { ui.target = S.desk.liveRun; go("terminal"); })]
+    : [T("Nothing is running. To have the agents go on from here, start another run.", "现在没有在进行的运行。要让各个角色接着做，再启动一次。"),
+      pill(T("Continue the port", "接着做"), () => { ui.request = T(`The project ${name} already exists; continue from the position recorded in veriport/ledger.md`, `${name} 这个项目已经建好，从 veriport/ledger.md 记录的位置接着做`); go("run"); })];
+  return h("div.card", h("div.row", mark(true), h("div.grow", h("div", ui.outcome), h("div.muted", next)), button));
+}
+
+function decidePage() {
+  const { items, draft, problem, waiting } = S.desk;
+  const head = title(T("Decisions", "决定"), T("Only you can decide these. No agent can do it for you, and nothing counts until it is recorded here.", "这些事只能由你决定，任何 Agent 都不能代做；在这里记下才算数。"));
+  if (!items.length && !draft && !problem) {
+    return [head, outcomeCard(), h("div.card.empty", avatar("researcher", 44), h("h2", T("Nothing to decide yet", "现在没有要你决定的事")), h("div.muted", T("When a port needs you, it appears here and is counted in the sidebar.", "移植过程中需要你的时候，会列在这里，左边也会显示数字。")))];
+  }
+  const decided = items.filter((item) => item.ruling);
+  return [head,
+    h("div.card", { style: "flex:none" }, h("div.row", avatar("researcher", 30), h("span.strong", T("Decided by", "决定人")), h("div", { style: "width:320px;max-width:50%" }, textInput("name", T("Your name, recorded with every decision", "你的名字，会和每个决定记在一起"))), h("div.grow"), h("span.muted.cut", S.dirShort))),
+    h("div.scroll", outcomeCard(), problem && h("div.note.red", problem),
+      h("h2", waiting ? T(`Waiting for you (${waiting})`, `等你决定（${waiting}）`) : T("Nothing is waiting for you", "没有在等你的事")),
+      draft && contractCard(draft),
+      items.filter((item) => !item.ruling).map(itemCard),
+      decided.length > 0 && h("h2", T("Decided", "已经决定")),
+      decided.length > 0 && h("div.panel", decided.map((item) => {
+        const { decision, by, at, note } = item.ruling;
+        if (ui.pick?.id === item.id) return h("div.line", { "data-key": item.id }, h("div.grow", itemCard(item)));
+        const own = !item.choices.some((choice) => choice.key === decision);
+        return h("div.line", { "data-key": item.id }, badge(item.id, "gray"), h("div.grow", h("div.cut", item.title), h("div.muted.cut", [by, at, note].filter(Boolean).join(" · "))), badge((item.decided || "").slice(0, 24), "green"),
+          pill(T("Change", "更改"), () => { pick(item.id, own ? "" : decision); if (own) set({ answer: decision }); }));
+      })))];
+}
+
+// ───────────── results ─────────────
+
+function nothingYet(name) {
+  return [title(name), h("div.card.empty", h("div.row.small.wrap", ["main", ...P.roles].map((role) => avatar(role, 36))), h("h2", T("Nobody has started working yet", "大家还没有开工")),
+    h("div.gray", T("Start a port, and its results and history appear here.", "启动一次移植之后，结果和过程会显示在这里。")), primary(T("Start a port", "启动移植"), () => go("run")), h("div.muted", `${S.dirShort}: ${S.summaryProblem || ""}`))];
+}
+
+const resultsHead = (s) => h("div.row.top", h("div.grow", title(s.title, s.request)), pill(T("Recheck", "重新校验"), () => act("recheck")));
+const failures = (rows) => rows.map((row) => h("div.row.small.wrap", badge(row.layer, "red"), h("span.gray", row.case), h("span", row.name), row.stage && badge(row.stage, "amber"), h("span.muted", row.matched)));
+
+/** Some reasons list every file concerned. */
+function blocker(text) {
+  if (text.length <= 400) return h("div", "· " + text);
+  const all = ui.open.has(text);
+  return h("div.col.tight", h("div", "· " + (all ? text : text.slice(0, 300) + "…")),
+    h("div", pill(all ? T("Show less", "收起") : T("Show all", "显示全部"), () => { all ? ui.open.delete(text) : ui.open.add(text); render(); })));
+}
+
+function overviewPage() {
+  const s = S.summary;
+  if (!s) return nothingYet(T("Overview", "总览"));
+  return [resultsHead(s),
+    h("div.verdict", { class: s.color }, h("b", s.verdict), h("div.muted", s.worth)),
+    h("div.panel.tiles", s.tiles.map((tile) => h("div", h("div.muted", tile.name), h("div.value", { class: tile.color || "" }, tile.value), h("div.muted", tile.note)))),
+    s.blockers.length > 0 && h("div.card", h("h2", T("Reasons the contract is not met", "未达标的原因")), s.blockers.map(blocker)),
+    s.layers
+      ? h("div.card", h("div.row.small.wrap", avatar("evaluator"), h("h2", T("Five-layer validation", "五层验证")), badge(s.layers.kind, s.layers.color), h("span.muted", s.layers.note)),
+          h("div.five", s.layers.rows.map((row) => h("div", h("div.strong", row.label), h("div.value", { class: row.color }, row.text), h("div.muted", row.note)))), failures(s.layers.failed))
+      : h("div.card", h("h2", T("Five-layer validation", "五层验证")), h("div.muted", T("No evaluation results yet.", "还没有评估结果。"))),
+    h("div.half",
+      h("div.card", h("h2", T("Cross-check", "交叉检验")), h("div.muted", s.crosscheck)),
+      h("div.card", h("h2", T("Thickness of the acceptance list", "验收清单的厚度")), s.thickness.map((text) => h("div.muted", text)))),
+    h("div.card", h("div.row.small", avatar("researcher"), h("h2.grow", T("Once the port agrees: for the researcher to decide", "一致之后：由研究者决定")), pill(T("Decide", "去决定"), () => go("decide"))), s.after.map((text) => h("div.muted", text))),
+    h("div.half",
+      h("div.card", h("h2", s.milestonesTitle), !s.milestones.length && h("div.muted", T("None defined yet. They appear here once the contract is drafted.", "尚未定义。契约起草完成后会出现在这里。")),
+        s.milestones.map((row) => h("div.row.small", badge(row.status, row.color), h("span.gray", row.id), h("span.grow", row.title)))),
+      h("div.card", h("h2", T("Findings", "发现记录")), s.findings.map((group) => [h("div.row.small", h("span.strong", group.label), badge(group.count, group.color)),
+        group.rows.map((row) => h("div.row.small", h("span.gray", row.id), badge(row.severity, "gray"), h("span.grow", row.title), h("span.muted", row.impact), row.bad && badge(T("record not compliant", "记录不合规"), "red")))]))),
+    h("div.muted", s.integrity)];
+}
+
+const involves = (row, key) => row.who === key || (key === "evaluator" && row.evaluator);
+
+function trend() {
+  const evals = E.rows.filter((row) => row.eval);
+  const card = (...rest) => h("div.card", h("div.row.small.wrap", h("h2", T(`Evaluations (${evals.length})`, `历次评估（${evals.length} 次）`)), h("span.muted", T("Each column is one evaluation, oldest on the left. Green: every check in the layer passed; red: a check failed; gray: the layer did not run.", "每一列是一次评估，从左到右按时间。绿：该层全部通过；红：有检查未通过；灰：该层没有运行。"))), ...rest);
+  if (!evals.length) return card(h("div.muted", T("No evaluations yet.", "还没有评估。")));
+  return card(h("div.trend", h("div", P.layers.map((layer) => h("span", { style: "text-align:left" }, layer)), h("span", { style: "text-align:left" }, T("env", "环境"))),
+    evals.slice(-40).map((row) => h("div", row.eval.layers.map((layer) => h("i", { class: layer.color, title: layer.text })), h("span", { class: row.eval.independent ? "green" : "" }, row.eval.independent ? T("I", "独") : T("L", "本"))))),
+    h("div.muted", T("\"I\" is a result signed by the independent evaluation environment, \"L\" is a local evaluation on the development machine. Only the former counts toward the report.", "“独”是独立评估环境签名的结果，“本”是开发机上的本地评估。只有前者计入报告。")));
+}
+
+function eventRow(row) {
+  const all = ui.open.has(row.index);
+  const failed = row.eval?.failed || [];
+  return h("div.event", { "data-key": row.index }, h("time", row.clock), h("div.rail", h("i", { class: row.color })),
+    h("div.grow.col.tight", h("div.row.small", chip(row.who), row.evaluator && chip("evaluator"), h("span.grow.strong", row.title)),
+      row.eval && [h("div.row.small.wrap", badge(row.eval.independent ? T("Independent evaluation, signature valid", "独立评估，签名有效") : T("Local evaluation", "本地评估"), row.eval.independent ? "green" : "gray"), row.eval.layers.map((layer) => badge(layer.text, layer.color))), row.eval.since && h("div.muted", row.eval.since)],
+      failures(all ? failed : failed.slice(0, 4)),
+      failed.length > 4 && h("div", pill(all ? T("Show less", "收起") : T(`${failed.length - 4} more failed`, `还有 ${failed.length - 4} 项未通过`), () => { all ? ui.open.delete(row.index) : ui.open.add(row.index); render(); })),
+      row.detail && h("div.muted", { style: "white-space:pre-wrap;overflow-wrap:anywhere" }, row.detail)));
+}
+
+function timelinePage() {
+  if (!S.summary) return nothingYet(T("Timeline", "时间线"));
+  const count = (group) => E.rows.filter((row) => row.group === group).length;
+  let rows = E.rows.filter((row) => (!ui.group || row.group === ui.group) && (!ui.actor || involves(row, ui.actor)));
+  const earlier = E.hidden + Math.max(0, rows.length - 400);
+  rows = rows.slice(-400);
+  if (ui.newest) rows.reverse();
+  const list = [];
+  let section = "";
+  for (const row of rows) {
+    const key = `${row.date} ${row.iteration}`;
+    if (key !== section) list.push(h("div.round", { "data-key": key }, h("span.strong", row.iteration ? T(`Iteration ${row.iteration}`, `第 ${row.iteration} 轮`) : T("Preparation", "准备阶段")), h("span.muted", row.date)));
+    section = key;
+    list.push(eventRow(row));
+  }
+  return [resultsHead(S.summary),
+    h("div.card", h("div.row.small.wrap", h("h2", T("Roles", "角色")), h("span.muted", T("Click a role to see only its events.", "点一个角色只看它的事件。"))),
+      h("div.roles", P.cast.filter((who) => who.key !== "agent").map((who) => {
+        const [total, on] = [E.rows.filter((row) => involves(row, who.key)).length, ui.actor === who.key];
+        return h("button", { class: total ? "" : "none", title: who.duty, style: on ? `border-color:${who.color};background:${tint(who.color, 0.08)}` : null, onclick: () => set({ actor: on ? "" : who.key }) }, avatar(who.key, 36),
+          h("div.grow", h("div.cut.strong", { style: `color:${who.color}` }, who.name), h("div.muted.cut", T(`${who.nick} · ${total}`, `${who.nick} · ${total} 条`))));
+      }))),
+    trend(),
+    h("div.row.wrap", h("div.grow", segments([["", T(`All ${E.rows.length}`, `全部 ${E.rows.length}`)], ["eval", T(`Evaluations ${count("eval")}`, `评估 ${count("eval")}`)], ["denied", T(`Blocked ${count("denied")}`, `被拦下 ${count("denied")}`)], ["agent", T(`Delegation ${count("agent")}`, `角色调度 ${count("agent")}`)], ["progress", T(`Other ${count("progress")}`, `其他 ${count("progress")}`)]], ui.group, (group) => set({ group }))),
+      pill(ui.newest ? T("Newest first", "最新在上") : T("Oldest first", "最早在上"), () => set({ newest: !ui.newest }))),
+    h("div.card", earlier > 0 && h("div.muted", T(`${earlier} earlier events are not shown; see all of them with veriport log.`, `更早的 ${earlier} 条没有显示，用 veriport log 查看全部。`)), list.length ? h("div", list) : h("div.muted", T("No events of this kind yet.", "这一类还没有事件。")))];
+}
+
+// ───────────── the whole page ─────────────
+
+const PAGES = { setup: setupPage, models: modelsPage, run: runPage, terminal: terminalPage, decide: decidePage, overview: overviewPage, timeline: timelinePage };
+
+function sidebar() {
+  const found = S.detection;
+  const ready = found && !missing().length && found.linker && found.curl && found.complete;
+  const todo = (ok) => (ok == null ? null : ok ? h("b.green", "✓") : h("i.dot"));
+  const count = (number, color) => number > 0 && h("b", { class: color }, number);
+  const nav = (tab, name, hint) => h("button.nav", { class: ui.tab === tab ? "on" : "", "aria-current": ui.tab === tab ? "page" : null, title: name, onclick: () => go(tab) }, pixels(ICONS[tab], (cell) => (cell === "o" ? "currentColor" : null), 18), h("span", name), hint);
+  const other = S.lang === "zh" ? ["en", "English"] : ["zh", "中文"];
+  return h("nav.side",
+    h("div.brand", h("span.logo", pixels(LOGO, (cell) => ({ o: "#e8743b", m: "#9aa4af" })[cell], 24)), h("div", "VeriPort")),
+    h("div.group", T("Get ready", "准备")), nav("setup", T("Setup", "环境"), todo(found && ready)), nav("models", T("Models", "模型"), todo(modelsReady())),
+    h("div.group", T("Work", "工作")), nav("run", T("Run", "运行"), count(S.runs.filter((run) => run.running).length, "blue")), nav("terminal", T("Terminal", "终端")), nav("decide", T("Decisions", "决定"), count(S.desk.waiting, "amber")),
+    h("div.group", T("Results", "结果")), nav("overview", T("Overview", "总览")), nav("timeline", T("Timeline", "时间线"), count(S.eventCount, "gray")),
+    h("button.nav.lang", { onclick: () => setLang(other[0]) }, h("span.gray", other[1])));
+}
+
+async function setLang(lang) {
+  if (!(await act("lang", { lang }))) return;
+  P = await call("/api/personas");
+  ui.outcome = null;
+  render();
+}
+
+let queued = false;
+function render() {
+  if (queued || !S || !P) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    if (!token) return;
+    document.documentElement.lang = S.lang;
+    document.title = (S.desk.waiting ? `(${S.desk.waiting}) ` : "") + "VeriPort";
+    const fixed = ["terminal", "decide"].includes(ui.tab);
+    const next = h("div", { id: "app" }, h("div.shell", sidebar(), h("main", { class: fixed ? "fixed" : "", "data-key": ui.tab },
+      ui.offline && h("div.offline", T("VeriPort has stopped. Start veriport web again in the terminal and open the new link.", "VeriPort 已经停了。在终端里重新运行 veriport web，再打开新的链接。")),
+      h("div.page", { class: ["overview", "timeline"].includes(ui.tab) ? "tight" : "" }, PAGES[ui.tab]()))),
+      ui.folders && folderDialog(), ui.toast && h("div.toast", { role: "alert", onclick: () => set({ toast: "" }) }, ui.toast));
+    patch(document.getElementById("app"), next);
+    attach();
+  });
+}
+
+/** Shown without access: before a link is opened, after it was used elsewhere, or after VeriPort was restarted. */
+function gate() {
+  token = "";
+  localStorage.removeItem("veriport-token");
+  viewer?.close();
+  viewer = null;
+  document.getElementById("app").replaceChildren(h("div.gate", h("div.card.big",
+    h("h1", "VeriPort"),
+    h("div", "这个链接已经用过，或者 VeriPort 重新启动过。请回到运行 veriport web 的终端，按回车得到一个新链接。"),
+    h("div.gray", "This link was already used, or VeriPort was restarted. Go back to the terminal where veriport web is running and press Enter for a new link."))));
+}
+
+const CODE = /^[0-9a-f]{32}$/;
+// A new link pasted into this same tab changes only the part after #, which does not load the page again.
+window.addEventListener("hashchange", () => CODE.test(location.hash.slice(1)) && location.reload());
+
+async function enter() {
+  const code = location.hash.slice(1);
+  if (CODE.test(code)) {
+    history.replaceState(null, "", "/");
+    try {
+      token = (await call("/api/enter", { code })).token;
+      localStorage.setItem("veriport-token", token);
+    } catch { /* used before: this browser may still have access */ }
+  }
+  if (!token) return gate();
+  try {
+    P = await call("/api/personas");
+    accept(await call("/api/state"));
+    if (!S.langChosen && navigator.language.startsWith("zh") && S.lang !== "zh") await setLang("zh");
+  } catch (error) {
+    if (error instanceof Refused) return gate();
+  }
+  poll();
+}
+
+enter();

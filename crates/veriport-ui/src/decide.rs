@@ -33,15 +33,9 @@ pub struct Desk {
     outcome: Option<Result<String, String>>,
 }
 
-/// 记住研究者名字的文件，只为下次不用再填。
-fn name_file() -> PathBuf {
-    veriport_core::attest::config_dir().join("ui-researcher")
-}
-
 impl Desk {
     pub fn new(cx: &mut Context<Dashboard>) -> Self {
-        let name = fs::read_to_string(name_file()).unwrap_or_default();
-        let name = cx.new(|cx| TextInput::new(name.trim(), false, || t!("Your name, recorded with every decision", "你的名字，会和每个决定记在一起"), cx));
+        let name = cx.new(|cx| TextInput::new(&prefs::researcher(), false, || t!("Your name, recorded with every decision", "你的名字，会和每个决定记在一起"), cx));
         let answer = cx.new(|cx| TextInput::new("", false, || t!("Write what you decide", "写下你的决定"), cx));
         let note = cx.new(|cx| TextInput::new("", false, || t!("Reason (optional)", "理由（可以不写）"), cx));
         for input in [&name, &answer, &note] {
@@ -87,8 +81,7 @@ impl Dashboard {
 
     fn finish(&mut self, outcome: anyhow::Result<String>, name: &str, cx: &mut Context<Self>) {
         if outcome.is_ok() {
-            let _ = fs::create_dir_all(veriport_core::attest::config_dir());
-            let _ = fs::write(name_file(), format!("{name}\n"));
+            prefs::remember_researcher(name);
             self.desk.pick = None;
         }
         self.desk.outcome = Some(outcome.map_err(|error| tf!("Not recorded: {error:#}", "没有记下：{error:#}")));

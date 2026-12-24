@@ -463,6 +463,9 @@ pub fn logged_in(claude: &Path) -> Option<bool> {
 /// 可以各自选模型的六个角色，按它们在一次移植里出场的顺序。
 pub const ROLES: [&str; 6] = ["profiler", "spec-writer", "validator", "implementer", "triager", "perf"];
 
+/// 用 Claude 账号登录时可以选的模型别名。
+pub const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+
 /// 各角色单独选了模型的运行里设为 1：hook 据此去掉主会话临时给角色指定的模型。
 pub const ROLE_MODELS_ENV: &str = "VERIPORT_ROLE_MODELS";
 
@@ -516,6 +519,26 @@ impl Config {
     pub fn model_of(&self, role: &str) -> &str {
         let own = self.role_models.get(role).map(String::as_str).unwrap_or_default();
         [own, &self.subagent_model, &self.model].into_iter().find(|model| !model.is_empty()).unwrap_or_default()
+    }
+
+    /// 选定主会话（`role` 为空）或某个角色的模型；角色选空表示同主会话。
+    pub fn pick(&mut self, role: Option<&str>, model: String) {
+        let Some(role) = role else {
+            self.model = model;
+            return;
+        };
+        // 旧的“全部角色”设置先摊到每个角色上，改其中一个才不会牵动别的。
+        if !self.subagent_model.is_empty() {
+            let shared = std::mem::take(&mut self.subagent_model);
+            for role in ROLES {
+                self.role_models.entry(role.to_string()).or_insert_with(|| shared.clone());
+            }
+        }
+        if model.is_empty() {
+            self.role_models.remove(role);
+        } else {
+            self.role_models.insert(role.to_string(), model);
+        }
     }
 
     /// 现在能不能启动；不能的话是为什么。

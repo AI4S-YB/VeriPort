@@ -136,7 +136,7 @@ Each of those ends in a decision for the researcher: `veriport decide R0001 --de
 
 ## Quick start
 
-Setting up for a first real run, step by step: **[Getting started](docs/getting-started.md)**. On macOS, download the archive from [Releases](https://github.com/AI4S-YB/VeriPort/releases), open `VeriPort.app` and follow its Setup tab: no terminal needed until the first decision. The command-line version, in short:
+Setting up for a first real run, step by step: **[Getting started](docs/getting-started.md)**. On macOS, download the archive from [Releases](https://github.com/AI4S-YB/VeriPort/releases), open `VeriPort.app` and follow its Setup tab: the command line is only needed to prepare the holdout data. On Linux, and on Windows with WSL, download the Linux archive and run `start-web.sh` in it: the same pages open in your browser. The command-line version, in short:
 
 Requires Rust 1.100 or later and [Claude Code](https://claude.com/claude-code).
 
@@ -196,6 +196,8 @@ Built with [GPUI](https://www.gpui.rs). Seven pages over the same data and the s
 
 ![Claude Code directing the role agents in the Terminal page](docs/terminal.png)
 
+**In the browser:** `veriport web` serves the same seven pages, for Linux and for Windows with WSL; it works on macOS too. It is open to this computer only, through a one-time link shown in the terminal.
+
 | Run | Overview |
 |---|---|
 | ![Run page](docs/launch.png) | ![Overview](docs/dashboard.png) |
@@ -208,7 +210,7 @@ The app is in English or Chinese: switch with the button at the top right, and i
 |---|---|---|
 | Command-line output | English | `veriport --lang zh …` or `VERIPORT_LANG=zh` |
 | `validation/REPORT.md` | The language of your request | `veriport init --report-lang en\|zh`, `veriport lang zh`, or `veriport report --language zh` for one report |
-| Desktop app | English | The language button in the window (remembered), `veriport-ui --lang=zh`, or `VERIPORT_LANG=zh` |
+| Desktop app and web page | English; the first time, the web page follows the browser | The language button at the bottom left (remembered), `veriport-ui --lang=zh`, or `VERIPORT_LANG=zh` |
 | Agent prompts | English | Fixed. They quote the English output, so leave the agents' environment at the default |
 
 ## Commands
@@ -220,6 +222,7 @@ The app is in English or Chinese: switch with the button at the top right, and i
 |---|---|
 | `veriport init --request "…"` | Create a project from the built-in template |
 | `veriport doctor` | Detect Claude Code, the plugin, the model gateway and its models |
+| `veriport web` | Open VeriPort in the browser. Denied to every agent |
 | `veriport launch` / `runs` / `runs stop <id>` | Start a headless port in the background; list runs and what they are doing; stop one |
 | `veriport worth` / `worth set …` | The first gate: is the rewrite worth doing. The profiler records facts with sources; the tool derives the conclusion |
 | `veriport approve` | Approve and lock the contract |
@@ -262,7 +265,7 @@ Early, and honest about it.
 
 - **Validated end to end on one small target**: a 177-line bash + awk script (Aiden Lab's Hi-C map resolution calculator, last changed upstream in 2019), ported by several models. Larger unmaintained tools are the next targets and not yet the evidence.
 - **One sentence is not yet fully unattended.** Holdout data has to be prepared by a person on the evaluator, by design.
-- **macOS is what has been exercised.** The SSH evaluator path and the Linux `bwrap` sandbox are written but have not run in a real environment.
+- **macOS is what has been exercised.** The SSH evaluator path and the Linux `bwrap` sandbox are written but have not run in a real environment. The Linux build of `veriport web` compiles but has not been used on a real Linux or WSL machine either.
 - **Guards are hooks, not a security boundary.** They stop an agent that follows its tools; only the separate evaluator server makes the result independent of the agent's behavior.
 
 The full list of known limitations, and every mechanism in detail, is in the guide: [docs/guide.zh-CN.md](docs/guide.zh-CN.md) (Chinese).
