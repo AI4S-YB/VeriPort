@@ -241,7 +241,7 @@ pub fn detect(gateway: &str) -> Detection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// 一句话，例如“用 Rust 重写 STAR”。
+    /// 一句话，例如“用 Rust 重写 fastx_trimmer”。
     pub request: String,
     /// 主会话的模型。经网关时必填；用自己的登录时留空表示 Claude Code 的默认模型。
     pub model: String,
@@ -278,8 +278,8 @@ impl Config {
         if self.request.trim().is_empty() {
             problems.push(
                 t!(
-                    "the request is empty: say what to do (one sentence, e.g. rewrite STAR in Rust)",
-                    "还没有写要做什么（一句话，例如：用 Rust 重写 STAR）"
+                    "the request is empty: say what to do (one sentence, e.g. rewrite fastx_trimmer in Rust)",
+                    "还没有写要做什么（一句话，例如：用 Rust 重写 fastx_trimmer）"
                 )
                 .to_string(),
             );

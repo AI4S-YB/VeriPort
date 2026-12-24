@@ -3,7 +3,7 @@
 #
 #   scripts/run-model.sh <model> <project directory> <prompt> [other arguments passed to claude...]
 #
-# Example: scripts/run-model.sh deepseek/deepseek-flash ~/ports/bwa-rs "/veriport:port rewrite bwa in Rust"
+# Example: scripts/run-model.sh deepseek/deepseek-flash ~/ports/fastx-rs "/veriport:port rewrite fastx_trimmer in Rust"
 #
 # The model is reached through a local gateway that speaks the Anthropic API (by default magpie at http://127.0.0.1:3425).
 # The environment variables are set for this one process only; your own Claude Code configuration and login are not touched.

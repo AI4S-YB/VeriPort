@@ -14,23 +14,23 @@ The numbers here are evidence, not acceptance: the time and memory ratios that c
 
 ```yaml
 benches:
-  - id: whole-chr20              # letters, digits, -, _, .
-    title: whole program, chr20, 2 million read pairs
+  - id: whole-sample             # letters, digits, -, _, .
+    title: whole program, 2 million reads
     kernel: ""                   # when measuring only one kernel, write the kernel name; empty means the whole program
-    input: benchmarks/data/chr20 # relative to the project root; not copied, used directly
-    run: "{bin} mem -t {threads} {input}/ref.fa {input}/r1.fq {input}/r2.fq > {out}/out.sam"
+    input: benchmarks/data/sample # relative to the project root; not copied, used directly
+    run: "{bin} -t {threads} {input}/reads.fq > {out}/out.tsv"
     threads: 1
     repeat: 5                    # number of runs that count toward the result; the shortest one is taken
     warmup: 1                    # number of warm-up runs that do not count toward the result
     timeout: 600
     expect:                      # validate the output. A benchmark without validation may have got faster only because it computes the wrong thing
-      - { path: out.sam, oracle: tests/oracle/chr20/out.sam, compare: exact }
+      - { path: out.tsv, oracle: tests/oracle/sample/out.tsv, compare: exact }
     baselines:
-      - name: bwa 0.7.19         # the reference software in the contract
+      - name: oldtool 1.4        # the reference software in the contract
         reference: true
-        run: "bwa mem -t {threads} {input}/ref.fa {input}/r1.fq {input}/r2.fq > {out}/out.sam"
-      - name: bwa-mem2 2.2.1     # an existing faster implementation: a comparison point for the perf agent, not counted toward acceptance
-        run: "bwa-mem2 mem -t {threads} {input}/ref.fa {input}/r1.fq {input}/r2.fq > {out}/out.sam"
+        run: "oldtool -t {threads} {input}/reads.fq > {out}/out.tsv"
+      - name: othertool 2.2      # an existing faster implementation: a comparison point for the perf agent, not counted toward acceptance
+        run: "othertool -t {threads} {input}/reads.fq > {out}/out.tsv"
         repeat: 2                # a baseline can have its own run counts; set a very slow baseline to 1 run, no warm-up
         warmup: 0
 ```

@@ -5,7 +5,7 @@
     {
       "name": "veriport",
       "source": "./",
-      "description": "Verifiably rewrite existing scientific computing software in Rust from one sentence"
+      "description": "Verifiably rewrite widely used but unmaintained scientific tools in Rust from one sentence"
     }
   ]
 }

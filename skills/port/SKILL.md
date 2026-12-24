@@ -1,7 +1,7 @@
 ---
 name: port
-description: Rewrite existing scientific computing or bioinformatics software in Rust and verify it independently against the real output of the reference software. Use when the user says things like "rewrite STAR in Rust" or "port bwa to Rust".
-argument-hint: <one sentence, e.g. rewrite STAR in Rust>
+description: Rewrite a widely used but unmaintained scientific computing or bioinformatics tool in Rust and verify it independently against the real output of the reference software. Use when the user says things like "rewrite fastx_trimmer in Rust" or "port this awk script to Rust".
+argument-hint: <one sentence, e.g. rewrite fastx_trimmer in Rust>
 ---
 
 # One-sentence rewrite

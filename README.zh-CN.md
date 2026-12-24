@@ -2,7 +2,7 @@
 
 # VeriPort
 
-**经过验证的科学软件移植。**
+**让人人在用、却没人维护的科学工具重获新生。**
 
 一句话进去，一份 Rust 重写出来；<br/>
 它对照原软件的真实输出，由写代码的 Agent 够不着的评估方来核对。
@@ -17,12 +17,16 @@
 </div>
 
 ```
-/veriport:port 用 Rust 重写 bwa
+/veriport:port 用 Rust 重写 calculate_map_resolution.sh
 ```
 
-![角色和一次运行的时间线](docs/cast.png)
+![角色和一次运行的时间线](docs/zh/cast.png)
 
 ## 为什么做这个
+
+每个实验室都依赖着一些已经没人维护的工具：2014 年论文附带的 awk 脚本，作者早已离开的 Perl 流程，现在编译不过的 Java 小工具。它们仍然出现在新论文的方法部分；它们慢，在新系统上会出问题，却没人敢动，因为没人说得清改了之后结果会变成什么。
+
+VeriPort 是为这些工具做的。它不是用来重写 BWA、STAR 这类仍在积极维护、本身已经很快的成熟软件：那样的重写只增加风险，不增加价值，流程的第一道关口会把它拦下（见[第一道关口](#第一道关口值不值得重写)）。
 
 让编程 Agent 把一个生信工具移植到 Rust，一个下午就够了。移植之后算出来的科学结果还是不是原来那个，是另一个问题；测试是 Agent 自己写的时候，“测试全过”回答不了它。
 
@@ -62,6 +66,19 @@ flowchart LR
 - **哈希锁。** 契约一经批准，它和所有验收证据只增不改。有文件被改动，结论直接变成“不可发布”。
 - **独立的评估方。** 算数的那次评估在沙箱目录或另一台服务器上进行，留出数据从不出现在开发机上；它返回一份带签名的评估证明，绑定被评估的那一版代码。
 - **只有人能做的决定。** `veriport decide` 对所有 Agent 都拒绝执行；Agent 写在文件里的“决定”不算数，并且会在报告里被点名。
+
+## 第一道关口：值不值得重写
+
+起草契约之前，画像 Agent 先记下参考软件的三件事实，每件都带出处：维护状况、效率，以及是否已经有在维护、更快、输出一致的现成实现。结论由工具按这些事实推出，Agent 不能自己填。
+
+| 事实 | 结论 |
+|---|---|
+| 效率低，而且没人维护 | 值得重写 |
+| 效率低，或者没人维护 | 可以重写 |
+| 在持续维护，效率够用或已经很高 | 不建议重写 |
+| 已经有在维护的更快实现 | 不建议重写 |
+
+结论是“不建议重写”时流程停下：契约批准不了，后面的实现不会开始。只有研究者本人能改变这一点：`veriport decide W --decision proceed --by 姓名`。
 
 ## 角色
 
@@ -177,7 +194,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 | 运行 | 总览 |
 |---|---|
-| ![运行页](docs/launch.png) | ![总览](docs/dashboard.png) |
+| ![运行页](docs/zh/launch.png) | ![总览](docs/zh/dashboard.png) |
 
 ## 语言
 
@@ -186,7 +203,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 | 命令行输出 | 英文 | `veriport --lang zh …` 或 `VERIPORT_LANG=zh` |
 | `validation/REPORT.md` | 你提需求时用的语言 | `veriport init --report-lang en\|zh`、`veriport lang zh`，或只对这一份：`veriport report --language zh` |
 | Agent 的提示词 | 英文 | 固定。提示词引用的是英文输出，所以 Agent 的运行环境保持默认即可 |
-| 桌面界面 | 中文 | 目前只有中文 |
+| 桌面界面 | 英文 | 窗口右上角的语言按钮（会记住选择）、`veriport-ui --lang=zh`，或 `VERIPORT_LANG=zh` |
 
 ## 命令
 
@@ -237,7 +254,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 还在早期，这里照实说。
 
-- **只在一个小目标上完整验证过**：一个 177 行的 bash + awk 脚本（Aiden Lab 计算 Hi-C 图谱分辨率的脚本），由几个不同的模型各移植了一遍。BWA、STAR 这样的大工具是目标，还不是证据。
+- **只在一个小目标上完整验证过**：一个 177 行的 bash + awk 脚本（Aiden Lab 计算 Hi-C 图谱分辨率的脚本），由几个不同的模型各移植了一遍。脚本在上游最后一次改动是 2019 年。更大的无人维护的工具是接下来的目标，还不是证据。
 - **一句话还做不到完全无人值守。** 留出数据要由人在评估方准备，这是设计使然。
 - **实测过的是 macOS。** 经 SSH 的评估方和 Linux 上的 `bwrap` 沙箱已经写好，但没有在真实环境里运行过。
 - **防护是 hook，不是安全边界。** 它挡得住按工具规则行事的 Agent；只有独立的评估服务器，才让结果不依赖 Agent 守规矩。

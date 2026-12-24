@@ -30,7 +30,7 @@ scope:
   options_total: 0
 
 determinism:
-  # options pinned for reproducibility, e.g. -K of bwa mem
+  # options pinned for reproducibility, e.g. a fixed random seed or batch size
   pinned: []
   # outputs or fields that already differ between two runs of the reference software itself; each entry carries a path to the evidence
   nondeterministic: []

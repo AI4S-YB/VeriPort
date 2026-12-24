@@ -2,7 +2,7 @@
 
 # VeriPort
 
-**Verified ports of scientific software.**
+**A second life for the scientific tools everyone uses and nobody maintains.**
 
 One sentence in. A Rust rewrite out, checked against the real output of the original<br/>
 by an evaluator the coding agent cannot reach.
@@ -17,12 +17,16 @@ by an evaluator the coding agent cannot reach.
 </div>
 
 ```
-/veriport:port rewrite bwa in Rust
+/veriport:port rewrite calculate_map_resolution.sh in Rust
 ```
 
 ![The cast and the timeline of a run](docs/cast.png)
 
 ## Why
+
+Every lab depends on tools that nobody maintains any more: the awk script from a 2014 paper, the Perl pipeline whose author has moved on, the Java utility that no longer builds. They still sit in the methods sections of new papers. They are slow, they break on new systems, and nobody dares to touch them, because nobody can say what would change in the results.
+
+VeriPort is for those tools. It is not for rewriting mature software that is actively maintained and already fast, such as BWA or STAR: there the rewrite adds risk without adding value, and the first gate of the workflow stops it (see [The first gate](#the-first-gate-is-it-worth-rewriting)).
 
 A coding agent can port a bioinformatics tool to Rust in an afternoon. Whether the port still computes the same science is a different question, and "all tests pass" does not answer it when the agent wrote the tests.
 
@@ -62,6 +66,19 @@ Four things keep the loop honest:
 - **A hash lock.** Once the contract is approved, it and all acceptance evidence are append-only. A modified file turns the verdict into *not releasable*.
 - **An independent evaluator.** The evaluation that counts runs in a sandbox directory or on another server, with holdout data that never exists on the development machine. It returns a signed attestation bound to the exact code it measured.
 - **Decisions that only a person can make.** `veriport decide` is refused to every agent. A decision written into a file by an agent is ignored and called out in the report.
+
+## The first gate: is it worth rewriting?
+
+Before any contract is drafted, the profiler records three facts about the reference software, each with its source: how well it is maintained, how efficient it is, and whether a maintained, faster implementation with the same output already exists. The tool derives the answer from those facts; an agent cannot fill it in.
+
+| Facts | Answer |
+|---|---|
+| Inefficient and unmaintained | Worth rewriting |
+| Inefficient, or unmaintained | May be rewritten |
+| Actively maintained, and efficient enough | Not recommended |
+| A maintained, faster implementation already exists | Not recommended |
+
+On "not recommended" the workflow stops: the contract cannot be approved and nothing is implemented. Only the researcher can override it, in person, with `veriport decide W --decision proceed --by <name>`.
 
 ## The cast
 
@@ -179,7 +196,7 @@ Built with [GPUI](https://www.gpui.rs). Three pages over the same data and the s
 |---|---|
 | ![Run page](docs/launch.png) | ![Overview](docs/dashboard.png) |
 
-The app is currently in Chinese only.
+The app is in English or Chinese: switch with the button at the top right, and it remembers the choice.
 
 ## Languages
 
@@ -187,6 +204,7 @@ The app is currently in Chinese only.
 |---|---|---|
 | Command-line output | English | `veriport --lang zh …` or `VERIPORT_LANG=zh` |
 | `validation/REPORT.md` | The language of your request | `veriport init --report-lang en\|zh`, `veriport lang zh`, or `veriport report --language zh` for one report |
+| Desktop app | English | The language button in the window (remembered), `veriport-ui --lang=zh`, or `VERIPORT_LANG=zh` |
 | Agent prompts | English | Fixed. They quote the English output, so leave the agents' environment at the default |
 
 ## Commands
@@ -238,7 +256,7 @@ The app is currently in Chinese only.
 
 Early, and honest about it.
 
-- **Validated end to end on one small target**: a 177-line bash + awk script (Aiden Lab's Hi-C map resolution calculator), ported by several models. Larger tools such as BWA and STAR are the goal, not yet the evidence.
+- **Validated end to end on one small target**: a 177-line bash + awk script (Aiden Lab's Hi-C map resolution calculator, last changed upstream in 2019), ported by several models. Larger unmaintained tools are the next targets and not yet the evidence.
 - **One sentence is not yet fully unattended.** Holdout data has to be prepared by a person on the evaluator, by design.
 - **macOS is what has been exercised.** The SSH evaluator path and the Linux `bwrap` sandbox are written but have not run in a real environment.
 - **Guards are hooks, not a security boundary.** They stop an agent that follows its tools; only the separate evaluator server makes the result independent of the agent's behavior.

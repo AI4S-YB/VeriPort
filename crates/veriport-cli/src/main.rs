@@ -35,7 +35,7 @@ struct Cli {
 enum Command {
     /// Lay out the template repository in the directory; existing files are not overwritten
     Init {
-        /// The user's request in their own words, e.g. "rewrite STAR in Rust"
+        /// The user's request in their own words, e.g. "rewrite fastx_trimmer in Rust"
         #[arg(long, default_value = "")]
         request: String,
         /// Language of validation/REPORT.md: en, zh, or auto (the language of the request)
@@ -82,7 +82,7 @@ enum Command {
     },
     /// Launch a port: headless Claude Code loads the plugin, starts from /veriport:port and runs in the background. -C is the working directory
     Launch {
-        /// One sentence, e.g. "rewrite STAR in Rust"
+        /// One sentence, e.g. "rewrite fastx_trimmer in Rust"
         #[arg(long)]
         request: String,
         /// Model of the main session, written as in the list from veriport doctor; optional with your own login
