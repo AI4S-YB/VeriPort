@@ -23,6 +23,7 @@ const SETUP: [&str; 9] = ["...oo....", "ooooooooo", "...oo....", ".........", ".
 const MODELS: [&str; 9] = ["..o.o.o..", ".ooooooo.", "oo.....oo", ".o.ooo.o.", "oo.ooo.oo", ".o.ooo.o.", "oo.....oo", ".ooooooo.", "..o.o.o.."];
 const RUN: [&str; 9] = [".oo......", ".oooo....", ".oooooo..", ".oooooooo", ".oooooooo", ".oooooo..", ".oooo....", ".oo......", "........."];
 const SCREEN: [&str; 9] = [".........", "ooooooooo", "o.......o", "o.o.....o", "o..o....o", "o.o..oo.o", "o.......o", "ooooooooo", "........."];
+const DECIDE: [&str; 9] = ["........o", ".......oo", "oooooooo.", "o....oo..", "o.oooo.o.", "o..oo..o.", "o......o.", "oooooooo.", "........."];
 const BARS: [&str; 9] = [".........", "......oo.", "......oo.", "...oo.oo.", "...oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "........."];
 const STEPS: [&str; 9] = ["oo.......", "oo.oooooo", ".........", "oo.......", "oo.oooo..", ".........", "oo.......", "oo.oooooo", "........."];
 
@@ -62,6 +63,10 @@ impl Dashboard {
             None => Hint::None,
         };
         let busy = if running > 0 { Hint::Count(running, BLUE) } else { Hint::None };
+        let waiting = match self.desk.waiting() {
+            0 => Hint::None,
+            count => Hint::Count(count, AMBER),
+        };
         let events = if self.events.is_empty() { Hint::None } else { Hint::Count(self.events.len(), GRAY) };
         let group = |text: &'static str| div().px_3().pt(px(14.)).pb_1().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(rgb(MUTED)).child(text);
         let other = match lang::current() {
@@ -98,6 +103,7 @@ impl Dashboard {
             .child(group(t!("Work", "工作")))
             .child(self.nav("nav-run", &RUN, t!("Run", "运行"), Tab::Launch, busy, cx))
             .child(self.nav("nav-terminal", &SCREEN, t!("Terminal", "终端"), Tab::Terminal, Hint::None, cx))
+            .child(self.nav("nav-decide", &DECIDE, t!("Decisions", "决定"), Tab::Decide, waiting, cx))
             .child(group(t!("Results", "结果")))
             .child(self.nav("nav-overview", &BARS, t!("Overview", "总览"), Tab::Overview, Hint::None, cx))
             .child(self.nav("nav-timeline", &STEPS, t!("Timeline", "时间线"), Tab::Timeline, events, cx))

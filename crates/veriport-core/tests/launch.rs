@@ -23,7 +23,7 @@ fn fake_claude(dir: &Path, body: &str) -> Detection {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}/args.txt\"\nenv | grep -E '^(ANTHROPIC|CLAUDE)' | sort > \"{0}/env.txt\"\n\
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}/args.txt\"\nenv | grep -E '^(ANTHROPIC|CLAUDE|VERIPORT_RESEARCHER)' | sort > \"{0}/env.txt\"\n\
          echo '{{\"type\":\"system\",\"subtype\":\"thinking_tokens\",\"estimated_tokens\":1}}'\n\
          echo '{{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"veriport worth\"}}}}]}}}}'\n{body}\n",
         dir.display()
@@ -69,6 +69,7 @@ fn a_run_starts_detached_reports_progress_and_finishes() {
         model: "deepseek/deepseek-flash".into(),
         subagent_model: "kimi/k3".into(),
         gateway: "http://127.0.0.1:3425/".into(),
+        confirm_contract: true,
         ..Default::default()
     };
     let run = launch::start(&work, &config, &detection).unwrap();
@@ -84,6 +85,8 @@ fn a_run_starts_detached_reports_progress_and_finishes() {
     assert!(env.contains("ANTHROPIC_BASE_URL=http://127.0.0.1:3425\n"), "{env}");
     assert!(env.contains("ANTHROPIC_MODEL=deepseek/deepseek-flash"));
     assert!(env.contains("CLAUDE_CODE_SUBAGENT_MODEL=kimi/k3"));
+    // hook 靠它拦下 Agent 的 veriport approve。
+    assert!(env.contains("VERIPORT_RESEARCHER_APPROVES=1"), "{env}");
     assert!(env.contains(&format!("CLAUDE_CONFIG_DIR={}", work.canonicalize().unwrap().join(launch::RUNS_DIR).display())));
 
     let progress = run.progress();
@@ -99,6 +102,7 @@ fn a_run_starts_detached_reports_progress_and_finishes() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, run.id);
     assert_eq!(launch::load_config(&work).model, "deepseek/deepseek-flash");
+    assert!(launch::load_config(&work).confirm_contract);
     assert!(run.stop().is_err(), "已经结束的运行不能再停");
 }
 

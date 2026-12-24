@@ -22,6 +22,13 @@ pub const REPORT: &str = "validation/REPORT.md";
 /// 里程碑的合法状态。
 pub const MILESTONE_STATUSES: [&str; 4] = ["pending", "in_progress", "passed", "blocked"];
 
+/// 临时目录名里的唯一部分。时钟在 macOS 上只到微秒，同一进程里并行的两次评估会取到同一个时间，所以再加一个序号。
+pub(crate) fn unique() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{}-{time}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Contract {

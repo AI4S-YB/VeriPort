@@ -71,6 +71,17 @@ impl Dashboard {
                 cx.notify();
             }))
         }));
+        let approval = div().flex().flex_col().gap_1().child(segmented([("contract-auto", false, t!("Approved automatically", "自动批准")), ("contract-me", true, t!("Wait for me", "等我批准"))].map(|(id, mine, text)| {
+            segment(id, text, self.config.confirm_contract == mine).on_click(cx.listener(move |this, _, _, cx| {
+                this.config.confirm_contract = mine;
+                cx.notify();
+            }))
+        })))
+        .child(muted(if self.config.confirm_contract {
+            t!("The run stops when the contract is drafted. You read it and approve it on the Decisions page.", "契约（做什么、做到什么程度）写好后停下，你在“决定”页看过再批准。")
+        } else {
+            t!("The contract says what is ported and how good it has to be. The run goes on as soon as it is drafted.", "契约写明做什么、做到什么程度。写好后不等你，直接往下做。")
+        }));
         let detection = self.detection.clone().unwrap_or_default();
         let problems = if self.detection.is_some() { self.config.problems(&detection) } else { vec![t!("still checking this computer", "正在检查这台电脑").to_string()] };
         let ready = problems.is_empty();
@@ -122,6 +133,7 @@ impl Dashboard {
                     .child(pill("to-models", t!("Change", "更改"), false).on_click(cx.listener(|this, _, _, cx| this.go(Tab::Models, cx)))),
             ))
             .child(field(t!("Mode", "方式"), modes))
+            .child(field(t!("Contract", "契约"), approval))
             .child(field(t!("Time limit", "时间上限"), limits))
             .child(field(
                 "",
@@ -177,6 +189,7 @@ impl Dashboard {
             if let Some(project) = run.project() {
                 top = top.child(pill(("open", index), t!("Results", "看结果"), false).on_click(cx.listener(move |this, _, _, cx| {
                     this.dir = project.clone();
+                    this.desk.clear();
                     this.tab = Tab::Overview;
                     this.refresh(true);
                     cx.notify();

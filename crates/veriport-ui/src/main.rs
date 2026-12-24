@@ -5,10 +5,12 @@
 //! - “运行”页：填要做什么，配置权限和时间上限，启动一次移植。
 //!   与 `veriport doctor`、`veriport launch`、`veriport runs` 用的是同一套代码。
 //! - “终端”页：逐行看 Claude Code 在做什么。
+//! - “决定”页：只能由研究者本人做的决定，以及契约的批准。
 //! - “总览”和“时间线”页：只读的结果和过程。所有数字都来自 veriport-core，
 //!   与 `veriport status`、`veriport report`、`veriport log` 完全一致。
 
 mod cast;
+mod decide;
 mod input;
 mod models;
 mod run;
@@ -52,6 +54,7 @@ enum Tab {
     Models,
     Launch,
     Terminal,
+    Decide,
     Overview,
     Timeline,
 }
@@ -97,6 +100,7 @@ struct Dashboard {
     /// 正在进行或刚结束的安装。
     job: Option<Arc<veriport_core::setup::Job>>,
     terminal: terminal::Terminal,
+    desk: decide::Desk,
     /// 上一次点“启动”或“停止”的结果。
     notice: String,
     check: Option<CheckReport>,
@@ -178,6 +182,7 @@ impl Dashboard {
             source: None,
             job: None,
             terminal: terminal::Terminal::new(),
+            desk: decide::Desk::new(cx),
             notice: String::new(),
             workdir,
             check: None,
@@ -232,6 +237,7 @@ impl Dashboard {
         self.dir = launch::projects(&workdir).into_iter().next().unwrap_or_else(|| workdir.clone());
         self.workdir = workdir;
         (self.check, self.terminal) = (None, terminal::Terminal::new());
+        self.desk.clear();
         self.notice.clear();
         self.refresh(true);
         cx.notify();
@@ -322,6 +328,7 @@ impl Dashboard {
         }
         self.view = self.load(full).map_err(|error| format!("{error:#}"));
         self.events = Project::discover(&self.dir).map(|project| events::load(&project)).unwrap_or_default();
+        self.read_decisions();
         self.refreshed_at = chrono::Local::now().format("%H:%M:%S").to_string();
     }
 
@@ -947,14 +954,15 @@ fn short_path(path: &std::path::Path) -> String {
 
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 终端自己滚动，占满窗口剩下的高度；其他页整页滚动。每页各记各的滚动位置。
-        let terminal = self.tab == Tab::Terminal;
+        // 终端和“决定”页自己滚动，占满窗口剩下的高度；其他页整页滚动。每页各记各的滚动位置。
+        let terminal = matches!(self.tab, Tab::Terminal | Tab::Decide);
         let content = div().w_full().max_w(px(1040.)).px(px(30.)).pt(px(34.)).pb(px(30.)).flex().flex_col().map(|this| if terminal { this.h_full() } else { this.flex_none() });
         let content = content.child(match self.tab {
             Tab::Setup => self.setup_page(cx),
             Tab::Models => self.models_page(cx),
             Tab::Launch => self.run_page(cx),
             Tab::Terminal => self.terminal_page(cx),
+            Tab::Decide => self.decide_page(cx),
             Tab::Overview | Tab::Timeline => self.results_page(cx),
         });
         let page = div()
@@ -1046,15 +1054,16 @@ impl Dashboard {
                         }
                     )))
                     .child(muted(tf!(
-                        "Awaiting the researcher's ruling: {} findings, {} pending decisions (veriport decide)",
-                        "等研究者裁决：发现 {} 条，待裁决事项 {} 条（veriport decide）",
+                        "Awaiting your decision: {} findings, {} pending decisions",
+                        "等你决定：发现 {} 条，待裁决事项 {} 条",
                         s.awaiting_ruling().len(),
                         s.pending_decisions
                     )))),
             )
             .child(
                 card()
-                    .child(div().flex().items_center().gap_2().child(cast::avatar("researcher", 24.0)).child(heading(t!("Once the port agrees: for the researcher to decide", "一致之后：由研究者决定"))))
+                    .child(div().flex().items_center().gap_2().child(cast::avatar("researcher", 24.0)).child(heading(t!("Once the port agrees: for the researcher to decide", "一致之后：由研究者决定"))).child(div().flex_1())
+                        .child(pill("to-decide", t!("Decide", "去决定"), false).on_click(cx.listener(|this, _, _, cx| this.go(Tab::Decide, cx)))))
                     .child(muted(tf!(
                         "Issues in the reference software itself (suspected bugs and assumptions reproduced as they are): {}",
                         "参考软件自身的问题（照原样复现的疑似 bug 和假设）：{}",
@@ -1085,7 +1094,7 @@ impl Dashboard {
 }
 
 fn main() {
-    // 用法：veriport-ui [工作目录或项目目录] [--lang=en|zh] [--setup] [--models] [--launch] [--terminal] [--timeline] [--only=eval|denied|agent] [--height=像素]
+    // 用法：veriport-ui [工作目录或项目目录] [--lang=en|zh] [--setup] [--models] [--launch] [--terminal] [--decide] [--timeline] [--only=eval|denied|agent] [--height=像素]
     // 界面语言：--lang（也可以写成 --lang en），其次环境变量 VERIPORT_LANG，其次上次在界面里选的，默认英文。
     // 核心库给出的文字（结论、角色名、未达标的原因）跟着同一个设置走。
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1105,6 +1114,8 @@ fn main() {
         Some(Tab::Setup)
     } else if args.iter().any(|arg| arg == "--models") {
         Some(Tab::Models)
+    } else if args.iter().any(|arg| arg == "--decide") {
+        Some(Tab::Decide)
     } else if args.iter().any(|arg| arg == "--terminal") {
         Some(Tab::Terminal)
     } else {

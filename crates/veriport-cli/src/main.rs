@@ -13,7 +13,7 @@ use veriport_core::report::{self, status_label, Summary, Verdict};
 use veriport_core::worth::{self, Gate};
 use veriport_core::lang::Lang;
 use veriport_core::{t, tf};
-use veriport_core::{advice, bench, checks, corpus, crosscheck, launch, lock, refissue, rulings, shadow, template, Project};
+use veriport_core::{advice, bench, checks, corpus, crosscheck, decide, launch, lock, refissue, shadow, template, Project};
 
 #[derive(Parser)]
 #[command(name = "veriport", version, about = "Verifiably rewrite existing scientific software in Rust")]
@@ -109,6 +109,9 @@ enum Command {
         /// Time limit in hours; 0 means no limit
         #[arg(long, default_value_t = 3.0)]
         max_hours: f64,
+        /// Stop once the contract is drafted and wait for you to approve it (veriport approve --by <name>, or the Decisions page of the app)
+        #[arg(long)]
+        confirm_contract: bool,
     },
     /// List the runs started from this working directory; runs stop <id> stops one
     Runs {
@@ -719,7 +722,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             let code = veriport_core::tty::host(&serde_json::from_str(&job)?)?;
             Ok(ExitCode::from(code.clamp(0, 255) as u8))
         })(),
-        Command::Launch { request, model, subagent_model, role_models, gateway, own_login, permission_mode, max_hours } => (|| {
+        Command::Launch { request, model, subagent_model, role_models, gateway, own_login, permission_mode, max_hours, confirm_contract } => (|| {
             let config = launch::Config {
                 request: request.clone(),
                 model: model.clone(),
@@ -729,6 +732,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                 permission_mode: permission_mode.clone(),
                 max_hours: *max_hours,
                 terminal: false,
+                confirm_contract: *confirm_contract,
             };
             let detection = launch::detect(gateway);
             let run = launch::start(dir, &config, &detection)?;
@@ -1139,28 +1143,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         },
         Command::Decide { id, decision, by, note } => {
-            let title = match rulings::kind(&id) {
-                Some(rulings::Kind::Issue) => {
-                    refissue::load_all(&project)?.into_iter().find(|issue| issue.id == id).map(|issue| issue.title)
-                }
-                Some(rulings::Kind::Advice) => {
-                    advice::load_all(&project)?.into_iter().find(|advice| advice.id == id).map(|advice| advice.title)
-                }
-                Some(rulings::Kind::Finding) => {
-                    findings::load_all(&project)?.into_iter().find(|finding| finding.id == id).map(|finding| finding.title)
-                }
-                Some(rulings::Kind::Question) => {
-                    rulings::questions(&project).contains(&id).then(|| t!("pending decision", "待裁决事项").to_string())
-                }
-                Some(rulings::Kind::Worth) => worth::load(&project)?
-                    .map(|worth| tf!("whether to rewrite; the profiler's assessment: {}", "值不值得重写：画像判断{}", worth.value().label())),
-                None => None,
-            };
-            let Some(title) = title else {
-                bail!("{}", tf!("no issue, advice, finding or pending decision with id {id} (veriport issue list / advice list / finding list, decisions/queue.md); W can only be decided after the profiler has recorded the assessment of the value of rewriting", "没有编号为 {id} 的问题、建议、发现或待裁决事项（veriport issue list / advice list / finding list，decisions/queue.md）；W 要等画像记下重写价值的评估之后才能决定"));
-            };
-            let ruling = rulings::decide(&project, &id, &decision, &by, &note)?;
-            events::record(&project, "decide", tf!("Researcher's decision on {id}: {}", "研究者对 {id} 的决定：{}", ruling.decision), tf!("{title}; decided by {}", "{title}；决定人 {}", ruling.by));
+            let (title, ruling) = decide::record(&project, &events::current_actor(&project), &id, &decision, &by, &note)?;
             println!("{}", tf!("Recorded: {id} ({title}) → {}, decided by {}", "已记录：{id}（{title}）→ {}，决定人 {}", ruling.decision, ruling.by));
         }
         Command::Issue { command } => match command {
@@ -1253,13 +1236,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Command::Approve { by } => {
-            // 没有评估过值不值得重写，就不批准契约。老项目（契约里写着 rationale）不受影响。
-            if matches!(worth::gate(&project)?, Gate::NotAssessed) && project.contract()?.rationale.is_empty() {
-                bail!("{}", t!("whether it is worth rewriting is not yet assessed: have the profiler run veriport worth set first, then approve the contract", "还没有评估值不值得重写：先由画像 Agent 运行 veriport worth set，再批准契约"));
-            }
-            let lock = lock::approve(&project, &by)?;
-            let files = lock.contract.map(|c| c.files.len()).unwrap_or(0);
-            events::record(&project, "approve", t!("Contract approved and locked", "契约批准并锁定"), tf!("approved by {by}, {files} files", "批准人 {by}，{files} 个文件"));
+            let files = decide::approve(&project, &events::current_actor(&project), &by)?;
             println!("{}", tf!("Contract approved and locked (approved by: {by}, {files} files)", "契约已批准并锁定（批准人：{by}，{files} 个文件）"));
         }
         Command::Relock { by } => {

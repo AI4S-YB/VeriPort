@@ -11,7 +11,7 @@ stating the symptom, the evidence and the impact. They are not errors of the por
 `advice/` holds advice for after reproduction: once the port agrees with the reference software, where it is worth doing better. Create it with `veriport advice new`, one file per item.
 Every item must state its basis, and truthfully indicate whether the output still agrees with the reference software once it is done (`changes_results`).
 
-`rulings.json` holds the researcher's decisions; it may only be written by the researcher in person running `veriport decide` in a terminal. Agents cannot run this command, and cannot edit this file either:
+`rulings.json` holds the researcher's decisions; it may only be written by the researcher in person, on the Decisions page of the app or by running `veriport decide` in a terminal. Agents cannot run this command, and cannot edit this file either:
 
 - Issues (R ids): `keep` (stay consistent with the reference software), `fix` (correct it, deviating from the reference software), `upstream` (stay consistent and report it upstream).
 - Advice (A ids): `accept`, `decline`.

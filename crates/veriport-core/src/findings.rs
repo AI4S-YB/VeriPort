@@ -274,8 +274,8 @@ fn parse(path: PathBuf, text: &str, root: &Path, rulings: &BTreeMap<String, Ruli
         }
         None if needs_ruling => {
             problems.push(tf!(
-                "classified as \"{}\", but there is no ruling from the researcher: the researcher runs veriport decide {id} --decision {} --by <name> in person, in a terminal (decided_by in the file does not count)",
-                "归为“{}”，但没有研究者的裁决：由研究者本人在终端运行 veriport decide {id} --decision {} --by 姓名（文件里的 decided_by 不算）",
+                "classified as \"{}\", but there is no ruling from the researcher: the researcher runs veriport decide {id} --decision {} --by <name> in person, in a terminal, or decides on the Decisions page of the app (decided_by in the file does not count)",
+                "归为“{}”，但没有研究者的裁决：由研究者本人在界面的“决定”页决定，或在终端运行 veriport decide {id} --decision {} --by 姓名（文件里的 decided_by 不算）",
                 declared.label(),
                 declared.key()
             ));

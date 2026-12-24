@@ -200,8 +200,8 @@ impl GuardConfig {
         if runs("decide") {
             return Decision::Deny(
                 t!(
-                    "veriport: decide records the researcher's decisions (whether to continue when the rewrite is not recommended, how to handle issues in the reference software, whether to accept advice); only the researcher may run it, in person, in a terminal",
-                    "veriport：decide 记录的是研究者的决定（不建议重写时是否继续、参考软件的问题怎么处理、建议是否采纳），只能由研究者本人在终端运行"
+                    "veriport: decide records the researcher's decisions (whether to continue when the rewrite is not recommended, how to handle issues in the reference software, whether to accept advice); only the researcher may record them, in person, on the Decisions page of the app or in a terminal",
+                    "veriport：decide 记录的是研究者的决定（不建议重写时是否继续、参考软件的问题怎么处理、建议是否采纳），只能由研究者本人在界面的“决定”页或终端里记录"
                 )
                 .to_string(),
             );
@@ -275,6 +275,10 @@ impl GuardConfig {
         }
         Decision::Allow
     }
+}
+
+fn reserved_approval() -> bool {
+    std::env::var_os(crate::launch::APPROVAL_ENV).is_some_and(|value| value == "1")
 }
 
 /// hook 输入中的 `agent_type` 形如 `veriport:implementer`，取最后一段作为角色名。
@@ -485,6 +489,16 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
     let role = report.role.as_str();
 
     report.decision = match (tool, op, target) {
+        // 这次运行说好了契约由研究者本人批准。已经批准的不拦：再运行一次只会说明是谁批准的。
+        ("Bash", _, _) if !locked && reserved_approval() && veriport_subcommands(arg("command").unwrap_or("")).iter().any(|sub| sub == "approve") => {
+            Decision::Deny(
+                t!(
+                    "veriport: in this run the researcher approves the contract in person, on the Decisions page of the app or in a terminal. Explain the key points of the contract, say that it is waiting for approval, and end your turn. When they tell you to go on, run veriport approve again: once it reports who approved the contract, continue",
+                    "veriport：这次运行的契约由研究者本人批准，在界面的“决定”页或终端里操作。说明契约的要点，告诉对方在等批准，然后结束这一轮。对方让你继续时再运行一次 veriport approve：看到契约已由谁批准，就往下做"
+                )
+                .to_string(),
+            )
+        }
         ("Bash", _, _) => config.decide_bash(locked, role, arg("command").unwrap_or("")),
         (_, Some(op), Some(path)) => match relative(&project.root, &path) {
             Some(rel) => config.decide(locked, role, op, &rel),

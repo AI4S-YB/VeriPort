@@ -728,8 +728,8 @@ pub fn render(summary: &Summary) -> String {
             out,
             "{}",
             tf!(
-                "**Findings classed as \"acceptable difference\" or \"reference defect\" without a ruling from the researcher, counted as untriaged: {} ({}).** A ruling can only be recorded by the researcher personally, by running `veriport decide <id> --decision acceptable|reference-defect|bug --by <name>` in a terminal; `decided_by` in the finding file does not count.\n",
-                "**有 {} 条发现被归为“可接受的差异”或“参考实现的缺陷”，但没有研究者的裁决，按未分类计：{}。** 裁决只能由研究者本人在终端运行 `veriport decide <编号> --decision acceptable|reference-defect|bug --by 姓名` 记录，记录文件里的 `decided_by` 不算。\n",
+                "**Findings classed as \"acceptable difference\" or \"reference defect\" without a ruling from the researcher, counted as untriaged: {} ({}).** A ruling can only be recorded by the researcher personally, on the Decisions page of the app or by running `veriport decide <id> --decision acceptable|reference-defect|bug --by <name>` in a terminal; `decided_by` in the finding file does not count.\n",
+                "**有 {} 条发现被归为“可接受的差异”或“参考实现的缺陷”，但没有研究者的裁决，按未分类计：{}。** 裁决只能由研究者本人在界面的“决定”页记录，或在终端运行 `veriport decide <编号> --decision acceptable|reference-defect|bug --by 姓名` ，记录文件里的 `decided_by` 不算。\n",
                 waiting.len(),
                 ids.join(t!(", ", "、"))
             )
@@ -1508,8 +1508,8 @@ fn render_advice(out: &mut String, s: &Summary) {
             out,
             "{}",
             tf!(
-                "Items in `decisions/queue.md` still pending decision by the researcher: {}. Those that overlap with the issues above are marked in the \"Related\" column. A decision is recorded by the researcher personally, by running `veriport decide Q<number> --decision <chosen option> --by <name>`; what is written in the file does not count.\n",
-                "`decisions/queue.md` 里还有 {} 条待裁决事项没有研究者的决定，其中与上面的问题重叠的已在“相关”一栏标出。决定由研究者本人运行 `veriport decide Q<编号> --decision <选的选项> --by 姓名` 记录；写在文件里的不算。\n",
+                "Items in `decisions/queue.md` still pending decision by the researcher: {}. Those that overlap with the issues above are marked in the \"Related\" column. A decision is recorded by the researcher personally, on the Decisions page of the app or by running `veriport decide Q<number> --decision <chosen option> --by <name>`; what is written in the file does not count.\n",
+                "`decisions/queue.md` 里还有 {} 条待裁决事项没有研究者的决定，其中与上面的问题重叠的已在“相关”一栏标出。决定由研究者本人在界面的“决定”页记录，或运行 `veriport decide Q<编号> --decision <选的选项> --by 姓名`；写在文件里的不算。\n",
                 s.pending_decisions
             )
         );

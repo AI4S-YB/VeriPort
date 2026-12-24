@@ -232,3 +232,20 @@ fn sandbox_keeps_the_candidate_away_from_the_oracle() {
     assert!(lock::check(&p).unwrap().intact());
     assert!(!p.path("specs/hacked").exists());
 }
+
+/// 同一进程里同时开始的评估互不干扰：各用各的临时目录。
+#[test]
+fn evaluations_started_at_the_same_moment_do_not_share_a_directory() {
+    let projects: Vec<Project> = (0..4).map(|index| project(&format!("parallel-{index}"), GOOD_TOOL).0).collect();
+    for _ in 0..8 {
+        let start = std::sync::Barrier::new(projects.len());
+        std::thread::scope(|scope| {
+            for project in &projects {
+                scope.spawn(|| {
+                    start.wait();
+                    attest::evaluate_local(project, "auto", false).unwrap();
+                });
+            }
+        });
+    }
+}

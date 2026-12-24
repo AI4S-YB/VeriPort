@@ -466,6 +466,9 @@ pub const ROLES: [&str; 6] = ["profiler", "spec-writer", "validator", "implement
 /// 各角色单独选了模型的运行里设为 1：hook 据此去掉主会话临时给角色指定的模型。
 pub const ROLE_MODELS_ENV: &str = "VERIPORT_ROLE_MODELS";
 
+/// 契约要由研究者本人批准的运行里设为 1：hook 据此拦下 Agent 的 `veriport approve`。
+pub const APPROVAL_ENV: &str = "VERIPORT_RESEARCHER_APPROVES";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -484,6 +487,8 @@ pub struct Config {
     pub max_hours: f64,
     /// 运行带界面的 Claude Code，在“终端”页里看和操作；否则在后台无界面地运行，只留逐条记录。
     pub terminal: bool,
+    /// 契约写好后停下，等研究者本人批准；否则由 Agent 批准后接着做。
+    pub confirm_contract: bool,
 }
 
 impl Default for Config {
@@ -497,6 +502,7 @@ impl Default for Config {
             permission_mode: PERMISSION_MODES[0].to_string(),
             max_hours: 3.0,
             terminal: false,
+            confirm_contract: false,
         }
     }
 }
@@ -778,6 +784,7 @@ exit "$status"
     command.env("VERIPORT_RUN_SECONDS", seconds.to_string());
     command.env("VERIPORT_RUN_EXIT", &exit);
     command.env("VERIPORT_RUN_LOG", &log);
+    command.env(APPROVAL_ENV, if config.confirm_contract { "1" } else { "0" });
     if config.via_gateway() {
         // 只对这一个进程生效：独立的配置目录，用户平时的登录、设置和插件不会被带进来，也不会被改动。
         fs::create_dir_all(&home)?;

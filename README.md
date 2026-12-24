@@ -78,7 +78,7 @@ Before any contract is drafted, the profiler records three facts about the refer
 | Actively maintained, and efficient enough | Not recommended |
 | A maintained, faster implementation already exists | Not recommended |
 
-On "not recommended" the workflow stops: the contract cannot be approved and nothing is implemented. Only the researcher can override it, in person, with `veriport decide W --decision proceed --by <name>`.
+On "not recommended" the workflow stops: the contract cannot be approved and nothing is implemented. Only the researcher can override it, in person, on the Decisions page of the app or with `veriport decide W --decision proceed --by <name>`.
 
 ## The cast
 
@@ -192,7 +192,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 ## The desktop app
 
-Built with [GPUI](https://www.gpui.rs). Six pages over the same data and the same logic as the command line: **Setup** (install Claude Code and Rust from the fastest source for you, set up the evaluator), **Models** (connect a service by base URL and API key, then give each agent its own model), **Run** (launch a port), **Terminal** (Claude Code itself, embedded: watch it direct the agents, and type to it), **Overview** (verdict, milestones, five layers, findings) and **Timeline** (every evaluation, every blocked action, every hand-off between roles).
+Built with [GPUI](https://www.gpui.rs). Seven pages over the same data and the same logic as the command line: **Setup** (install Claude Code and Rust from the fastest source for you, set up the evaluator), **Models** (connect a service by base URL and API key, then give each agent its own model), **Run** (launch a port), **Terminal** (Claude Code itself, embedded: watch it direct the agents, and type to it), **Decisions** (what only you can decide, and approving the contract), **Overview** (verdict, milestones, five layers, findings) and **Timeline** (every evaluation, every blocked action, every hand-off between roles).
 
 ![Claude Code directing the role agents in the Terminal page](docs/terminal.png)
 

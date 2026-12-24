@@ -23,10 +23,14 @@ Download the macOS archive, unpack it and double-click `VeriPort.app`. The first
 
    ![Models](models.png)
 
-3. *Next* leads to the Run tab: write one sentence, choose the working directory, choose whether Claude Code asks before each command or works on its own, and start.
+3. *Next* leads to the Run tab: write one sentence, choose the working directory, choose whether Claude Code asks before each command or works on its own, choose whether the contract (what is ported, and how good it has to be) waits for your approval, and start.
 4. The app then switches to the Terminal tab. This is Claude Code itself: you see it direct the agents, and you can click it and type. The first time in a directory it asks whether you trust the directory and whether it may run commands without asking; both start on *No*, so press ↓ and then Return to go on. The run continues when you close the window, and you can stop it at any time. After it has finished its turn Claude Code stays open and waits for you, until you stop it or the time limit is reached.
 
    ![Terminal](terminal.png)
+
+5. When something needs you, the **Decisions** tab in the sidebar shows a number. Write your name once, pick an option and press *Record*. If you chose to approve the contract yourself, it appears here too, with an *Approve and lock* button. A running port does not notice by itself: go back to the Terminal tab and tell Claude Code to continue. If nothing is running, *Continue the port* fills in the sentence for the next run.
+
+   ![Decisions](decide.png)
 
 Good to know:
 
@@ -35,7 +39,7 @@ Good to know:
 - The API key is kept in `~/.config/veriport/connection.json`, readable only by you, and is sent only to the address it was saved with. The agent in a run needs that key to reach the model, so it can read it.
 - The app is not signed with an Apple developer certificate yet. If macOS blocks it, choose *Open Anyway* in System Settings › Privacy & Security.
 
-Steps 1 to 3 below are the command-line way; if you have set things up in the app, go straight to step 5. The decisions only you can make during a run (section 6) still need the command line.
+Steps 1 to 3 below are the command-line way; if you have set things up in the app, go straight to step 5. The decisions only you can make during a run (6.1 and 6.3) have buttons on the Decisions page; preparing the holdout data (6.2) still needs the command line.
 
 ## Let an agent do the setup
 
@@ -150,7 +154,7 @@ Four ticks mean you can go on:
 
 ```
 ✓ Claude Code  2.1.353 (Claude Code)  ~/.local/bin/claude
-✓ veriport     veriport 0.2.0  ~/.cargo/bin/veriport
+✓ veriport     veriport 0.3.0  ~/.cargo/bin/veriport
 ✓ plugin dir   ~/src/VeriPort
 ✓ gateway      http://127.0.0.1:3425, 70 models
     deepseek/deepseek-flash
@@ -288,7 +292,7 @@ Here Claude Code's own permission settings decide whether each command runs, and
 
 ## 6. Three things only you can do during a run
 
-No agent is allowed to do these for you, and saying so in the conversation does not count. Only commands you run in a terminal do. Run the commands below in the project directory, or add `-C <project directory>`.
+No agent is allowed to do these for you, and saying so in the conversation does not count. What counts is what you record yourself: on the Decisions page of the app (6.1 and 6.3), or with commands you run in a terminal. Run the commands below in the project directory, or add `-C <project directory>`.
 
 ### 6.1 The first gate: is it worth rewriting?
 
@@ -300,7 +304,7 @@ veriport decide W --decision proceed --by "Your Name"  # rewrite it anyway
 veriport decide W --decision stop --by "Your Name"     # do not
 ```
 
-After deciding to proceed, launch again with the same `launch` command, and say in the sentence that the project already exists and work should continue from where `veriport/ledger.md` left off.
+After deciding to proceed, launch again with the same `launch` command (in the app: *Continue the port*), and say in the sentence that the project already exists and work should continue from where `veriport/ledger.md` left off.
 
 ### 6.2 Prepare the holdout data
 

@@ -901,11 +901,7 @@ pub fn run(options: Options) -> Result<Record> {
         None => None,
     };
 
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let work = std::env::temp_dir().join(format!("veriport-xc-{}-{stamp}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("veriport-xc-{}", crate::project::unique()));
     fs::create_dir_all(&work)?;
     let work = fs::canonicalize(&work)?;
     let runner = Runner {
@@ -994,11 +990,7 @@ pub fn dry_run(root: &Path, only: &[String], seed: u64, samples: usize) -> Resul
     if let Some(unknown) = only.iter().find(|id| !all.iter().any(|probe| &probe.id == *id)) {
         bail!("{}", tf!("No probe {unknown}", "没有探测 {unknown}"));
     }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let work = std::env::temp_dir().join(format!("veriport-xc-dry-{}-{stamp}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("veriport-xc-dry-{}", crate::project::unique()));
     fs::create_dir_all(&work)?;
     let work = fs::canonicalize(&work)?;
     let runner = Runner {

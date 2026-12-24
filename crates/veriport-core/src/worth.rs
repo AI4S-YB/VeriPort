@@ -296,8 +296,8 @@ pub fn gate(project: &Project) -> Result<Gate> {
 /// 研究者怎样做决定，给报告和命令行的提示用。
 pub fn how_to_decide() -> String {
     tf!(
-        "To continue, the researcher personally runs `veriport decide {RULING_ID} --decision proceed --by <name>` in a terminal (--note can give the reason); to decide against the rewrite, `--decision stop`",
-        "要继续，由研究者本人在终端运行 `veriport decide {RULING_ID} --decision proceed --by 姓名`（可以用 --note 写明理由）；决定不做则 `--decision stop`"
+        "To continue, the researcher decides on the Decisions page of the app, or personally runs `veriport decide {RULING_ID} --decision proceed --by <name>` in a terminal (--note can give the reason); to decide against the rewrite, `--decision stop`",
+        "要继续，由研究者本人在界面的“决定”页选择，或在终端运行 `veriport decide {RULING_ID} --decision proceed --by 姓名`（可以用 --note 写明理由）；决定不做则 `--decision stop`"
     )
 }
 

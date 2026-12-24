@@ -717,11 +717,7 @@ pub fn run(options: &EvalOptions) -> Result<EvalOutcome> {
         bail!("{}", tf!("{} does not set bin", "{} 没有填写 bin", checks::CANDIDATE_FILE));
     }
 
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let work = std::env::temp_dir().join(format!("veriport-eval-{}-{stamp}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("veriport-eval-{}", crate::project::unique()));
     fs::create_dir_all(&work)?;
     let work = fs::canonicalize(&work)?;
 

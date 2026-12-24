@@ -33,6 +33,7 @@ pub mod checks;
 pub mod compare;
 pub mod corpus;
 pub mod crosscheck;
+pub mod decide;
 pub mod eval;
 pub mod events;
 pub mod findings;

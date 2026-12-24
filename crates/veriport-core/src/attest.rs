@@ -294,11 +294,7 @@ pub fn evaluate_submission(home: &Path, submission: &[u8], key: &Path, sandbox: 
     }
     fs::create_dir_all(home).with_context(|| tf!("cannot create {}", "无法创建 {}", home.display()))?;
     let home = fs::canonicalize(home)?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let stage = std::env::temp_dir().join(format!("veriport-submission-{}-{stamp}", std::process::id()));
+    let stage = std::env::temp_dir().join(format!("veriport-submission-{}", crate::project::unique()));
     let result = (|| {
         unpack(submission, &stage)?;
         merge_evidence(&home, &stage.join("evidence"))?;

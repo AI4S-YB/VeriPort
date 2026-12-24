@@ -54,7 +54,7 @@ For each record:
 Rules:
 
 - Record only what has evidence. Something that "looks not quite right" but cannot be reproduced goes into `decisions/queue.md`; do not record it here.
-- The decision is not yours. Whether to stay consistent or to correct is recorded by the researcher personally running `veriport decide` in a terminal; you cannot run this command, and the report does not accept decisions written in files either.
+- The decision is not yours. Whether to stay consistent or to correct is recorded by the researcher personally, on the Decisions page of the app or by running `veriport decide` in a terminal; you cannot run this command, and the report does not accept decisions written in files either.
 - This is not a ruling. Entries in the queue stay as they are.
 - When you are unsure whether something is an "issue", record it anyway, with type `other`, and explain in the body why you are unsure. Missing one costs more than recording one too many.
 
