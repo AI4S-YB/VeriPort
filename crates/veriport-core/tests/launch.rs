@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use veriport_core::launch::{self, Config, Detection, Gateway, Run, State, Tool};
 
 fn scratch(name: &str) -> PathBuf {
+    // 不读真实的配置目录：那里可能存着用户自己的模型来源。
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("VERIPORT_HOME", std::env::temp_dir().join(format!("veriport-launch-test-{}-home", std::process::id()))));
     let dir = std::env::temp_dir().join(format!("veriport-launch-test-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -36,6 +39,7 @@ fn fake_claude(dir: &Path, body: &str) -> Detection {
         plugin: Some(dir.to_path_buf()),
         gateway: Gateway { url: "http://127.0.0.1:1".into(), reachable: true, ..Default::default() },
         blocked: vec!["deepseek-v4-pro".into()],
+        ..Default::default()
     }
 }
 
@@ -157,4 +161,36 @@ fn nothing_starts_when_the_setup_is_incomplete_or_the_model_is_excluded() {
     let offline = Detection { gateway: Gateway::default(), ..detection };
     assert!(launch::start(&work, &base, &offline).is_err());
     assert!(launch::list(&work).is_empty(), "被拒绝的启动不应留下运行记录");
+}
+
+#[test]
+fn each_role_can_have_its_own_model() {
+    let dir = scratch("roles");
+    let detection = fake_claude(&dir, "true");
+    let source = dir.join("agents");
+    fs::create_dir_all(&source).unwrap();
+    for role in launch::ROLES {
+        fs::write(source.join(format!("{role}.md")), format!("---\nname: {role}\n---\n\nbody\n")).unwrap();
+    }
+    let work = dir.join("work");
+    let mut config = Config { request: "port x".into(), model: "a/main".into(), gateway: "http://127.0.0.1:3425".into(), ..Default::default() };
+    config.role_models = [("implementer", "b/code"), ("validator", "c/\"odd\": name")].map(|(role, model)| (role.to_string(), model.to_string())).into();
+    let run = launch::start(&work, &config, &detection).unwrap();
+    assert_eq!(wait_for(&run, |state| state != State::Running), State::Finished);
+
+    let args = fs::read_to_string(dir.join("args.txt")).unwrap();
+    let plugin = PathBuf::from(args.lines().skip_while(|line| *line != "--plugin-dir").nth(1).unwrap());
+    let head = |role: &str| fs::read_to_string(plugin.join("agents").join(format!("{role}.md"))).unwrap();
+    assert!(head("implementer").starts_with("---\nmodel: \"b/code\"\nname: implementer\n---\n"));
+    assert!(head("validator").contains(r#"model: "c/\"odd\": name""#));
+    // 没有单独选的沿用主会话的模型。
+    assert!(head("perf").contains("model: \"a/main\""));
+    // 那个对所有角色生效的变量不能在场，原来的插件不能被改动。
+    assert!(!fs::read_to_string(dir.join("env.txt")).unwrap().contains("CLAUDE_CODE_SUBAGENT_MODEL"));
+    assert!(!fs::read_to_string(source.join("implementer.md")).unwrap().contains("model:"));
+
+    // 被排除的模型换到角色上也不行；角色名写错要说出来。
+    config.role_models = [("perf".to_string(), "x/deepseek-v4-pro".to_string()), ("coder".to_string(), "b/code".to_string())].into();
+    let problems = config.problems(&detection).join("\n");
+    assert!(problems.contains("deepseek-v4-pro") && problems.contains("coder"), "{problems}");
 }

@@ -48,7 +48,7 @@ returned() { hook "" PostToolUse Agent "{\"subagent_type\":\"veriport:$1\",\"des
 attempt() { hook "$1" PreToolUse "$2" "{\"file_path\":\"$3\"}" || true; }
 
 step "1  Evaluator: generate the signing key"
-public=$(veriport keygen | sed -n 's/^Public key: //p')
+public=$(veriport keygen | sed -n -e 's/^Public key: //p' -e 's/^公钥：//p')
 echo "Public key $public"
 
 step "2  Development machine: create the project, fill in the contract, capture reference results, write the acceptance list"

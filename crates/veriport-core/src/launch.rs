@@ -24,6 +24,8 @@ use crate::project::Project;
 /// 运行记录放在工作目录下的这个子目录里。
 pub const RUNS_DIR: &str = ".veriport-runs";
 pub const DEFAULT_GATEWAY: &str = "http://127.0.0.1:3425";
+/// 没有配置密钥时发给本地网关的占位值：Claude Code 要求有一个。
+const PLACEHOLDER_KEY: &str = "local-gateway";
 /// 权限模式。`acceptEdits`（试运行）：可以读写文件，运行命令仍要许可，无头模式下即被拒绝，
 /// 所以流程会停在第一步；只用来确认模型、网关和插件都通。
 /// `bypassPermissions`（正式运行）：命令不经确认直接运行；移植要构建和运行参考软件，需要这一档。
@@ -49,14 +51,23 @@ pub struct Model {
 pub struct Gateway {
     pub url: String,
     pub reachable: bool,
+    /// 空表示服务方不提供模型列表（不少兼容接口如此），模型名要自己填。
     pub models: Vec<Model>,
     pub problem: String,
+    /// 查询成功时用的认证方式。
+    pub auth: Auth,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Detection {
     pub claude: Tool,
     pub veriport: Tool,
+    /// Rust 的 cargo：实现 Agent 要用它构建。
+    pub cargo: Tool,
+    /// 有没有 C 链接器（macOS 上是命令行开发者工具）。
+    pub linker: bool,
+    /// 默认评估方的位置；空表示还没有配置。
+    pub evaluator: Option<String>,
     /// VeriPort 插件所在的目录（含 `.claude-plugin/plugin.json`）。
     pub plugin: Option<PathBuf>,
     pub gateway: Gateway,
@@ -96,6 +107,25 @@ impl Detection {
     }
 }
 
+impl Detection {
+    /// 不妨碍启动，但缺了移植走不完的东西。
+    pub fn warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.cargo.path.is_none() {
+            warnings.push(t!("Rust is not installed: the port cannot be built", "没有安装 Rust：写出来的实现无法构建").to_string());
+        }
+        if !self.linker {
+            warnings.push(t!("no C linker: Rust programs cannot be linked", "没有 C 链接器：Rust 程序无法链接").to_string());
+        }
+        if self.evaluator.is_none() {
+            warnings.push(
+                t!("no evaluator is configured: the verdict cannot reach \"meets the contract\"", "没有配置评估方：结论到不了“满足契约”").to_string(),
+            );
+        }
+        warnings
+    }
+}
+
 /// 图形界面从 Finder 启动时 PATH 很短，所以除了 PATH 还看几个常见的安装位置。
 fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
@@ -107,7 +137,9 @@ fn search_dirs() -> Vec<PathBuf> {
             dirs.push(home.join(rel));
         }
     }
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+    // 界面替用户装的那一份排在最后：用户自己装过的优先。
+    dirs.extend(crate::setup::managed_claude().parent().map(Path::to_path_buf));
     dirs
 }
 
@@ -150,7 +182,8 @@ pub fn plugin_dir() -> Option<PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let exe = exe.canonicalize().unwrap_or(exe);
-    exe.ancestors().find(|dir| has_plugin(dir)).map(Path::to_path_buf)
+    // macOS 的 VeriPort.app 里，程序在 Contents/MacOS，插件在 Contents/Resources。
+    exe.ancestors().flat_map(|dir| [dir.to_path_buf(), dir.join("Resources")]).find(|dir| has_plugin(dir))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -200,29 +233,209 @@ pub fn parse_models(text: &str, blocked: &[String]) -> Result<Vec<Model>> {
     Ok(models)
 }
 
-pub fn probe_gateway(url: &str, blocked: &[String]) -> Gateway {
-    let url = url.trim_end_matches('/').to_string();
-    let mut gateway = Gateway { url: url.clone(), ..Default::default() };
+// ───────────────────────── 连接 ─────────────────────────
+
+/// 密钥放在哪个请求头里。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Auth {
+    /// `Authorization: Bearer`，多数网关和兼容服务。
+    #[default]
+    Bearer,
+    /// `x-api-key`，Anthropic 自己的接口。
+    ApiKey,
+}
+
+impl Auth {
+    fn other(self) -> Auth {
+        match self {
+            Auth::Bearer => Auth::ApiKey,
+            Auth::ApiKey => Auth::Bearer,
+        }
+    }
+}
+
+/// 界面里填的模型来源，存在 `<配置目录>/connection.json`，只有本人可读。
+/// 各个工作目录共用；密钥不会写进工作目录里的运行记录。
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Connection {
+    /// 空表示用自己的 Claude Code 登录。
+    pub base_url: String,
+    pub api_key: String,
+    pub auth: Auth,
+    pub model: String,
+    pub subagent_model: String,
+    pub role_models: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let key = if self.api_key.is_empty() { "" } else { "***" };
+        f.debug_struct("Connection").field("base_url", &self.base_url).field("api_key", &key).field("auth", &self.auth).field("model", &self.model).finish()
+    }
+}
+
+fn connection_path() -> PathBuf {
+    config_dir().join("connection.json")
+}
+
+pub fn load_connection() -> Option<Connection> {
+    serde_json::from_str(&fs::read_to_string(connection_path()).ok()?).ok()
+}
+
+pub fn save_connection(connection: &Connection) -> Result<()> {
+    let path = connection_path();
+    fs::create_dir_all(config_dir()).with_context(|| tf!("cannot create {}", "无法创建 {}", config_dir().display()))?;
+    // 先写到一个只有本人可读的新文件，再换过去：密钥任何时候都不以宽松的权限出现在磁盘上。
+    let staged = path.with_extension("new");
+    let _ = fs::remove_file(&staged);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    std::io::Write::write_all(&mut options.open(&staged)?, (serde_json::to_string_pretty(connection)? + "\n").as_bytes())?;
+    fs::rename(&staged, &path)?;
+    Ok(())
+}
+
+/// 没有另外指定时用的模型来源地址：界面里存过的，否则是本地网关。
+pub fn default_gateway() -> String {
+    load_connection().map(|connection| connection.base_url).filter(|url| !url.is_empty()).unwrap_or_else(|| DEFAULT_GATEWAY.to_string())
+}
+
+/// 把用户填的地址整理成 Claude Code 要的样子：它自己会接上 `/v1/messages`。
+pub fn normalize_base_url(text: &str) -> Result<String> {
+    let mut url = text.trim().trim_end_matches('/');
+    for suffix in ["/messages", "/models", "/v1"] {
+        url = url.strip_suffix(suffix).unwrap_or(url).trim_end_matches('/');
+    }
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    if rest.is_none_or(|rest| rest.is_empty()) || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\\') {
+        bail!("{}", t!("the base URL must start with https:// or http://", "Base URL 要以 https:// 或 http:// 开头"));
+    }
+    Ok(url.to_string())
+}
+
+/// 用明文 http 连另一台机器：密钥在路上谁都能看到。
+pub fn sends_key_in_clear(url: &str) -> bool {
+    let Some(rest) = url.trim().strip_prefix("http://") else { return false };
+    let host = rest.split(['/', '?']).next().unwrap_or_default();
+    let host = if host.starts_with('[') { host.split(']').next().unwrap_or_default() } else { host.split(':').next().unwrap_or_default() };
+    !matches!(host, "127.0.0.1" | "localhost" | "[::1")
+}
+
+/// 连这个地址用的密钥和认证方式。存下来的密钥只交给与它一起保存的那个地址。
+fn credentials(url: &str) -> (String, Auth) {
+    let url = url.trim().trim_end_matches('/');
+    let saved = load_connection().filter(|connection| connection.base_url.trim_end_matches('/') == url);
+    let auth = saved.as_ref().map(|connection| connection.auth).unwrap_or_default();
+    let key = std::env::var("VERIPORT_GATEWAY_KEY")
+        .ok()
+        .or_else(|| saved.map(|connection| connection.api_key))
+        .filter(|key| !key.trim().is_empty())
+        .unwrap_or_else(|| PLACEHOLDER_KEY.to_string());
+    (key, auth)
+}
+
+/// 发一个请求，返回状态码和正文。密钥经标准输入交给 curl，不出现在进程列表里。
+fn request(url: &str, key: &str, auth: Auth, body: Option<&str>, seconds: u32) -> Result<(u32, String), String> {
+    use std::io::Write;
     let Some(curl) = which("curl") else {
-        gateway.problem = t!("curl not found, cannot query the gateway", "没有 curl，无法查询网关").to_string();
-        return gateway;
+        return Err(t!("curl not found, cannot query the gateway", "没有 curl，无法查询网关").to_string());
     };
-    let output = Command::new(curl)
-        .args(["-s", "-S", "--max-time", "4", &format!("{url}/v1/models")])
-        .stdin(Stdio::null())
-        .output();
-    match output {
-        Ok(output) if output.status.success() => match parse_models(&String::from_utf8_lossy(&output.stdout), blocked) {
-            Ok(models) => {
-                gateway.reachable = true;
-                gateway.models = models;
-            }
+    if key.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
+        return Err(t!("the API key contains characters that cannot be part of a key", "API Key 里有不该出现的字符").to_string());
+    }
+    let mut config = match auth {
+        Auth::Bearer => format!("header = \"Authorization: Bearer {key}\"\n"),
+        Auth::ApiKey => format!("header = \"x-api-key: {key}\"\n"),
+    };
+    config += "header = \"anthropic-version: 2023-06-01\"\n";
+    let mut command = Command::new(curl);
+    command.args(["-s", "-S", "--max-time", &seconds.to_string(), "-w", "\n%{http_code}", "-K", "-"]);
+    if let Some(body) = body {
+        command.args(["-H", "content-type: application/json", "--data-binary", body]);
+    }
+    let run = || -> std::io::Result<std::process::Output> {
+        let mut child = command.arg(url).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(config.as_bytes())?;
+        }
+        child.wait_with_output()
+    };
+    let output = { run }().map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (body, status) = text.rsplit_once('\n').unwrap_or(("", &text));
+    Ok((status.trim().parse().unwrap_or(0), body.to_string()))
+}
+
+/// 依次用两种认证方式发请求，直到有一种不被拒绝。
+fn request_either(url: &str, key: &str, auth: Auth, body: Option<&str>, seconds: u32) -> Result<(u32, String, Auth), String> {
+    let (status, text) = request(url, key, auth, body, seconds)?;
+    if !matches!(status, 401 | 403) || key == PLACEHOLDER_KEY {
+        return Ok((status, text, auth));
+    }
+    match request(url, key, auth.other(), body, seconds) {
+        Ok((other, answer)) if !matches!(other, 401 | 403) => Ok((other, answer, auth.other())),
+        _ => Ok((status, text, auth)),
+    }
+}
+
+/// 出错的返回里给人看的那句话。
+fn error_message(status: u32, body: &str) -> String {
+    let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let message = ["/error/message", "/message", "/error"].iter().find_map(|pointer| value.pointer(pointer)?.as_str()).unwrap_or_default();
+    let what = match status {
+        401 | 403 => t!("the API key was rejected", "API Key 被拒绝"),
+        404 => t!("nothing at this address", "这个地址上没有对应的接口"),
+        429 => t!("rate limited or out of quota", "被限流，或者额度用完了"),
+        500.. => t!("the service has an error", "服务方出错"),
+        _ => t!("the request was refused", "请求被拒绝"),
+    };
+    if message.is_empty() { format!("{what} (HTTP {status})") } else { format!("{what} (HTTP {status}): {}", clip(message, 160)) }
+}
+
+pub fn probe_gateway(url: &str, blocked: &[String]) -> Gateway {
+    let url = url.trim().trim_end_matches('/').to_string();
+    let (key, auth) = credentials(&url);
+    let mut gateway = Gateway { url: url.clone(), auth, ..Default::default() };
+    match request_either(&format!("{url}/v1/models?limit=1000"), &key, auth, None, 8) {
+        Ok((200, body, auth)) => match parse_models(&body, blocked) {
+            Ok(models) => (gateway.reachable, gateway.models, gateway.auth) = (true, models, auth),
             Err(error) => gateway.problem = format!("{error:#}"),
         },
-        Ok(output) => gateway.problem = String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        Err(error) => gateway.problem = format!("{error}"),
+        // 接口在，只是不提供模型列表：可以用，模型名自己填。
+        Ok((404 | 405 | 501, _, auth)) => {
+            (gateway.reachable, gateway.auth) = (true, auth);
+            gateway.problem = t!("the service does not list its models; type the model name", "服务方不提供模型列表，请自己填模型名").to_string();
+        }
+        Ok((status, body, _)) => gateway.problem = error_message(status, &body),
+        Err(problem) => gateway.problem = problem,
     }
     gateway
+}
+
+/// 真的向模型发一句话（最多一个词的回答），确认地址、密钥和模型名都对。返回可用的认证方式。
+pub fn test_model(url: &str, model: &str) -> Result<Auth> {
+    let url = normalize_base_url(url)?;
+    let (key, auth) = credentials(&url);
+    let body = serde_json::json!({"model": model.trim(), "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}).to_string();
+    let (status, answer, auth) = request_either(&format!("{url}/v1/messages"), &key, auth, Some(&body), 60).map_err(|problem| anyhow::anyhow!(problem))?;
+    let value: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
+    if status != 200 || value.get("error").is_some_and(|error| !error.is_null()) {
+        bail!("{}", error_message(status, &answer));
+    }
+    if value.get("content").is_none() {
+        bail!("{}", t!("the answer is not in the Anthropic Messages format", "返回的不是 Anthropic Messages 格式，这个地址可能只兼容 OpenAI 接口"));
+    }
+    Ok(auth)
 }
 
 pub fn detect(gateway: &str) -> Detection {
@@ -230,13 +443,28 @@ pub fn detect(gateway: &str) -> Detection {
     Detection {
         claude: tool("claude"),
         veriport: tool("veriport"),
+        cargo: tool("cargo"),
+        linker: crate::setup::has_linker(),
+        evaluator: crate::setup::evaluator_ready(),
         plugin: plugin_dir(),
         gateway: probe_gateway(gateway, &blocked),
         blocked,
     }
 }
 
+/// 用户自己的 Claude Code 登录了没有。问不出来时为空。
+pub fn logged_in(claude: &Path) -> Option<bool> {
+    let output = Command::new(claude).args(["auth", "status", "--json"]).stdin(Stdio::null()).output().ok()?;
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()?.get("loggedIn")?.as_bool()
+}
+
 // ───────────────────────── 配置 ─────────────────────────
+
+/// 可以各自选模型的六个角色，按它们在一次移植里出场的顺序。
+pub const ROLES: [&str; 6] = ["profiler", "spec-writer", "validator", "implementer", "triager", "perf"];
+
+/// 各角色单独选了模型的运行里设为 1：hook 据此去掉主会话临时给角色指定的模型。
+pub const ROLE_MODELS_ENV: &str = "VERIPORT_ROLE_MODELS";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -245,13 +473,17 @@ pub struct Config {
     pub request: String,
     /// 主会话的模型。经网关时必填；用自己的登录时留空表示 Claude Code 的默认模型。
     pub model: String,
-    /// 角色 Agent 的模型；空表示与主会话相同。
+    /// 没有单独选模型的角色 Agent 用的模型；空表示与主会话相同。
     pub subagent_model: String,
+    /// 单独选了模型的角色：[`ROLES`] 里的名字 → 模型。
+    pub role_models: BTreeMap<String, String>,
     /// 模型网关的地址；空表示用用户自己的 Claude Code 登录和配置。
     pub gateway: String,
     pub permission_mode: String,
     /// 时间上限，小时；0 表示不限。到时间进程被结束。
     pub max_hours: f64,
+    /// 运行带界面的 Claude Code，在“终端”页里看和操作；否则在后台无界面地运行，只留逐条记录。
+    pub terminal: bool,
 }
 
 impl Default for Config {
@@ -260,9 +492,11 @@ impl Default for Config {
             request: String::new(),
             model: String::new(),
             subagent_model: String::new(),
+            role_models: BTreeMap::new(),
             gateway: DEFAULT_GATEWAY.to_string(),
             permission_mode: PERMISSION_MODES[0].to_string(),
             max_hours: 3.0,
+            terminal: false,
         }
     }
 }
@@ -270,6 +504,12 @@ impl Default for Config {
 impl Config {
     pub fn via_gateway(&self) -> bool {
         !self.gateway.trim().is_empty()
+    }
+
+    /// 这个角色实际用的模型；空表示 Claude Code 的默认模型。
+    pub fn model_of(&self, role: &str) -> &str {
+        let own = self.role_models.get(role).map(String::as_str).unwrap_or_default();
+        [own, &self.subagent_model, &self.model].into_iter().find(|model| !model.is_empty()).unwrap_or_default()
     }
 
     /// 现在能不能启动；不能的话是为什么。
@@ -287,7 +527,13 @@ impl Config {
         if self.via_gateway() && self.model.trim().is_empty() {
             problems.push(t!("running through the gateway requires choosing a model", "经网关运行需要选一个模型").to_string());
         }
-        for model in [&self.model, &self.subagent_model] {
+        for role in self.role_models.keys().filter(|role| !ROLES.contains(&role.as_str())) {
+            problems.push(tf!("there is no role {role}; the roles are {}", "没有 {role} 这个角色；角色有 {}", ROLES.join(", ")));
+        }
+        let mut models: Vec<&String> = [&self.model, &self.subagent_model].into_iter().chain(self.role_models.values()).collect();
+        models.sort();
+        models.dedup();
+        for model in models {
             if !model.is_empty() && is_blocked(model, &detection.blocked) {
                 problems.push(tf!("model {model} is excluded (blocked_models)", "模型 {model} 已被排除（blocked_models）"));
             }
@@ -299,18 +545,65 @@ impl Config {
     }
 }
 
-/// 上一次用的配置，记在工作目录里，下次打开界面时带出来。
+/// 上一次用的配置，记在工作目录里，下次打开界面时带出来。模型来源以界面里存下的为准：
+/// 它对所有工作目录有效，换过之后旧目录里记着的地址和模型就不再用了。
 pub fn load_config(workdir: &Path) -> Config {
-    fs::read_to_string(workdir.join(RUNS_DIR).join("last.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    let last: Option<Config> = fs::read_to_string(workdir.join(RUNS_DIR).join("last.json")).ok().and_then(|text| serde_json::from_str(&text).ok());
+    let mut config = last.clone().unwrap_or_default();
+    if let Some(saved) = load_connection() {
+        if last.is_none() || config.gateway.trim_end_matches('/') != saved.base_url {
+            (config.gateway, config.model, config.subagent_model) = (saved.base_url, saved.model, saved.subagent_model);
+            config.role_models = saved.role_models;
+        }
+    }
+    config
 }
 
 fn save_config(workdir: &Path, config: &Config) -> Result<()> {
     let dir = workdir.join(RUNS_DIR);
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("last.json"), serde_json::to_string_pretty(config)? + "\n")?;
+    Ok(())
+}
+
+/// 给这次运行单独准备一份插件，在六个角色的定义里写上各自的模型。
+///
+/// 环境变量 `CLAUDE_CODE_SUBAGENT_MODEL` 只能给所有角色同一个模型；角色定义里的 `model` 才能分开，
+/// 而且可以写任意完整的模型名。副本放在配置目录，不放在模型干活的工作目录里。
+fn plugin_with_models(plugin: &Path, config: &Config, id: &str) -> Result<PathBuf> {
+    let copy = config_dir().join("plugins").join(id);
+    for part in [".claude-plugin", "agents", "skills", "hooks", "scripts"] {
+        if plugin.join(part).is_dir() {
+            copy_dir(&plugin.join(part), &copy.join(part))?;
+        }
+    }
+    for role in ROLES {
+        let path = copy.join("agents").join(format!("{role}.md"));
+        let text = fs::read_to_string(&path).with_context(|| tf!("the plugin has no definition of the role {role}", "插件里没有角色 {role} 的定义"))?;
+        let model = config.model_of(role);
+        if model.is_empty() {
+            continue;
+        }
+        let Some(rest) = text.strip_prefix("---\n") else {
+            bail!("{}", tf!("cannot set the model of the role {role}: {} has no frontmatter", "无法设置角色 {role} 的模型：{} 没有文件头", path.display()));
+        };
+        // JSON 字符串也是合法的 YAML：模型名里有什么字符都不会破坏文件头。
+        fs::write(&path, format!("---\nmodel: {}\n{rest}", serde_json::to_string(model)?))?;
+    }
+    Ok(copy)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
     Ok(())
 }
 
@@ -328,6 +621,31 @@ pub struct Run {
     pub errors: PathBuf,
     /// 进程结束时写下退出码的文件。
     pub exit: PathBuf,
+    /// 带界面的运行才有：它的画面和会话记录在哪里。
+    #[serde(default)]
+    pub session: Option<Session>,
+}
+
+/// 一次带界面的运行。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    /// 会话编号，启动时指定。
+    pub id: String,
+    /// 这次运行用的 Claude Code 配置目录，会话记录在它下面。
+    pub home: PathBuf,
+    /// 屏幕记录和送按键的管道，见 [`crate::tty`]。
+    pub screen: PathBuf,
+    pub keys: PathBuf,
+}
+
+/// 随机的会话编号（UUID 第 4 版）。
+fn session_id() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    std::io::Read::read_exact(&mut fs::File::open("/dev/urandom")?, &mut bytes)?;
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,6 +695,9 @@ pub fn start(workdir: &Path, config: &Config, detection: &Detection) -> Result<R
     let id = format!("{}-{}", stamp.format("%Y%m%d-%H%M%S"), slug(&config.model));
     let (log, errors, exit) = (runs.join(format!("{id}.jsonl")), runs.join(format!("{id}.err")), runs.join(format!("{id}.exit")));
 
+    let per_role = config.role_models.values().any(|model| !model.is_empty());
+    let plugin = if per_role { plugin_with_models(plugin, config, &id)? } else { plugin.clone() };
+
     // 包一层 sh，做三件事：
     // - 滤掉“思考进度”事件。它们占原始输出的九成（实测 30 秒 1.2 MB），几小时的运行会写满磁盘；
     // - 时间上限；
@@ -415,45 +736,87 @@ exit "$status"
 "#;
     // 脚本写进出错记录的那句话跟随输出语言；脚本本身不变。
     let script = script.replace("到达时间上限，已停止", t!("time limit reached, stopped", "到达时间上限，已停止"));
-    let mut command = Command::new("sh");
-    command.arg("-c").arg(script).arg("veriport-run").arg(claude);
-    command.arg("-p").arg(format!("/veriport:port {}", config.request.trim()));
+    let seconds = (config.max_hours.max(0.0) * 3600.0) as u64;
+    let home = if config.via_gateway() { runs.join("claude-config").join(slug(&config.model)) } else { claude_home() };
+    let session = match config.terminal && cfg!(unix) {
+        true => Some(Session { id: session_id()?, home: home.clone(), screen: runs.join(format!("{id}.screen")), keys: runs.join(format!("{id}.keys")) }),
+        false => None,
+    };
+    let mut arguments = vec![format!("/veriport:port {}", config.request.trim())];
     if !config.model.is_empty() {
-        command.arg("--model").arg(&config.model);
+        arguments.extend(["--model".to_string(), config.model.clone()]);
     }
-    command.arg("--plugin-dir").arg(plugin);
-    command.arg("--permission-mode").arg(&config.permission_mode);
-    command.args(["--output-format", "stream-json", "--verbose"]);
+    arguments.extend(["--plugin-dir".to_string(), plugin.to_string_lossy().into_owned(), "--permission-mode".to_string(), config.permission_mode.clone()]);
+    let mut command = match &session {
+        Some(session) => {
+            arguments.splice(0..0, [claude.to_string_lossy().into_owned()]);
+            arguments.extend(["--session-id".to_string(), session.id.clone()]);
+            let job = crate::tty::Job { command: arguments, screen: session.screen.clone(), keys: session.keys.clone(), exit: exit.clone(), seconds };
+            let mut command = Command::new(veriport);
+            command.arg("tty-host").env(crate::tty::JOB_ENV, serde_json::to_string(&job)?);
+            command
+        }
+        None => {
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(script).arg("veriport-run").arg(claude).arg("-p").args(arguments);
+            command.args(["--output-format", "stream-json", "--verbose"]);
+            command
+        }
+    };
     command.current_dir(&workdir);
 
     // hook 要能找到 veriport 和 claude。
     let mut path: Vec<PathBuf> = [veriport, claude].iter().filter_map(|tool| tool.parent().map(Path::to_path_buf)).collect();
     path.extend(std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default());
+    // 实现 Agent 要用 cargo；界面从 Finder 启动时它不在 PATH 里。
+    path.extend(detection.cargo.path.as_deref().and_then(Path::parent).map(Path::to_path_buf));
     path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     command.env("PATH", std::env::join_paths(path)?);
     // Agent 的提示词引用的是英文输出：不管启动它的人在终端里用什么语言，这次会话里 veriport 都说英文。
     // 报告的语言是项目自己的设置，不受影响。
     command.env(crate::lang::ENV, "en");
-    command.env("VERIPORT_RUN_SECONDS", format!("{}", (config.max_hours.max(0.0) * 3600.0) as u64));
+    command.env("VERIPORT_RUN_SECONDS", seconds.to_string());
     command.env("VERIPORT_RUN_EXIT", &exit);
     command.env("VERIPORT_RUN_LOG", &log);
     if config.via_gateway() {
         // 只对这一个进程生效：独立的配置目录，用户平时的登录、设置和插件不会被带进来，也不会被改动。
-        let home = runs.join("claude-config").join(slug(&config.model));
         fs::create_dir_all(&home)?;
+        let state = home.join(".claude.json");
+        if session.is_some() && !state.exists() {
+            // 这个目录是新的，Claude Code 会先让人选配色。终端页是深色的，直接选好；
+            // 是否信任工作目录、是否接受不经确认运行命令，仍由它当面问用户。
+            fs::write(&state, "{\"hasCompletedOnboarding\":true,\"theme\":\"dark\"}\n")?;
+        }
         let subagent = if config.subagent_model.is_empty() { &config.model } else { &config.subagent_model };
-        let key = std::env::var("VERIPORT_GATEWAY_KEY").unwrap_or_else(|_| "local-gateway".to_string());
+        let (key, _) = credentials(&config.gateway);
+        let (used, unused) = match detection.gateway.auth {
+            Auth::Bearer => ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"),
+            Auth::ApiKey => ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+        };
         command
             .env("CLAUDE_CONFIG_DIR", &home)
             .env("ANTHROPIC_BASE_URL", config.gateway.trim_end_matches('/'))
-            .env("ANTHROPIC_AUTH_TOKEN", key)
+            .env(used, key)
+            .env_remove(unused)
             .env("ANTHROPIC_MODEL", &config.model)
             .env("ANTHROPIC_DEFAULT_HAIKU_MODEL", &config.model)
             .env("ANTHROPIC_SMALL_FAST_MODEL", &config.model)
+            // 模型有时按别名指定子 Agent 的模型；别名也落到这个网关有的模型上。
+            .env("ANTHROPIC_DEFAULT_SONNET_MODEL", &config.model)
+            .env("ANTHROPIC_DEFAULT_OPUS_MODEL", &config.model)
             .env("CLAUDE_CODE_SUBAGENT_MODEL", subagent)
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     } else if !config.subagent_model.is_empty() {
         command.env("CLAUDE_CODE_SUBAGENT_MODEL", &config.subagent_model);
+    }
+    if per_role {
+        // 旧版 Claude Code 里这个变量压过角色定义；六个角色都已写明，不再需要它。
+        command.env_remove("CLAUDE_CODE_SUBAGENT_MODEL").env_remove("CLAUDE_CODE_SUBAGENT_MODEL_FORCE");
+        command.env(ROLE_MODELS_ENV, "1");
+    }
+    if *claude == crate::setup::managed_claude() {
+        // 这一份由 VeriPort 更新，运行中途不自己下载新版本。
+        command.env("DISABLE_AUTOUPDATER", "1");
     }
     fs::File::create(&log)?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(fs::File::create(&errors)?);
@@ -472,11 +835,19 @@ exit "$status"
         log,
         errors,
         exit,
+        session,
     };
     fs::write(runs.join(format!("{id}.run.json")), serde_json::to_string_pretty(&run)? + "\n")?;
     // 不等它结束：句柄丢掉后进程继续运行，由 sh 那一层写下退出码。
     drop(child);
     Ok(run)
+}
+
+/// 用户自己的 Claude Code 配置目录。
+fn claude_home() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude"))
 }
 
 /// 工作目录下的全部运行，最新的在前。
@@ -521,7 +892,9 @@ impl Run {
         let end = if self.state() == State::Running {
             chrono::Local::now().fixed_offset()
         } else {
-            let modified = fs::metadata(&self.log).ok()?.modified().ok()?;
+            // 带界面的运行没有逐条写 log，按写下退出码的时间算。
+            let last = if self.session.is_some() { &self.exit } else { &self.log };
+            let modified = fs::metadata(last).ok()?.modified().ok()?;
             chrono::DateTime::<chrono::Local>::from(modified).fixed_offset()
         };
         Some(end - started)
@@ -559,7 +932,43 @@ impl Run {
     }
 
     pub fn progress(&self) -> Progress {
-        progress(&self.log, &self.errors)
+        progress(&self.transcript().unwrap_or_else(|| self.log.clone()), &self.errors)
+    }
+
+    /// Claude Code 自己写的会话记录（主会话）。会话开始之前还没有。
+    fn session_log(&self) -> Option<PathBuf> {
+        let session = self.session.as_ref()?;
+        let name = format!("{}.jsonl", session.id);
+        fs::read_dir(session.home.join("projects")).ok()?.flatten().map(|entry| entry.path().join(&name)).find(|path| path.is_file())
+    }
+
+    /// 逐条记录：无界面运行的是我们自己存的，带界面运行的是 Claude Code 的会话记录。
+    pub fn transcript(&self) -> Option<PathBuf> {
+        match self.session {
+            Some(_) => self.session_log(),
+            None => Some(self.log.clone()),
+        }
+    }
+
+    /// 带界面的运行里出场过的角色，以及它是否还在干活。
+    ///
+    /// 取自 Claude Code 在会话目录里给每个子 Agent 留的说明；格式不是公开约定，读不懂就当没有。
+    pub fn crew(&self) -> BTreeMap<String, bool> {
+        let mut crew = BTreeMap::new();
+        let Some(log) = self.session_log() else { return crew };
+        for entry in fs::read_dir(log.with_extension("").join("subagents")).into_iter().flatten().flatten() {
+            if !entry.file_name().to_string_lossy().ends_with(".meta.json") {
+                continue;
+            }
+            let Some(meta) = fs::read_to_string(entry.path()).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else { continue };
+            let role = meta.get("agentType").and_then(serde_json::Value::as_str).unwrap_or_default();
+            let role = role.rsplit(':').next().unwrap_or(role);
+            if ROLES.contains(&role) {
+                let working = !meta.get("finished").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                *crew.entry(role.to_string()).or_insert(false) |= working;
+            }
+        }
+        crew
     }
 }
 
@@ -742,7 +1151,9 @@ pub fn progress(log: &Path, errors: &Path) -> Progress {
     progress.recent.drain(..keep);
     progress.who.drain(..keep);
     let (stderr, _) = tail(errors, 4096);
-    progress.errors = stderr.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+    // 停止时 shell 自己报的一行，以及 Claude Code 对网关模型名的提示，都不是出错。
+    let noise = |line: &&str| !line.starts_with("Terminated") && !line.starts_with("[claude-code:unrecognized_model]");
+    progress.errors = stderr.lines().filter(noise).rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
     progress
 }
 
@@ -770,6 +1181,7 @@ mod tests {
             plugin: Some("/tmp".into()),
             gateway: Gateway { reachable: true, ..Default::default() },
             blocked: vec!["deepseek-v4-pro".to_string()],
+            ..Default::default()
         };
         let mut config = Config { request: "用 Rust 重写 bwa".into(), ..Default::default() };
         assert!(config.problems(&detection).iter().any(|problem| problem.contains("选一个模型")));

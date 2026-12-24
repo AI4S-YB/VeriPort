@@ -14,6 +14,29 @@ There are five steps. The first four are done once:
 | 4 | Replay the bundled example, without a model | 1 minute |
 | 5 | Launch a real port | tens of minutes to hours |
 
+## Without a terminal: set it up in the app (macOS)
+
+Download the macOS archive, unpack it and double-click `VeriPort.app`. The first time, it opens on the Setup tab:
+
+1. **Set up everything** installs what is missing. For Claude Code and Rust it first measures how fast each download source (mirrors in China and the official ones) is from where you are, and starts with the fastest; a source that stalls or fails is replaced by the next one, continuing from what has been downloaded. You can also choose the source for Claude Code yourself. The evaluator is set up as a folder on this computer. If the build tools are missing, macOS shows its own install window for you to confirm.
+2. **Models** page: enter the base URL and API key your provider gave you, press *Save and connect* and choose a model from the list; if the provider does not list its models, type the name. *Test this model* confirms that it answers. Each of the six agents can have its own model; those you leave alone use the supervisor's. All of them come from the one base URL, so mixing providers needs an address that serves several. You can also sign in with a Claude account instead.
+
+   ![Models](models.png)
+
+3. *Next* leads to the Run tab: write one sentence, choose the working directory, choose whether Claude Code asks before each command or works on its own, and start.
+4. The app then switches to the Terminal tab. This is Claude Code itself: you see it direct the agents, and you can click it and type. The first time in a directory it asks whether you trust the directory and whether it may run commands without asking; both start on *No*, so press ↓ and then Return to go on. The run continues when you close the window, and you can stop it at any time. After it has finished its turn Claude Code stays open and waits for you, until you stop it or the time limit is reached.
+
+   ![Terminal](terminal.png)
+
+Good to know:
+
+- Claude Code goes into `~/.config/veriport/tools`: no administrator rights, no change to your shell. If you already have Claude Code, yours is used. Rust goes to its standard places, `~/.cargo` and `~/.rustup`.
+- A file downloaded from npm or its mirror is installed only after npm's own signature on it has been verified.
+- The API key is kept in `~/.config/veriport/connection.json`, readable only by you, and is sent only to the address it was saved with. The agent in a run needs that key to reach the model, so it can read it.
+- The app is not signed with an Apple developer certificate yet. If macOS blocks it, choose *Open Anyway* in System Settings › Privacy & Security.
+
+Steps 1 to 3 below are the command-line way; if you have set things up in the app, go straight to step 5. The decisions only you can make during a run (section 6) still need the command line.
+
 ## Let an agent do the setup
 
 Steps 1 to 4 can be handed to a terminal agent that can run commands. The repository has a prompt written for one: [setup-prompt.md](setup-prompt.md). It first asks you five questions (where the source goes, how to reach a model, the evaluator directory, whether to install the desktop app, whether it may edit your shell startup file), then checks, installs and verifies step by step, and ends with a table of results.
@@ -246,7 +269,7 @@ veriport -C ~/ports runs stop <id>        # stop a run
 veriport-ui ~/ports --launch
 ```
 
-The Run page does the checks of step 2.3, takes the sentence, the model and the choice between trial and real run, and starts and stops runs. When the directory already holds a project, the other two pages show its results and timeline. The app starts in English; the button at the top right switches to Chinese.
+The Setup and Models pages do the installation and configuration of steps 2 and 3; the Run page takes the sentence, the working directory and whether Claude Code asks before each command, and starts and stops runs; the Terminal page is the running Claude Code itself. Runs started with `veriport launch`, and finished runs, are shown there line by line. When the directory already holds a project, Overview and Timeline show its results and history. The app starts in English; the button at the bottom left switches to Chinese.
 
 ### 5.4 Or inside interactive Claude Code
 

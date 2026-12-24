@@ -87,7 +87,7 @@ fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn from_hex<const N: usize>(text: &str) -> Result<[u8; N]> {
+pub fn from_hex<const N: usize>(text: &str) -> Result<[u8; N]> {
     let text = text.trim();
     if text.len() != N * 2 || !text.is_ascii() {
         bail!("{}", tf!("expected {} hexadecimal characters", "长度应为 {} 个十六进制字符", N * 2));

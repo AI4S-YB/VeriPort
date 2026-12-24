@@ -321,15 +321,12 @@ fn paint(cell: u8, color: u32) -> Option<u32> {
     })
 }
 
-/// 像素头像。`side` 取 12 的倍数，格子才是整数个像素。
-pub fn avatar(key: &str, side: f32) -> Div {
-    let persona = persona(key);
-    let (sprite, color) = (persona.sprite, persona.color);
-    let pad = (side / 8.0).round();
+/// 把字符画画成一格一格的方块；`color` 是 `o` 的颜色，其余见 [`Persona::sprite`]。
+pub fn pixels(sprite: &'static [&'static str], color: u32, side: f32) -> Div {
     let picture = canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            let cell = bounds.size.width / GRID as f32;
+            let cell = bounds.size.width / sprite.len() as f32;
             for (row, line) in sprite.iter().enumerate() {
                 for (column, code) in line.bytes().enumerate() {
                     let Some(fill) = paint(code, color) else { continue };
@@ -339,9 +336,14 @@ pub fn avatar(key: &str, side: f32) -> Div {
             }
         },
     )
-    .w(px(side))
-    .h(px(side));
-    div().flex_none().p(px(pad)).rounded_md().bg(rgb(tint(color, 0.14))).child(picture)
+    .size(px(side));
+    div().flex_none().child(picture)
+}
+
+/// 角色的头像。边长取 12 的倍数，每一格才是整数像素。
+pub fn avatar(key: &str, side: f32) -> Div {
+    let persona = persona(key);
+    div().flex_none().p(px((side / 8.0).round())).rounded(px(6.)).bg(rgb(tint(persona.color, 0.14))).child(pixels(&persona.sprite, persona.color, side))
 }
 
 /// 头像加名字，用在时间线和运行记录的每一行。

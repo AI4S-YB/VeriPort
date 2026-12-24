@@ -45,10 +45,13 @@ pub mod refissue;
 pub mod rulings;
 pub mod report;
 pub mod sandbox;
+pub mod setup;
 pub mod shadow;
 pub mod stages;
 pub mod template;
 pub mod thickness;
+pub mod transcript;
+pub mod tty;
 pub mod transform;
 pub mod worth;
 

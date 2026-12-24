@@ -77,9 +77,12 @@ enum Command {
     /// Detect Claude Code, veriport, the plugin directory, the model gateway and the available models (need not run inside a project)
     Doctor {
         /// Address of the model gateway
-        #[arg(long, default_value = launch::DEFAULT_GATEWAY)]
+        #[arg(long, default_value_t = launch::default_gateway())]
         gateway: String,
     },
+    /// Hold the terminal of a run started from the desktop app (used internally)
+    #[command(hide = true)]
+    TtyHost,
     /// Launch a port: headless Claude Code loads the plugin, starts from /veriport:port and runs in the background. -C is the working directory
     Launch {
         /// One sentence, e.g. "rewrite fastx_trimmer in Rust"
@@ -91,8 +94,11 @@ enum Command {
         /// Model of the role agents; defaults to the main session's model
         #[arg(long, default_value = "")]
         subagent_model: String,
+        /// Model of one role, e.g. implementer=deepseek/deepseek-flash; repeat for other roles (profiler, spec-writer, validator, implementer, triager, perf)
+        #[arg(long = "role-model", value_name = "ROLE=MODEL", value_parser = role_model)]
+        role_models: Vec<(String, String)>,
         /// Address of the model gateway
-        #[arg(long, default_value = launch::DEFAULT_GATEWAY)]
+        #[arg(long, default_value_t = launch::default_gateway())]
         gateway: String,
         /// Bypass the gateway and use your own Claude Code login and configuration
         #[arg(long)]
@@ -708,16 +714,23 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             let ready = detection.problems(false).is_empty();
             Ok(if ready { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
-        Command::Launch { request, model, subagent_model, gateway, own_login, permission_mode, max_hours } => (|| {
+        Command::TtyHost => (|| {
+            let job = std::env::var(veriport_core::tty::JOB_ENV).context("tty-host is started by the desktop app")?;
+            let code = veriport_core::tty::host(&serde_json::from_str(&job)?)?;
+            Ok(ExitCode::from(code.clamp(0, 255) as u8))
+        })(),
+        Command::Launch { request, model, subagent_model, role_models, gateway, own_login, permission_mode, max_hours } => (|| {
             let config = launch::Config {
                 request: request.clone(),
                 model: model.clone(),
                 subagent_model: subagent_model.clone(),
+                role_models: role_models.iter().cloned().collect(),
                 gateway: if *own_login { String::new() } else { gateway.clone() },
                 permission_mode: permission_mode.clone(),
                 max_hours: *max_hours,
+                terminal: false,
             };
-            let detection = launch::detect(if *own_login { launch::DEFAULT_GATEWAY } else { gateway });
+            let detection = launch::detect(gateway);
             let run = launch::start(dir, &config, &detection)?;
             println!("{}", tf!("Started {} (process {}), running in the background", "已启动 {}（进程 {}），在后台运行", run.id, run.pid));
             println!("{}", tf!("Step-by-step log: {}", "逐条记录：{}", run.log.display()));
@@ -846,12 +859,28 @@ fn guard_hook() -> ExitCode {
     if after {
         return ExitCode::SUCCESS;
     }
+    // 用户给各角色选了模型：主会话调用时临时指定的模型优先级更高，去掉它，选择才算数。
+    let role = guard::role_from_agent_type(Some(arg("subagent_type")));
+    if delegation && std::env::var_os(launch::ROLE_MODELS_ENV).is_some() && launch::ROLES.contains(&role.as_str()) {
+        let mut updated = input.tool_input.clone();
+        if updated.as_object_mut().is_some_and(|fields| fields.remove("model").is_some()) {
+            println!("{}", serde_json::json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": updated}}));
+        }
+        return ExitCode::SUCCESS;
+    }
     match report.decision {
         Decision::Allow => ExitCode::SUCCESS,
         Decision::Deny(reason) => {
             eprintln!("{reason}");
             ExitCode::from(2)
         }
+    }
+}
+
+fn role_model(text: &str) -> Result<(String, String), String> {
+    match text.split_once('=') {
+        Some((role, model)) if launch::ROLES.contains(&role) && !model.is_empty() => Ok((role.to_string(), model.to_string())),
+        _ => Err(tf!("write it as role=model; the roles are {}", "写成 角色=模型；角色有 {}", launch::ROLES.join(", "))),
     }
 }
 
@@ -867,6 +896,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Init { .. }
         | Command::Doctor { .. }
         | Command::Launch { .. }
+        | Command::TtyHost
         | Command::Runs { .. }
         | Command::Guard
         | Command::Evaluate { .. }

@@ -136,7 +136,7 @@ Each of those ends in a decision for the researcher: `veriport decide R0001 --de
 
 ## Quick start
 
-Setting up for a first real run, step by step: **[Getting started](docs/getting-started.md)**. The short version:
+Setting up for a first real run, step by step: **[Getting started](docs/getting-started.md)**. On macOS, download the archive from [Releases](https://github.com/AI4S-YB/VeriPort/releases), open `VeriPort.app` and follow its Setup tab: no terminal needed until the first decision. The command-line version, in short:
 
 Requires Rust 1.100 or later and [Claude Code](https://claude.com/claude-code).
 
@@ -192,7 +192,9 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 ## The desktop app
 
-Built with [GPUI](https://www.gpui.rs). Three pages over the same data and the same logic as the command line: **Run** (detect, configure and launch Claude Code with a chosen model), **Overview** (verdict, milestones, five layers, findings) and **Timeline** (every evaluation, every blocked action, every hand-off between roles).
+Built with [GPUI](https://www.gpui.rs). Six pages over the same data and the same logic as the command line: **Setup** (install Claude Code and Rust from the fastest source for you, set up the evaluator), **Models** (connect a service by base URL and API key, then give each agent its own model), **Run** (launch a port), **Terminal** (Claude Code itself, embedded: watch it direct the agents, and type to it), **Overview** (verdict, milestones, five layers, findings) and **Timeline** (every evaluation, every blocked action, every hand-off between roles).
+
+![Claude Code directing the role agents in the Terminal page](docs/terminal.png)
 
 | Run | Overview |
 |---|---|

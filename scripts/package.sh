@@ -7,6 +7,7 @@
 #
 #   veriport-<version>-<target>/
 #     bin/veriport            (and bin/veriport-ui when it has been built for this target)
+#     VeriPort.app            macOS, when the desktop app has been built: open it with a double click
 #     .claude-plugin/ agents/ skills/ hooks/ scripts/     the plugin
 #     examples/ docs/ README.md README.zh-CN.md LICENSE
 #
@@ -49,6 +50,9 @@ cp "target/$target/release/veriport$exe" "$stage/bin/"
 # The desktop app is optional: it is included when a release build of it exists for this target.
 if [ -f "target/$target/release/veriport-ui$exe" ]; then
     cp "target/$target/release/veriport-ui$exe" "$stage/bin/"
+    case $target in
+        *apple-darwin) scripts/macos-app.sh "target/$target/release" "$stage" ;;
+    esac
 fi
 cp -R .claude-plugin agents skills hooks scripts examples "$stage/"
 cp LICENSE README.md README.zh-CN.md "$stage/"

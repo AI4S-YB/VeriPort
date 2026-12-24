@@ -136,7 +136,7 @@ flowchart LR
 
 ## 快速开始
 
-第一次真实运行的完整准备步骤见 **[上手文档](docs/getting-started.zh-CN.md)**。简要版：
+第一次真实运行的完整准备步骤见 **[上手文档](docs/getting-started.zh-CN.md)**。macOS 上从 [Releases](https://github.com/AI4S-YB/VeriPort/releases) 下载压缩包，打开 `VeriPort.app`，按“环境”页做就行，到第一次需要你做决定之前都不用终端。命令行的简要版：
 
 需要 Rust 1.100 及以上和 [Claude Code](https://claude.com/claude-code)。
 
@@ -192,7 +192,9 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 ## 桌面界面
 
-基于 [GPUI](https://www.gpui.rs)。三页，和命令行读同一份数据、用同一套判定逻辑：**运行**（检测、配置并启动 Claude Code，可选模型）、**总览**（结论、里程碑、五层验证、发现）、**时间线**（每一次评估、每一次被拦下的动作、角色之间的每一次交接）。
+基于 [GPUI](https://www.gpui.rs)。六页，和命令行读同一份数据、用同一套判定逻辑：**环境**（从你这里最快的源安装 Claude Code 和 Rust，配置评估方）、**模型**（用 Base URL 和 API Key 连接服务，再给每个角色选各自的模型）、**运行**（启动一次移植）、**终端**（嵌在里面的 Claude Code 本身：看它分派各个角色，也能打字）、**总览**（结论、里程碑、五层验证、发现）、**时间线**（每一次评估、每一次被拦下的动作、角色之间的每一次交接）。
+
+![Claude Code 在“终端”页里分派各个角色](docs/zh/terminal.png)
 
 | 运行 | 总览 |
 |---|---|
