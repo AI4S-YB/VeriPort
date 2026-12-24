@@ -1,6 +1,6 @@
 {
   "name": "veriport",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Give widely used but unmaintained scientific tools a second life: rewrite one in Rust from one sentence, with automatic profiling, contract drafting, role-separated implementation, independent verification, and an acceptance report with clearly classified findings.",
   "license": "MIT",
   "keywords": ["bioinformatics", "rust", "verification", "porting"]

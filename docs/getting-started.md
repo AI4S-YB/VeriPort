@@ -150,7 +150,7 @@ Four ticks mean you can go on:
 
 ```
 ✓ Claude Code  2.1.353 (Claude Code)  ~/.local/bin/claude
-✓ veriport     veriport 0.1.0  ~/.cargo/bin/veriport
+✓ veriport     veriport 0.2.0  ~/.cargo/bin/veriport
 ✓ plugin dir   ~/src/VeriPort
 ✓ gateway      http://127.0.0.1:3425, 70 models
     deepseek/deepseek-flash
