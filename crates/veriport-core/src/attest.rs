@@ -1,0 +1,469 @@
+//! 评估证明：评估器把“评估的是哪份代码、在什么环境、结果如何”写成一份记录并签名。
+//!
+//! 报告只采信证明里的数字。签名用的私钥留在独立评估环境里，开发机上的任何 Agent 都拿不到，
+//! 所以它们无法伪造一份“独立评估通过”的证明。本地评估产生的证明没有签名，报告会如实标注。
+
+use std::fs;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::checks;
+use crate::eval::{self, EvalOptions, EvalOutcome};
+use crate::lock;
+use crate::project::{self, Project};
+
+pub const ATTESTATIONS_DIR: &str = "validation/attestations";
+pub const EVALUATOR: &str = "veriport/evaluator.yaml";
+
+/// 独立评估环境的配置，由研究者填写，随契约一起锁定。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct EvaluatorConfig {
+    /// 受信任的评估方公钥（十六进制）。
+    pub public_keys: Vec<String>,
+    /// 评估服务器的 SSH 地址，例如 `eval@server`。留空表示评估方在本机的另一个目录。
+    pub ssh: String,
+    /// 评估方保存验收证据的目录。`{project}` 会替换成项目目录名。
+    pub remote: String,
+}
+
+pub fn evaluator_config(project: &Project) -> Result<EvaluatorConfig> {
+    match fs::read_to_string(project.path(EVALUATOR)) {
+        Ok(text) => serde_yaml_ng::from_str(&text).with_context(|| format!("{EVALUATOR} 格式错误")),
+        Err(_) => Ok(EvaluatorConfig::default()),
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Environment {
+    pub host: String,
+    pub sandbox: String,
+    /// 被评估的代码是否由提交方打包送来（而不是就地评估）。
+    pub submitted: bool,
+    /// 评估方是否是经 SSH 调用的另一台机器。
+    pub remote: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Body {
+    pub version: u32,
+    /// 被评估代码的指纹，见 [`candidate_hash`]。
+    pub candidate: String,
+    /// 评估所依据的契约的指纹，见 [`contract_hash`]。
+    pub contract: String,
+    pub evaluated_at: String,
+    pub environment: Environment,
+    /// 评估方自己的验收证据是否完好（哈希锁校验）。
+    pub evidence_intact: bool,
+    pub evidence_sealed: usize,
+    pub outcome: EvalOutcome,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attestation {
+    /// [`Body`] 的 JSON 文本。签名针对这段文本的原始字节。
+    pub payload: String,
+    pub signature: String,
+    pub public_key: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Trust {
+    /// 没有签名，或签名的公钥不在受信任列表里。
+    Local,
+    /// 由受信任的独立评估环境签名。
+    Independent,
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn from_hex<const N: usize>(text: &str) -> Result<[u8; N]> {
+    let text = text.trim();
+    if text.len() != N * 2 || !text.is_ascii() {
+        bail!("长度应为 {} 个十六进制字符", N * 2);
+    }
+    let mut out = [0u8; N];
+    for (index, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).context("不是十六进制")?;
+    }
+    Ok(out)
+}
+
+impl Attestation {
+    pub fn body(&self) -> Result<Body> {
+        serde_json::from_str(&self.payload).context("评估证明的内容无法解析")
+    }
+
+    /// 校验签名。签名存在但不匹配时返回错误，这样的证明应当整份丢弃。
+    pub fn trust(&self, trusted_keys: &[String]) -> Result<Trust> {
+        if self.signature.is_empty() {
+            return Ok(Trust::Local);
+        }
+        let key = VerifyingKey::from_bytes(&from_hex::<32>(&self.public_key).context("公钥格式错误")?)
+            .context("公钥无效")?;
+        let signature = Signature::from_bytes(&from_hex::<64>(&self.signature).context("签名格式错误")?);
+        key.verify(self.payload.as_bytes(), &signature).context("签名与内容不符")?;
+        let trusted = trusted_keys.iter().any(|k| k.trim().eq_ignore_ascii_case(self.public_key.trim()));
+        Ok(if trusted { Trust::Independent } else { Trust::Local })
+    }
+}
+
+/// 属于实现的文件：匹配 `sources` 的全部文件，相对路径按字典序。
+pub fn candidate_files(root: &Path, sources: &[String]) -> Result<Vec<String>> {
+    let patterns = lock::glob_set(sources)?;
+    Ok(lock::walk(root)?.into_iter().filter(|rel| patterns.is_match(rel)).collect())
+}
+
+/// 代码指纹：对每个实现文件的路径和内容哈希再做一次哈希。提交方和评估方各算一遍，必须相同。
+pub fn candidate_hash(root: &Path, sources: &[String]) -> Result<String> {
+    let mut hasher = Sha256::new();
+    for rel in candidate_files(root, sources)? {
+        hasher.update(rel.as_bytes());
+        hasher.update([0]);
+        hasher.update(lock::hash_file(&root.join(&rel))?.as_bytes());
+        hasher.update([b'\n']);
+    }
+    Ok(to_hex(&hasher.finalize()))
+}
+
+/// 契约指纹：锁文件里契约组各文件的路径和哈希。提交方和评估方的契约必须相同。
+pub fn contract_hash(project: &Project) -> Result<String> {
+    let Some(contract) = lock::load(project)?.contract else {
+        return Ok(String::new());
+    };
+    let mut hasher = Sha256::new();
+    for (rel, hash) in &contract.files {
+        hasher.update(rel.as_bytes());
+        hasher.update([0]);
+        hasher.update(hash.as_bytes());
+        hasher.update([b'\n']);
+    }
+    Ok(to_hex(&hasher.finalize()))
+}
+
+/// 打包一次提交：`candidate/` 下是实现文件，`evidence/` 下是已锁定的契约和已封存的验收证据。
+/// 留出数据不在其中，它只存在于评估方。
+pub fn pack_submission(project: &Project, sources: &[String]) -> Result<Vec<u8>> {
+    let root = &project.root;
+    let files = candidate_files(root, sources)?;
+    if files.is_empty() {
+        bail!("没有找到任何实现文件（{}）", sources.join("、"));
+    }
+    let mut builder = tar::Builder::new(Vec::new());
+    for rel in files {
+        builder
+            .append_path_with_name(root.join(&rel), format!("candidate/{rel}"))
+            .with_context(|| format!("无法打包 {rel}"))?;
+    }
+    let lock = lock::load(project)?;
+    let contract = lock.contract.context("契约尚未批准，不能提交评估")?;
+    let evidence = contract
+        .files
+        .keys()
+        .chain(lock.evidence.keys())
+        .map(String::as_str)
+        .chain([project::LOCK])
+        .filter(|rel| !rel.starts_with("holdout/"));
+    for rel in evidence {
+        builder
+            .append_path_with_name(root.join(rel), format!("evidence/{rel}"))
+            .with_context(|| format!("无法打包 {rel}"))?;
+    }
+    Ok(builder.into_inner()?)
+}
+
+/// 解开提交来的包。只接受普通文件和目录，拒绝链接和越出目标目录的路径。
+pub fn unpack(bytes: &[u8], dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut archive = tar::Archive::new(Cursor::new(bytes));
+    for entry in archive.entries().context("提交的内容不是 tar 包")? {
+        let mut entry = entry?;
+        let kind = entry.header().entry_type();
+        if !(kind.is_file() || kind.is_dir()) {
+            bail!("提交的包里有不允许的条目类型：{}", entry.path()?.display());
+        }
+        if !entry.unpack_in(dir)? {
+            bail!("提交的包里有越出目录的路径：{}", entry.path()?.display());
+        }
+    }
+    Ok(())
+}
+
+/// 评估方接收提交方送来的验收证据。规则是只增不改：
+///
+/// - 评估方还没有这个项目时，整体采用第一次提交的契约和证据；
+/// - 之后契约必须逐字节相同，已有的证据不能变，只接受新增的证据文件；
+/// - 提交方永远不能提供留出数据。
+///
+/// 返回新增的文件。
+pub fn merge_evidence(home: &Path, staged: &Path) -> Result<Vec<String>> {
+    let files = if staged.is_dir() { lock::walk(staged)? } else { Vec::new() };
+    if let Some(rel) = files.iter().find(|rel| rel.starts_with("holdout/")) {
+        bail!("提交里包含留出数据 {rel}：留出数据只能由研究者直接放到评估方");
+    }
+    let copy = |rel: &String| -> Result<()> {
+        let target = home.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(staged.join(rel), &target).with_context(|| format!("无法写入 {}", target.display()))?;
+        Ok(())
+    };
+
+    if !home.join(project::GUARD).is_file() {
+        if !files.iter().any(|rel| rel == project::LOCK) {
+            bail!("评估方 {} 还没有这个项目，提交里也没有已批准的契约", home.display());
+        }
+        for rel in &files {
+            copy(rel)?;
+        }
+        // 提交方的锁文件里还登记着它那边 holdout/ 下的文件（例如说明文档），这些没有随提交送来。
+        // 评估方的留出数据由研究者另行放入并在这里封存，所以把这些条目去掉。
+        let adopted = Project { root: home.to_path_buf() };
+        let mut lock_file = lock::load(&adopted)?;
+        lock_file.evidence.retain(|rel, _| !rel.starts_with("holdout/"));
+        lock::save(&adopted, &lock_file)?;
+        return Ok(files);
+    }
+
+    let groups = Project { root: home.to_path_buf() }.guard()?.lock;
+    let contract = lock::glob_set(&groups.contract)?;
+    let evidence = lock::glob_set(&groups.evidence)?;
+    let mut added = Vec::new();
+    for rel in &files {
+        if rel == project::LOCK {
+            continue; // 评估方有自己的锁文件（多出留出数据的条目）。
+        }
+        let target = home.join(rel);
+        if target.is_file() {
+            if lock::hash_file(&target)? != lock::hash_file(&staged.join(rel))? {
+                bail!("提交的 {rel} 与评估方已有的版本不同：契约和已封存的证据不能修改");
+            }
+        } else if contract.is_match(rel) {
+            bail!("提交的契约文件 {rel} 在评估方不存在：契约不一致");
+        } else if evidence.is_match(rel) {
+            copy(rel)?;
+            added.push(rel.clone());
+        }
+    }
+    Ok(added)
+}
+
+/// 评估方的入口：接收一次提交，合并证据，在沙箱里评估，返回签名的证明。
+pub fn evaluate_submission(home: &Path, submission: &[u8], key: &Path, sandbox: &str) -> Result<Attestation> {
+    if !key.is_file() {
+        bail!("没有找到签名密钥 {}：先在评估方运行 veriport keygen", key.display());
+    }
+    fs::create_dir_all(home).with_context(|| format!("无法创建 {}", home.display()))?;
+    let home = fs::canonicalize(home)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stage = std::env::temp_dir().join(format!("veriport-submission-{}-{stamp}", std::process::id()));
+    let result = (|| {
+        unpack(submission, &stage)?;
+        merge_evidence(&home, &stage.join("evidence"))?;
+        let project = Project { root: home.clone() };
+        lock::seal(&project)?;
+        let check = lock::check(&project)?;
+        if check.approved.is_none() {
+            bail!("评估方的契约尚未批准");
+        }
+        if !check.intact() {
+            let changed: Vec<&str> = check.modified.iter().chain(&check.missing).map(String::as_str).collect();
+            bail!("评估方的验收证据被改动，拒绝评估：{}", changed.join("、"));
+        }
+        let candidate = stage.join("candidate");
+        let sources = checks::load(&home)?.candidate.sources;
+        // 指纹在构建之前计算，构建产物不计入。
+        let hash = candidate_hash(&candidate, &sources)?;
+        let outcome = eval::run(&EvalOptions {
+            evidence: home.clone(),
+            candidate,
+            include_holdout: true,
+            sandbox: sandbox.to_string(),
+            keep_work: false,
+        })?;
+        let body = Body {
+            version: 1,
+            candidate: hash,
+            contract: contract_hash(&project)?,
+            evaluated_at: now(),
+            environment: Environment {
+                host: hostname(),
+                sandbox: outcome.sandbox.clone(),
+                submitted: true,
+                remote: std::env::var_os("SSH_CONNECTION").is_some(),
+            },
+            evidence_intact: true,
+            evidence_sealed: check.sealed,
+            outcome,
+        };
+        sign(&body, Some(key))
+    })();
+    let _ = fs::remove_dir_all(&stage);
+    result
+}
+
+/// 就地评估：不打包、不签名。给开发循环用，结果不算独立评估。
+pub fn evaluate_local(project: &Project, sandbox: &str, keep_work: bool) -> Result<Attestation> {
+    let check = lock::check(project)?;
+    let sources = checks::load(&project.root)?.candidate.sources;
+    let hash = candidate_hash(&project.root, &sources)?;
+    let outcome = eval::run(&EvalOptions {
+        evidence: project.root.clone(),
+        candidate: project.root.clone(),
+        include_holdout: true,
+        sandbox: sandbox.to_string(),
+        keep_work,
+    })?;
+    let body = Body {
+        version: 1,
+        candidate: hash,
+        contract: contract_hash(project)?,
+        evaluated_at: now(),
+        environment: Environment {
+            host: hostname(),
+            sandbox: outcome.sandbox.clone(),
+            submitted: false,
+            remote: false,
+        },
+        evidence_intact: check.intact(),
+        evidence_sealed: check.sealed,
+        outcome,
+    };
+    sign(&body, None)
+}
+
+/// 用户级配置目录：默认 `~/.config/veriport`，可用环境变量 `VERIPORT_HOME` 指到别处。
+pub fn config_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("VERIPORT_HOME") {
+        return PathBuf::from(path);
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    home.join(".config/veriport")
+}
+
+pub fn default_key_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("VERIPORT_EVALUATOR_KEY") {
+        return PathBuf::from(path);
+    }
+    config_dir().join("evaluator.key")
+}
+
+/// 生成评估方的签名密钥，写到 `path`（仅所有者可读），返回公钥。
+pub fn keygen(path: &Path) -> Result<String> {
+    if path.exists() {
+        bail!("{} 已存在。删除它会让以前的评估证明全部失效，请确认后手工处理", path.display());
+    }
+    let mut seed = [0u8; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut seed))
+        .context("无法读取系统随机数")?;
+    let key = SigningKey::from_bytes(&seed);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, to_hex(&seed) + "\n")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(to_hex(key.verifying_key().as_bytes()))
+}
+
+pub fn public_key(path: &Path) -> Result<String> {
+    let text = fs::read_to_string(path).with_context(|| format!("无法读取密钥 {}", path.display()))?;
+    let key = SigningKey::from_bytes(&from_hex::<32>(&text).context("密钥格式错误")?);
+    Ok(to_hex(key.verifying_key().as_bytes()))
+}
+
+/// 生成证明。`key` 为空时不签名（本地评估）。
+pub fn sign(body: &Body, key: Option<&Path>) -> Result<Attestation> {
+    let payload = serde_json::to_string(body)?;
+    let Some(path) = key else {
+        return Ok(Attestation { payload, ..Default::default() });
+    };
+    let text = fs::read_to_string(path).with_context(|| format!("无法读取密钥 {}", path.display()))?;
+    let key = SigningKey::from_bytes(&from_hex::<32>(&text).context("密钥格式错误")?);
+    let signature = key.sign(payload.as_bytes());
+    Ok(Attestation {
+        payload,
+        signature: to_hex(&signature.to_bytes()),
+        public_key: to_hex(key.verifying_key().as_bytes()),
+    })
+}
+
+pub fn now() -> String {
+    chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+}
+
+pub fn hostname() -> String {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// 把证明存入项目，返回文件路径。
+pub fn save(project: &Project, attestation: &Attestation) -> Result<PathBuf> {
+    let body = attestation.body()?;
+    let stamp: String = body.evaluated_at.chars().filter(char::is_ascii_digit).take(14).collect();
+    let kind = if attestation.signature.is_empty() { "local" } else { "signed" };
+    let short: String = body.candidate.chars().take(12).collect();
+    let dir = project.path(ATTESTATIONS_DIR);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{stamp}-{short}-{kind}.json"));
+    fs::write(&path, serde_json::to_string_pretty(attestation)? + "\n")
+        .with_context(|| format!("无法写入 {}", path.display()))?;
+    Ok(path)
+}
+
+/// 一份通过了校验的证明。
+#[derive(Debug, Clone)]
+pub struct Verified {
+    pub body: Body,
+    pub trust: Trust,
+    pub public_key: String,
+}
+
+/// 读取项目中的全部证明。签名不符或无法解析的会被丢弃，并在第二个返回值里说明。
+pub fn load_all(project: &Project) -> Result<(Vec<Verified>, Vec<String>)> {
+    let trusted = evaluator_config(project)?.public_keys;
+    let mut verified = Vec::new();
+    let mut rejected = Vec::new();
+    let Ok(entries) = fs::read_dir(project.path(ATTESTATIONS_DIR)) else {
+        return Ok((verified, rejected));
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    paths.sort();
+    for path in paths {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let parsed = fs::read_to_string(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| Ok(serde_json::from_str::<Attestation>(&text)?))
+            .and_then(|attestation| {
+                let trust = attestation.trust(&trusted)?;
+                Ok(Verified { body: attestation.body()?, trust, public_key: attestation.public_key })
+            });
+        match parsed {
+            Ok(item) => verified.push(item),
+            Err(error) => rejected.push(format!("{name}：{error:#}")),
+        }
+    }
+    Ok((verified, rejected))
+}

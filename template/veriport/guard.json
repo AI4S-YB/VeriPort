@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "lock": {
+    "contract": [
+      "veriport/contract.yaml",
+      "veriport/milestones.yaml",
+      "veriport/guard.json",
+      "veriport/evaluator.yaml"
+    ],
+    "evidence": [
+      "tests/oracle/**",
+      "tests/acceptance/**",
+      "tests/fixtures/**",
+      "holdout/**"
+    ]
+  },
+  "known_roles": ["profiler", "spec-writer", "implementer", "validator", "triager", "perf"],
+  "rules": [
+    {
+      "paths": ["src/**", "vendor/**", "Cargo.toml", "Cargo.lock", "tests/unit/**", "tests/acceptance/**", "specs/**"],
+      "deny": ["write"],
+      "roles": ["main"],
+      "reason": "主会话只负责调度，实现和验收检查分别交给对应的角色 Agent"
+    },
+    {
+      "paths": ["tests/oracle/**", "veriport/lock.json", "veriport/guard.json"],
+      "deny": ["write"],
+      "roles": ["*"],
+      "reason": "参考结果、锁文件和防护规则不能用编辑工具写入：参考结果必须来自真实运行参考软件，防护规则只能由研究者修改"
+    },
+    {
+      "paths": ["validation/attestations/**", "validation/crosscheck/**", "benchmarks/runs/**", "validation/metrics.json", "veriport/evaluator.yaml", "veriport/events.jsonl", "veriport/shadow.json", "veriport/worth.json", "decisions/rulings.json", "vendor/veriport-trace/**"],
+      "deny": ["write"],
+      "roles": ["*"],
+      "reason": "度量结果只能由工具产生（veriport eval / veriport submit / veriport crosscheck / veriport bench），评估方配置只能由研究者填写，重写价值的评估只能由画像 Agent 运行 veriport worth set 记录，研究者的决定只能由研究者运行 veriport decide 记录，阶段计数库不能改"
+    },
+    {
+      "paths": ["veriport/contract.yaml", "veriport/milestones.yaml"],
+      "deny": ["write"],
+      "roles": ["*"],
+      "when_locked": true,
+      "reason": "契约已批准并锁定，修改需要研究者运行 veriport relock"
+    },
+    {
+      "paths": ["specs/**", "tests/acceptance/**", "tests/fixtures/**", "tests/regression/**", "validation/**"],
+      "deny": ["write"],
+      "roles": ["implementer", "perf"],
+      "reason": "写实现的 Agent 不能修改规格、验收检查和验证记录"
+    },
+    {
+      "paths": ["holdout/**"],
+      "deny": ["read", "write"],
+      "roles": ["implementer", "perf"],
+      "reason": "留出数据对写实现的 Agent 不可见"
+    },
+    {
+      "paths": ["src/**", "vendor/**", "tests/unit/**"],
+      "deny": ["write"],
+      "roles": ["profiler", "spec-writer", "validator", "triager"],
+      "reason": "只有实现 Agent 和性能 Agent 可以修改 Rust 实现"
+    },
+    {
+      "paths": ["Cargo.toml", "Cargo.lock"],
+      "deny": ["write"],
+      "roles": ["profiler", "spec-writer", "triager"],
+      "reason": "构建配置只能由实现 Agent、性能 Agent 和验证 Agent 修改"
+    }
+  ]
+}

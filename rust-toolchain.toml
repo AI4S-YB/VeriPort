@@ -1,0 +1,3 @@
+# GPUI 0.3 需要 Rust 1.100 及以上。
+[toolchain]
+channel = "1.100.1"

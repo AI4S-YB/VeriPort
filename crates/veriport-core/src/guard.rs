@@ -1,0 +1,476 @@
+//! 写入防护：根据 `veriport/guard.json` 判断某个角色能否读写某个路径。
+//! 由 Agent 工具调用前的 hook 触发（`veriport guard`）。
+//!
+//! 这一层拦的是编辑和读取工具。通过 shell 命令写文件拦不住，那部分靠哈希锁在验收时发现。
+
+use std::path::{Component, Path, PathBuf};
+
+use globset::Glob;
+use serde::Deserialize;
+
+use crate::lock;
+use crate::project::Project;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Op {
+    Read,
+    Write,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LockGroups {
+    pub contract: Vec<String>,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Rule {
+    pub paths: Vec<String>,
+    pub deny: Vec<Op>,
+    /// 角色名列表，`*` 表示所有角色（包括主会话）。
+    pub roles: Vec<String>,
+    /// 为 true 时，规则只在契约批准之后生效。
+    #[serde(default)]
+    pub when_locked: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct GuardConfig {
+    pub lock: LockGroups,
+    /// 工作流定义的角色。不在此列的 Agent（包括通用子 Agent）一律按主会话 `main` 对待，
+    /// 避免通过换一个 Agent 来绕开角色限制。
+    pub known_roles: Vec<String>,
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Deny(String),
+}
+
+impl Rule {
+    fn applies(&self, role: &str, op: Op, locked: bool) -> bool {
+        self.deny.contains(&op)
+            && (!self.when_locked || locked)
+            && self.roles.iter().any(|r| r == "*" || r == role)
+    }
+
+    fn matches(&self, rel: &str) -> bool {
+        self.paths.iter().any(|pattern| {
+            Glob::new(pattern)
+                .map(|glob| glob.compile_matcher().is_match(rel))
+                // 无效的模式按匹配处理：宁可多拦，不可漏放。
+                .unwrap_or(true)
+        })
+    }
+
+    fn deny(&self, rel: &str) -> Decision {
+        let reason = if self.reason.is_empty() { "防护规则禁止此操作" } else { &self.reason };
+        Decision::Deny(format!("veriport：{reason}（{rel}）"))
+    }
+}
+
+/// 路径模式中第一个通配符之前的部分，例如 `holdout/**` 得到 `holdout/`。
+fn literal_prefix(pattern: &str) -> &str {
+    let end = pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len());
+    &pattern[..end]
+}
+
+/// 命令里是否以路径的形式提到了 `name`（前后都不是标识符字符）。
+fn mentions_path(command: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    command.match_indices(name).any(|(start, _)| {
+        let before = command[..start].chars().next_back();
+        let after = command[start + name.len()..].chars().next();
+        !before.is_some_and(is_word) && !after.is_some_and(is_word)
+    })
+}
+
+/// 命令里调用的 veriport 子命令。只看 `veriport` 之后的第一个非选项词，
+/// 引号里的自由文本（标题、说明）不算：`advice new --cost "需要研究者 relock"` 不是在运行 relock。
+fn veriport_subcommands(command: &str) -> Vec<String> {
+    // 按 shell 的规则粗略切词：引号里的内容是一个词，并标记为“带引号”。
+    let mut words: Vec<(String, bool)> = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars().peekable();
+    let flush = |current: &mut String, quoted: &mut bool, words: &mut Vec<(String, bool)>| {
+        if !current.is_empty() || *quoted {
+            words.push((std::mem::take(current), *quoted));
+        }
+        *quoted = false;
+    };
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('"'), '\\') => current.extend(chars.next()),
+            (Some(_), _) => current.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                quoted = true;
+            }
+            (None, '\\') => current.extend(chars.next()),
+            (None, ';' | '|' | '&' | '(' | ')' | '\n') => {
+                flush(&mut current, &mut quoted, &mut words);
+                words.push((";".to_string(), false));
+            }
+            (None, _) if c.is_whitespace() => flush(&mut current, &mut quoted, &mut words),
+            (None, _) => current.push(c),
+        }
+    }
+    flush(&mut current, &mut quoted, &mut words);
+
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < words.len() {
+        // `veriport`、`/path/to/veriport`、`"$VERIPORT"`、`cargo run -p veriport-cli --` 都算。
+        let name = words[index].0.rsplit('/').next().unwrap_or_default().trim_matches(['$', '{', '}']).to_lowercase();
+        index += 1;
+        if name != "veriport" && name != "veriport-cli" {
+            continue;
+        }
+        // 跳过全局选项（-C <目录>）和其他以 - 开头的词。
+        while index < words.len() && words[index].0 != ";" {
+            let (word, _) = &words[index];
+            if word == "-C" || word == "--dir" {
+                index += 2;
+            } else if word.starts_with('-') {
+                index += 1;
+            } else {
+                found.push(word.clone());
+                break;
+            }
+        }
+    }
+    found
+}
+
+impl GuardConfig {
+    pub fn decide(&self, locked: bool, role: &str, op: Op, rel: &str) -> Decision {
+        self.rules
+            .iter()
+            .find(|rule| rule.applies(role, op, locked) && rule.matches(rel))
+            .map_or(Decision::Allow, |rule| rule.deny(rel))
+    }
+
+    /// 目录级搜索（Grep、Glob）。搜索范围落在禁读区内，或者包含了禁读区，都拒绝。
+    pub fn decide_search(&self, locked: bool, role: &str, rel_dir: &str) -> Decision {
+        let dir = match rel_dir.trim_matches('/') {
+            "" => String::new(),
+            trimmed => format!("{trimmed}/"),
+        };
+        if let Decision::Deny(reason) = self.decide(locked, role, Op::Read, &format!("{dir}_")) {
+            return Decision::Deny(reason);
+        }
+        for rule in self.rules.iter().filter(|rule| rule.applies(role, Op::Read, locked)) {
+            if let Some(pattern) = rule.paths.iter().find(|p| literal_prefix(p).starts_with(&dir)) {
+                return Decision::Deny(format!(
+                    "veriport：搜索范围包含对当前角色不可见的 {}，请把搜索限定到具体目录（如 src/）",
+                    literal_prefix(pattern)
+                ));
+            }
+        }
+        Decision::Allow
+    }
+
+    /// shell 命令只做两项检查：relock 只能由研究者运行；命令中不得出现当前角色禁读的路径。
+    pub fn decide_bash(&self, locked: bool, role: &str, command: &str) -> Decision {
+        let subcommands = veriport_subcommands(command);
+        let runs = |name: &str| subcommands.iter().any(|sub| sub == name);
+        if runs("relock") {
+            return Decision::Deny(
+                "veriport：relock 会改写已锁定的验收标准，只能由研究者本人在终端运行".to_string(),
+            );
+        }
+        if runs("decide") {
+            return Decision::Deny(
+                "veriport：decide 记录的是研究者的决定（不建议重写时是否继续、参考软件的问题怎么处理、建议是否采纳），只能由研究者本人在终端运行".to_string(),
+            );
+        }
+        if runs("worth") && mentions_path(command, "set") && role != "profiler" {
+            return Decision::Deny(
+                "veriport：值不值得重写的评估只能由画像 Agent 按查到的事实记录（veriport worth set）；不建议重写时是否继续，由研究者运行 veriport decide W 决定".to_string(),
+            );
+        }
+        if runs("launch") || runs("runs") {
+            return Decision::Deny(
+                "veriport：launch 和 runs 启动、停止的是另一个 Claude Code 进程，会花用户的模型额度，只能由用户本人在终端或界面里操作".to_string(),
+            );
+        }
+        if runs("evaluate") || runs("keygen") {
+            return Decision::Deny(
+                "veriport：evaluate 和 keygen 属于评估方，只能由研究者在评估环境里运行；提交评估请用 veriport submit".to_string(),
+            );
+        }
+        if runs("submit") && (command.contains("--remote") || command.contains("--ssh")) {
+            return Decision::Deny(
+                "veriport：评估方的地址由已锁定的 veriport/evaluator.yaml 决定，不能在命令行另行指定".to_string(),
+            );
+        }
+        // 从探测库导入会新增验收证据，和手写验收检查一样，不能由写实现的角色来做。
+        if runs("corpus") && mentions_path(command, "import") && matches!(role, "implementer" | "perf") {
+            return Decision::Deny(
+                "veriport：corpus import 会新增验收检查，写实现的 Agent 不能运行；交给验证 Agent".to_string(),
+            );
+        }
+        if command.contains(KEY_FILE) {
+            return key_denied();
+        }
+        // 研究者的决定只能由 veriport decide 追加。编辑工具由规则拦，这里拦 shell 命令。
+        if mentions_path(command, RULINGS_FILE) {
+            return Decision::Deny(
+                "veriport：decisions/rulings.json 记录的是研究者的决定，命令里不能读写它；谁决定了什么，看 veriport finding list、veriport issue list、veriport advice list 和报告".to_string(),
+            );
+        }
+        for rule in self.rules.iter().filter(|rule| rule.applies(role, Op::Read, locked)) {
+            for pattern in &rule.paths {
+                let name = literal_prefix(pattern).trim_end_matches('/');
+                if mentions_path(command, name) {
+                    return rule.deny(name);
+                }
+            }
+        }
+        Decision::Allow
+    }
+}
+
+/// hook 输入中的 `agent_type` 形如 `veriport:implementer`，取最后一段作为角色名。
+/// 主会话没有这个字段，角色记为 `main`。
+pub fn role_from_agent_type(agent_type: Option<&str>) -> String {
+    agent_type
+        .and_then(|name| name.rsplit(':').next())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("main")
+        .to_string()
+}
+
+/// 规范化一个可能尚不存在的路径：对已存在的最深一级祖先做 canonicalize，再拼回剩余部分。
+fn canon_lossy(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other),
+        }
+    }
+    let mut existing = normalized.as_path();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(canonical) = existing.canonicalize() {
+            return rest.iter().rev().fold(canonical, |acc, part| acc.join(part));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                existing = parent;
+            }
+            _ => return normalized,
+        }
+    }
+}
+
+fn relative(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let parts: Vec<_> = rel.iter().map(|part| part.to_string_lossy()).collect();
+    Some(parts.join("/"))
+}
+
+/// Agent 工具调用前 hook 的输入，只取需要的字段。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct HookInput {
+    pub cwd: String,
+    pub tool_name: String,
+    pub tool_input: serde_json::Value,
+    pub agent_type: Option<String>,
+    /// `PreToolUse` 或 `PostToolUse`。缺省按调用前处理。
+    #[serde(default)]
+    pub hook_event_name: Option<String>,
+}
+
+/// hook 对一次工具调用的判断，连同写事件日志需要的上下文。
+#[derive(Debug, Clone)]
+pub struct HookReport {
+    pub decision: Decision,
+    /// 这次调用落在哪个 veriport 项目里。不在任何项目里时为空。
+    pub root: Option<PathBuf>,
+    /// 发起调用的角色。
+    pub role: String,
+    /// 这次调用想做什么，例如 `Write tests/acceptance/cases/m1.yaml`。
+    pub what: String,
+}
+
+/// 评估方签名密钥的文件名。任何 Agent 都不应该碰它。
+const KEY_FILE: &str = "evaluator.key";
+
+/// 研究者决定的记录文件名。
+const RULINGS_FILE: &str = "rulings.json";
+
+fn key_denied() -> Decision {
+    Decision::Deny("veriport：评估方的签名密钥不允许任何 Agent 读取或改动".to_string())
+}
+
+fn evaluator_denied() -> Decision {
+    Decision::Deny(
+        "veriport：评估方的目录（留出数据、参考结果、密钥）不允许任何 Agent 读取或改动；留出层未通过时只看 veriport status 回传的数量和首个分歧阶段，需要重新采集就写进 validation/holdout-request.md 交给研究者".to_string(),
+    )
+}
+
+/// 本机评估方的目录：`veriport/evaluator.yaml` 里 `remote` 在 `{project}` 之前的部分。
+/// 评估方在另一台机器上（填了 `ssh`）时没有本机目录可拦。
+fn local_evaluator_base(project: &Project) -> Option<PathBuf> {
+    let config = crate::attest::evaluator_config(project).ok()?;
+    if !config.ssh.trim().is_empty() {
+        return None;
+    }
+    let base = config.remote.split("{project}").next().unwrap_or("").trim().trim_end_matches('/');
+    if base.is_empty() || !Path::new(base).is_absolute() {
+        return None;
+    }
+    Some(canon_lossy(Path::new(base)))
+}
+
+/// 一次工具调用是否碰到了本机评估方的目录。命令里既认完整路径，也认路径末两级
+/// （`cd` 到上级目录后用相对路径的写法）。
+fn touches_evaluator(base: &Path, target: Option<&Path>, texts: &[&str]) -> bool {
+    if target.is_some_and(|path| path.starts_with(base)) {
+        return true;
+    }
+    let full = base.to_string_lossy().into_owned();
+    let escaped = full.replace(' ', "\\ ");
+    let parts: Vec<_> = base.iter().map(|part| part.to_string_lossy().into_owned()).collect();
+    let tail = (parts.len() >= 3).then(|| parts[parts.len() - 2..].join("/"));
+    texts.iter().any(|text| {
+        text.contains(&full) || text.contains(&escaped) || tail.as_deref().is_some_and(|tail| mentions_path(text, tail))
+    })
+}
+
+pub fn evaluate_hook(input: &HookInput) -> Decision {
+    inspect_hook(input).decision
+}
+
+fn clip(text: &str, limit: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= limit {
+        text
+    } else {
+        format!("{}…", text.chars().take(limit).collect::<String>())
+    }
+}
+
+pub fn inspect_hook(input: &HookInput) -> HookReport {
+    let cwd = canon_lossy(Path::new(&input.cwd));
+    let arg = |key: &str| input.tool_input.get(key).and_then(|v| v.as_str());
+    let resolve = |raw: &str| canon_lossy(&cwd.join(raw));
+    let tool = input.tool_name.as_str();
+
+    let (op, target) = match tool {
+        "Write" | "Edit" | "MultiEdit" => (Some(Op::Write), arg("file_path").map(resolve)),
+        "NotebookEdit" => (Some(Op::Write), arg("notebook_path").map(resolve)),
+        "Read" => (Some(Op::Read), arg("file_path").map(resolve)),
+        "Grep" | "Glob" => (None, Some(arg("path").map_or(cwd.clone(), resolve))),
+        _ => (None, None),
+    };
+
+    // 以被操作的文件所在项目为准；其他调用没有目标文件，以当前目录为准。
+    let anchor = target.as_deref().unwrap_or(&cwd);
+    let root = Project::find_root(anchor);
+    let mut report = HookReport {
+        decision: Decision::Allow,
+        root: root.clone(),
+        role: role_from_agent_type(input.agent_type.as_deref()),
+        what: match (tool, &target, &root) {
+            ("Bash", _, _) => format!("Bash：{}", clip(arg("command").unwrap_or(""), 120)),
+            (_, Some(path), Some(root)) => {
+                format!("{tool} {}", relative(root, path).unwrap_or_else(|| path.to_string_lossy().into_owned()))
+            }
+            (_, Some(path), None) => format!("{tool} {}", path.display()),
+            _ => tool.to_string(),
+        },
+    };
+
+    if ["file_path", "notebook_path", "path", "pattern", "command"]
+        .iter()
+        .any(|key| arg(key).is_some_and(|value| value.contains(KEY_FILE)))
+    {
+        report.decision = key_denied();
+        return report;
+    }
+    if !matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "Read" | "Grep" | "Glob" | "Bash") {
+        return report;
+    }
+    // 评估方在本机时，它的目录对所有角色（包括主会话）都不可见。
+    let texts: Vec<&str> = ["file_path", "notebook_path", "path", "command"].iter().filter_map(|key| arg(key)).collect();
+    for candidate in [root.clone(), Project::find_root(&cwd)].into_iter().flatten() {
+        let project = Project { root: candidate };
+        if let Some(base) = local_evaluator_base(&project) {
+            if touches_evaluator(&base, target.as_deref(), &texts) {
+                report.root = Some(Project::find_root(&cwd).unwrap_or(project.root));
+                report.decision = evaluator_denied();
+                return report;
+            }
+        }
+    }
+    let Some(root) = root else {
+        return report;
+    };
+    let project = Project { root };
+    let config = match project.guard() {
+        Ok(config) => config,
+        Err(error) => {
+            report.decision = Decision::Deny(format!("veriport：防护规则无法加载，已拒绝操作（{error:#}）"));
+            return report;
+        }
+    };
+    let locked = lock::is_locked(&project);
+    if !config.known_roles.contains(&report.role) {
+        report.role = "main".to_string();
+    }
+    let role = report.role.as_str();
+
+    report.decision = match (tool, op, target) {
+        ("Bash", _, _) => config.decide_bash(locked, role, arg("command").unwrap_or("")),
+        (_, Some(op), Some(path)) => match relative(&project.root, &path) {
+            Some(rel) => config.decide(locked, role, op, &rel),
+            None => Decision::Allow,
+        },
+        (_, None, Some(dir)) => match relative(&project.root, &dir) {
+            Some(rel) => config.decide_search(locked, role, &rel),
+            None => Decision::Allow,
+        },
+        _ => Decision::Allow,
+    };
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_subcommand_counts_not_free_text() {
+        assert_eq!(veriport_subcommands("veriport -C /p relock --by x"), ["relock"]);
+        assert_eq!(veriport_subcommands("cd /p && \"$VERIPORT\" decide R0001 --decision fix --by x"), ["decide"]);
+        assert_eq!(veriport_subcommands("cargo run -q -p veriport-cli -- keygen"), ["keygen"]);
+        assert_eq!(veriport_subcommands("./target/debug/veriport report; veriport submit"), ["report", "submit"]);
+        // 标题和说明里出现这些词，不是在运行它们。
+        let advice = "veriport advice new --title \"让研究者 decide\" --cost \"需要研究者 relock\"";
+        assert_eq!(veriport_subcommands(advice), ["advice"]);
+        assert_eq!(veriport_subcommands("veriport advice new --cost 需要 relock"), ["advice"]);
+        assert!(veriport_subcommands("grep relock README.md").is_empty());
+    }
+}

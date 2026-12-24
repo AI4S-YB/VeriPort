@@ -1,0 +1,29 @@
+{
+  "description": "在 veriport 项目中，按角色拦截对规格、参考结果、验收检查和留出数据的读写，并把拦截和角色调度记入事件日志",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Read|Grep|Glob|Bash|Task|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/guard.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Task|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/guard.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

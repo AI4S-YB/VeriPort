@@ -1,0 +1,18 @@
+# 留出用例：数据和参考结果只存在于独立评估环境，这里只有路径。
+cases:
+  - id: holdout-1
+    milestone: M1
+    input: holdout/h1/input
+    run: "{bin} --threads {threads} {input} {out}"
+    outputs:
+      - path: stats.tsv
+        oracle: holdout/h1/oracle/stats.tsv
+        compare: numeric
+        tolerance: 1.0e-9
+    stages: holdout/h1/oracle/stages.json
+    reference_run: holdout/h1/oracle/RUN.json
+    properties: [conserved]
+    metamorphic:
+      - transform: gzip-multimember
+        file: reads.fq.gz
+        expect: same

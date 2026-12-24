@@ -1,0 +1,14 @@
+# 基准：性能证据，不是验收。由性能 Agent 声明，veriport bench 运行。
+benches:
+  - id: whole-400k
+    title: 整个程序，40 万条 reads
+    input: benchmarks/data/reads-400k
+    run: "{bin} --threads {threads} {input} {out}"
+    repeat: 5
+    # 没有写 oracle：与这次运行里参考软件的输出比。没有校验的基准，变快可能只是因为算错了。
+    expect:
+      - { path: stats.tsv, compare: numeric, tolerance: 1.0e-9 }
+    baselines:
+      - name: readstats.sh 1.0
+        reference: true
+        run: "bash references/readstats.sh {input} {out}"

@@ -1,0 +1,275 @@
+//! 项目目录的定位，以及契约、里程碑、状态和指标的读取。
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::guard::GuardConfig;
+use crate::loose;
+
+pub const CONTRACT: &str = "veriport/contract.yaml";
+pub const MILESTONES: &str = "veriport/milestones.yaml";
+pub const STATE: &str = "veriport/state.json";
+pub const GUARD: &str = "veriport/guard.json";
+pub const LOCK: &str = "veriport/lock.json";
+pub const METRICS: &str = "validation/metrics.json";
+pub const FINDINGS_DIR: &str = "validation/findings";
+pub const REPORT: &str = "validation/REPORT.md";
+
+/// 里程碑的合法状态。
+pub const MILESTONE_STATUSES: [&str; 4] = ["pending", "in_progress", "passed", "blocked"];
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Contract {
+    #[serde(deserialize_with = "loose::string")]
+    pub request: String,
+    pub reference: Reference,
+    pub scope: Scope,
+    pub acceptance: Acceptance,
+    pub performance: Performance,
+    pub rationale: Rationale,
+}
+
+/// 为什么值得重写：效率低，还是没人维护。来自画像，写进契约，显示在报告开头。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Rationale {
+    /// 效率：慢在哪、有多大的余地（依据画像的测量）。
+    #[serde(deserialize_with = "loose::string")]
+    pub efficiency: String,
+    /// 维护：最近一次发布或提交、积压的 issue、所依赖的语言或运行环境是否过时。
+    #[serde(deserialize_with = "loose::string")]
+    pub maintenance: String,
+    /// 画像的判断：strong | moderate | weak。weak 表示参考软件既不慢也有人维护。
+    #[serde(deserialize_with = "loose::string")]
+    pub value: String,
+}
+
+impl Rationale {
+    pub fn value_label(&self) -> &'static str {
+        match self.value.as_str() {
+            "strong" => "理由充分",
+            "moderate" => "理由一般",
+            "weak" => "理由不足：参考软件既不慢，也有人维护",
+            _ => "未评估",
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.efficiency.is_empty() && self.maintenance.is_empty() && self.value.is_empty()
+    }
+}
+
+/// 性能条件：用时和内存倍数在什么条件下比。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Performance {
+    #[serde(deserialize_with = "loose::string")]
+    pub platform: String,
+    #[serde(deserialize_with = "loose::count")]
+    pub threads: u64,
+    #[serde(deserialize_with = "loose::string")]
+    pub dataset: String,
+    /// 允许改变结果的优化。为空表示任何优化都不得改变输出。
+    pub allowed_result_changes: Vec<String>,
+}
+
+impl Performance {
+    /// 报告里的一行说明；什么都没填时为空。
+    pub fn text(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.platform.is_empty() {
+            parts.push(format!("目标平台 {}", self.platform));
+        }
+        if self.threads > 0 {
+            parts.push(format!("{} 线程", self.threads));
+        }
+        if !self.dataset.is_empty() {
+            parts.push(format!("数据集 {}", self.dataset));
+        }
+        (!self.platform.is_empty() || !self.dataset.is_empty()).then(|| parts.join("，"))
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Reference {
+    #[serde(deserialize_with = "loose::string")]
+    pub name: String,
+    #[serde(deserialize_with = "loose::string")]
+    pub version: String,
+    #[serde(deserialize_with = "loose::string")]
+    pub license: String,
+    /// 参考软件的代码行数，由画像填写。验收清单的厚度拿它当分母。
+    #[serde(deserialize_with = "loose::count")]
+    pub lines: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Scope {
+    pub included: Vec<String>,
+    pub excluded: Vec<String>,
+    #[serde(deserialize_with = "loose::count")]
+    pub options_total: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Acceptance {
+    pub holdout_concordance: f64,
+    pub max_open_bugs: usize,
+    pub max_untriaged: usize,
+    pub time_ratio: f64,
+    pub memory_ratio: f64,
+    /// 是否必须有独立评估环境签名的结果才算达标。
+    pub require_independent: bool,
+    /// 是否必须对当前代码做过交叉检验才算达标。
+    pub require_crosscheck: bool,
+    /// 验收清单的厚度下限。全为 0 表示不设下限。
+    pub thickness: crate::thickness::Floors,
+}
+
+impl Default for Acceptance {
+    fn default() -> Self {
+        Self {
+            holdout_concordance: 1.0,
+            max_open_bugs: 0,
+            max_untriaged: 0,
+            time_ratio: 1.0,
+            memory_ratio: 1.0,
+            require_independent: true,
+            require_crosscheck: false,
+            thickness: Default::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Milestone {
+    #[serde(deserialize_with = "loose::string")]
+    pub id: String,
+    #[serde(deserialize_with = "loose::string")]
+    pub title: String,
+    #[serde(deserialize_with = "loose::string")]
+    pub oracle: String,
+    #[serde(deserialize_with = "loose::string")]
+    pub acceptance: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct MilestoneFile {
+    milestones: Vec<Milestone>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub milestones: BTreeMap<String, String>,
+    pub iteration: u64,
+}
+
+/// 报告用的度量结果。一致率、用时和内存来自评估证明，不读文件；
+/// `validation/metrics.json` 里只有 `options_supported`（参数覆盖数）仍然有效。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Metrics {
+    pub holdout_concordance: Option<f64>,
+    pub holdout_records: Option<u64>,
+    pub options_supported: Option<u64>,
+    pub time_ratio: Option<f64>,
+    pub memory_ratio: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub root: PathBuf,
+}
+
+impl Project {
+    /// 从 `start` 向上查找包含 `veriport/guard.json` 的目录。
+    pub fn find_root(start: &Path) -> Option<PathBuf> {
+        start
+            .ancestors()
+            .find(|dir| dir.join(GUARD).is_file())
+            .map(Path::to_path_buf)
+    }
+
+    pub fn discover(start: &Path) -> Result<Self> {
+        let start = fs::canonicalize(start)
+            .with_context(|| format!("目录不存在：{}", start.display()))?;
+        match Self::find_root(&start) {
+            Some(root) => Ok(Self { root }),
+            None => bail!(
+                "{} 不在 veriport 项目内（向上找不到 {}），先运行 veriport init",
+                start.display(),
+                GUARD
+            ),
+        }
+    }
+
+    pub fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    fn read(&self, rel: &str) -> Result<String> {
+        fs::read_to_string(self.path(rel)).with_context(|| format!("无法读取 {rel}"))
+    }
+
+    pub fn contract(&self) -> Result<Contract> {
+        serde_yaml_ng::from_str(&self.read(CONTRACT)?).with_context(|| format!("{CONTRACT} 格式错误"))
+    }
+
+    pub fn milestones(&self) -> Result<Vec<Milestone>> {
+        let file: MilestoneFile = serde_yaml_ng::from_str(&self.read(MILESTONES)?)
+            .with_context(|| format!("{MILESTONES} 格式错误"))?;
+        // 模板里的占位项没有标题，不算真正的里程碑。
+        Ok(file
+            .milestones
+            .into_iter()
+            .filter(|m| !m.id.is_empty() && !m.title.is_empty())
+            .collect())
+    }
+
+    pub fn guard(&self) -> Result<GuardConfig> {
+        serde_json::from_str(&self.read(GUARD)?).with_context(|| format!("{GUARD} 格式错误"))
+    }
+
+    /// 状态文件缺失时视为全新项目；格式错误则报错，避免把进度悄悄清零。
+    pub fn state(&self) -> Result<State> {
+        match fs::read_to_string(self.path(STATE)) {
+            Ok(text) => serde_json::from_str(&text).with_context(|| format!("{STATE} 格式错误")),
+            Err(_) => Ok(State::default()),
+        }
+    }
+
+    pub fn save_state(&self, state: &State) -> Result<()> {
+        let text = serde_json::to_string_pretty(state)? + "\n";
+        fs::write(self.path(STATE), text).with_context(|| format!("无法写入 {STATE}"))
+    }
+
+    pub fn metrics(&self) -> Result<Metrics> {
+        match fs::read_to_string(self.path(METRICS)) {
+            Ok(text) => serde_json::from_str(&text).with_context(|| format!("{METRICS} 格式错误")),
+            Err(_) => Ok(Metrics::default()),
+        }
+    }
+
+    pub fn set_milestone(&self, id: &str, status: &str) -> Result<()> {
+        if !MILESTONE_STATUSES.contains(&status) {
+            bail!("未知状态 {status}，可选：{}", MILESTONE_STATUSES.join(" | "));
+        }
+        if !self.milestones()?.iter().any(|m| m.id == id) {
+            bail!("{MILESTONES} 中没有里程碑 {id}");
+        }
+        let mut state = self.state()?;
+        state.milestones.insert(id.to_string(), status.to_string());
+        self.save_state(&state)
+    }
+}

@@ -1,0 +1,8 @@
+[package]
+name = "veriport-trace"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "阶段计数：供 veriport 评估器逐级核对处理流程"
+
+[dependencies]

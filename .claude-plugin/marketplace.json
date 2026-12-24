@@ -1,0 +1,11 @@
+{
+  "name": "veriport",
+  "owner": { "name": "VeriPort" },
+  "plugins": [
+    {
+      "name": "veriport",
+      "source": "./",
+      "description": "一句话把已有的科学计算软件可验证地重写为 Rust"
+    }
+  ]
+}

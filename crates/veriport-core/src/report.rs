@@ -1,0 +1,1104 @@
+//! 验收报告。结论只由评估证明、发现记录和锁的状态决定，不采信任何 Agent 的自述。
+
+use std::fmt::Write as _;
+use std::fs;
+
+use anyhow::{Context, Result};
+
+use crate::advice::{self, Advice, Effect};
+use crate::attest::{self, Environment, Trust, Verified};
+use crate::bench;
+use crate::checks;
+use crate::crosscheck;
+use crate::eval::{EvalOutcome, Layer};
+use crate::findings::{self, Class, Finding};
+use crate::lock::{self, CheckReport};
+use crate::project::{Acceptance, Metrics, Milestone, Project, Rationale, REPORT};
+use crate::worth::{self, Gate, Worth};
+use crate::refissue::{self, Issue};
+use crate::rulings::{self, Ruling};
+use crate::thickness::{self, Thickness};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// 没有任何阻碍项。是否发布仍由研究者决定。
+    MeetsContract,
+    NotMet,
+    /// 已锁定的验收标准被改动，其余数字不再可信。
+    Tampered,
+    NotApproved,
+    /// 画像判断不建议重写，研究者还没有决定是否继续。
+    NotRecommended,
+    /// 研究者决定不重写。
+    Declined,
+}
+
+impl Verdict {
+    pub fn label(self) -> &'static str {
+        match self {
+            Verdict::MeetsContract => "满足契约，待研究者审查",
+            Verdict::NotMet => "未达标",
+            Verdict::Tampered => "不可发布：验收标准被改动",
+            Verdict::NotApproved => "契约尚未批准",
+            Verdict::NotRecommended => "不建议重写，等研究者决定是否继续",
+            Verdict::Declined => "研究者决定不重写",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MilestoneRow {
+    pub milestone: Milestone,
+    pub status: String,
+}
+
+/// 报告采信的那一次评估。
+#[derive(Debug, Clone)]
+pub struct Evaluation {
+    pub evaluated_at: String,
+    pub trust: Trust,
+    pub environment: Environment,
+    /// 评估之后代码又有改动，结果已经不代表当前代码。
+    pub stale: bool,
+    pub evidence_sealed: usize,
+    pub outcome: EvalOutcome,
+}
+
+impl Evaluation {
+    /// 这次评估是在什么环境里做的。
+    pub fn kind(&self) -> String {
+        let env = &self.environment;
+        match (self.trust, env.remote) {
+            (Trust::Independent, true) => format!("独立评估，服务器 {}，沙箱 {}", env.host, env.sandbox),
+            (Trust::Independent, false) => format!("独立评估，本机隔离目录，沙箱 {}", env.sandbox),
+            (Trust::Local, _) if env.submitted => "评估方的公钥不在受信任列表里，按本地评估计".to_string(),
+            (Trust::Local, _) => format!("本地评估，未签名，沙箱 {}", env.sandbox),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Summary {
+    pub request: String,
+    pub reference: String,
+    pub verdict: Verdict,
+    /// 阻碍“满足契约”的全部原因。
+    pub blockers: Vec<String>,
+    pub check: CheckReport,
+    pub milestones: Vec<MilestoneRow>,
+    pub milestones_passed: usize,
+    pub findings: Vec<Finding>,
+    pub open_bugs: usize,
+    pub fixed_bugs: usize,
+    pub untriaged: usize,
+    pub metrics: Metrics,
+    pub evaluation: Option<Evaluation>,
+    /// 采信的交叉检验记录，以及它是否已经过期（代码在那之后有改动）。
+    pub crosscheck: Option<(crosscheck::Record, bool)>,
+    pub acceptance: Acceptance,
+    /// 契约写明的性能条件。
+    pub performance: crate::project::Performance,
+    /// 性能证据：`veriport bench` 的记录。不影响结论。
+    pub bench: Option<bench::Evidence>,
+    /// 根据性能证据给出的提示。
+    pub hints: Vec<String>,
+    /// 为什么值得重写（效率、维护）。来自契约。
+    pub rationale: Rationale,
+    /// 值不值得重写：画像记下的事实。老项目没有这份记录，只有契约里的 `rationale`。
+    pub worth: Option<Worth>,
+    pub gate: Gate,
+    /// 复现之后的建议。不影响结论。
+    pub advice: Vec<Advice>,
+    /// 参考软件自身的问题：被照原样搬过来的疑似 bug 和假设。不影响结论，等研究者决定。
+    pub reference_issues: Vec<Issue>,
+    /// `decisions/queue.md` 里还没有研究者决定的事项数。
+    pub pending_decisions: usize,
+    /// 待裁决队列里研究者已经决定的事项。
+    pub decided_questions: Vec<Ruling>,
+    /// 验收清单的厚度。
+    pub thickness: Thickness,
+    pub options_total: u64,
+    pub excluded: Vec<String>,
+    pub iteration: u64,
+}
+
+impl Summary {
+    /// 某一类别下计入报告的发现（已按严重程度排序）。
+    pub fn in_class(&self, class: Class) -> Vec<&Finding> {
+        self.findings.iter().filter(|f| f.class == class).collect()
+    }
+
+    pub fn open_in_class(&self, class: Class) -> usize {
+        self.findings.iter().filter(|f| f.class == class && f.is_open()).count()
+    }
+
+    pub fn concordance_text(&self) -> String {
+        self.metrics.holdout_concordance.map_or("未测量".to_string(), percent)
+    }
+
+    pub fn coverage_text(&self) -> String {
+        match (self.metrics.options_supported, self.options_total) {
+            (Some(done), total) if total > 0 => {
+                format!("{done} / {total}（{:.1}%）", done as f64 / total as f64 * 100.0)
+            }
+            (Some(done), _) => format!("{done} / 总数未知"),
+            (None, _) => "未测量".to_string(),
+        }
+    }
+
+    /// 文件里归为“可接受”或“参考实现的缺陷”、但还没有研究者裁决的发现。
+    pub fn awaiting_ruling(&self) -> Vec<&Finding> {
+        self.findings.iter().filter(|finding| finding.awaits_ruling()).collect()
+    }
+
+    /// 参考软件自身的问题里，还等着研究者决定的条数。
+    pub fn reference_issues_pending(&self) -> usize {
+        self.reference_issues.iter().filter(|issue| issue.pending()).count()
+    }
+
+    pub fn reference_issues_text(&self) -> String {
+        if self.reference_issues.is_empty() {
+            "还没有记录".to_string()
+        } else {
+            format!("{} 条，待研究者决定 {} 条", self.reference_issues.len(), self.reference_issues_pending())
+        }
+    }
+
+    pub fn crosscheck_text(&self) -> String {
+        match &self.crosscheck {
+            None => "未做".to_string(),
+            Some((record, stale)) => {
+                let against = if record.peer.is_some() { "与对照实现比" } else { "与参考软件比" };
+                let outcome = match record.disagreements() {
+                    0 => "没有分歧".to_string(),
+                    count => format!("{count} 份有分歧"),
+                };
+                let stale = if *stale { "；代码在那之后有改动" } else { "" };
+                format!("{} 份输入，{against}，{outcome}{stale}", record.inputs())
+            }
+        }
+    }
+
+    pub fn time_text(&self) -> String {
+        self.metrics.time_ratio.map_or("未测量".to_string(), ratio)
+    }
+
+    pub fn memory_text(&self) -> String {
+        self.metrics.memory_ratio.map_or("未测量".to_string(), ratio)
+    }
+}
+
+pub fn percent(value: f64) -> String {
+    format!("{:.4}%", value * 100.0)
+}
+
+pub fn ratio(value: f64) -> String {
+    // 比参考软件快上百倍时，两位小数只会显示 0.00，看不出差别。
+    if value > 0.0 && value < 0.095 {
+        let digits = (-value.log10().floor()) as usize + 1;
+        format!("{value:.digits$}×")
+    } else {
+        format!("{value:.2}×")
+    }
+}
+
+pub fn summarize(project: &Project) -> Result<Summary> {
+    summarize_with(project, lock::check(project)?)
+}
+
+/// 在全部通过校验的证明里选出报告采信的一份：优先选针对当前代码的，
+/// 其中独立评估优先于本地评估，同类取最新。没有针对当前代码的，取最新的一份并标为过期。
+fn pick(verified: Vec<Verified>, current: &str) -> Option<Evaluation> {
+    let key = |item: &Verified| (item.body.candidate == current, item.trust, item.body.evaluated_at.clone());
+    let fresh = verified.iter().any(|item| item.body.candidate == current);
+    let best = verified
+        .into_iter()
+        .filter(|item| !fresh || item.body.candidate == current)
+        .max_by(|a, b| {
+            if fresh { key(a).cmp(&key(b)) } else { a.body.evaluated_at.cmp(&b.body.evaluated_at) }
+        })?;
+    Some(Evaluation {
+        evaluated_at: best.body.evaluated_at,
+        trust: best.trust,
+        environment: best.body.environment,
+        stale: !fresh,
+        evidence_sealed: best.body.evidence_sealed,
+        outcome: best.body.outcome,
+    })
+}
+
+/// 用已有的锁校验结果生成汇总。校验要对全部证据文件算哈希，数据量大时较慢，
+/// 界面定时刷新时复用上一次的结果，只重读契约、状态、评估证明和发现记录。
+pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> {
+    let contract = project.contract()?;
+    let options_supported = project.metrics()?.options_supported;
+
+    let (manifest, checks_error) = match checks::load(&project.root) {
+        Ok(loaded) => (loaded, None),
+        Err(error) => (checks::Checks::default(), Some(format!("{error:#}"))),
+    };
+    let sources = manifest.candidate.sources.clone();
+    let current = attest::candidate_hash(&project.root, &sources)?;
+    let contract_hash = attest::contract_hash(project)?;
+    let (verified, mut rejected) = attest::load_all(project)?;
+    let (same_contract, other): (Vec<Verified>, Vec<Verified>) =
+        verified.into_iter().partition(|item| item.body.contract == contract_hash);
+    if !other.is_empty() {
+        rejected.push(format!("{} 份证明针对的是另一份契约", other.len()));
+    }
+    let evaluation = pick(same_contract, &current);
+    let measured = evaluation.as_ref().filter(|e| !e.stale).map(|e| e.outcome.metrics.clone());
+    let metrics = Metrics {
+        holdout_concordance: measured.as_ref().and_then(|m| m.holdout_concordance),
+        holdout_records: measured.as_ref().map(|m| m.holdout_records),
+        options_supported,
+        time_ratio: measured.as_ref().and_then(|m| m.time_ratio),
+        memory_ratio: measured.as_ref().and_then(|m| m.memory_ratio),
+    };
+    let state = project.state()?;
+    let findings = findings::load_all(project)?;
+    let acceptance = contract.acceptance.clone();
+
+    let milestones: Vec<MilestoneRow> = project
+        .milestones()?
+        .into_iter()
+        .map(|milestone| {
+            let status = state
+                .milestones
+                .get(&milestone.id)
+                .cloned()
+                .unwrap_or_else(|| "pending".to_string());
+            MilestoneRow { milestone, status }
+        })
+        .collect();
+    let milestones_passed = milestones.iter().filter(|row| row.status == "passed").count();
+
+    let count = |class: Class, open: bool| {
+        findings.iter().filter(|f| f.class == class && f.is_open() == open).count()
+    };
+    let open_bugs = count(Class::Bug, true);
+    let fixed_bugs = count(Class::Bug, false);
+    let untriaged = count(Class::Untriaged, true);
+
+    let crosscheck = crosscheck::current(project, &current, &contract_hash);
+    let mut blockers = Vec::new();
+    let worth = worth::load(project)?;
+    let gate = worth::gate(project)?;
+    match (&gate, &worth) {
+        (Gate::Hold, Some(worth)) => {
+            blockers.push(format!("画像判断不建议重写（{}），等研究者决定是否继续：veriport decide W", worth.because()))
+        }
+        (Gate::Stopped(ruling), _) => blockers.push(format!("研究者 {} 决定不重写", ruling.by)),
+        _ => {}
+    }
+    if check.approved.is_none() {
+        blockers.push("契约尚未批准".to_string());
+    }
+    if !check.intact() {
+        let changed: Vec<&str> = check.modified.iter().chain(&check.missing).map(String::as_str).collect();
+        blockers.push(format!("已锁定的文件被修改或删除：{}", changed.join("、")));
+    }
+    if !check.unsealed.is_empty() {
+        blockers.push(format!("有 {} 个验收文件尚未封存（运行 veriport seal）", check.unsealed.len()));
+    }
+    if milestones.is_empty() {
+        blockers.push("里程碑阶梯为空".to_string());
+    } else if milestones_passed < milestones.len() {
+        blockers.push(format!("里程碑通过 {milestones_passed} / {}", milestones.len()));
+    }
+    if untriaged > acceptance.max_untriaged {
+        blockers.push(format!("未分类的差异 {untriaged} 个（上限 {}）", acceptance.max_untriaged));
+    }
+    if open_bugs > acceptance.max_open_bugs {
+        blockers.push(format!("未解决的 bug {open_bugs} 个（上限 {}）", acceptance.max_open_bugs));
+    }
+    if acceptance.require_crosscheck {
+        match &crosscheck {
+            None => blockers.push("还没有交叉检验结果（运行 veriport crosscheck）".to_string()),
+            Some((_, true)) => blockers.push("代码在上一次交叉检验之后有改动，需要重新运行".to_string()),
+            Some(_) => {}
+        }
+    }
+    if let Some(error) = checks_error {
+        blockers.push(format!("验证清单无法读取：{error}"));
+    }
+    let probes = match crosscheck::load(&project.root) {
+        Ok(probes) => probes,
+        Err(error) => {
+            blockers.push(format!("探测无法读取：{error:#}"));
+            Vec::new()
+        }
+    };
+    let thickness = thickness::measure(
+        &manifest,
+        &probes,
+        evaluation.as_ref().map(|evaluation| &evaluation.outcome),
+        crosscheck.as_ref(),
+        &findings,
+        contract.reference.lines,
+    );
+    for shortfall in thickness.shortfalls(&acceptance.thickness) {
+        blockers.push(format!("验收清单不够厚：{shortfall}"));
+    }
+    if !rejected.is_empty() {
+        blockers.push(format!("有评估证明未通过校验，已丢弃：{}", rejected.join("；")));
+    }
+    match &evaluation {
+        None => blockers.push("还没有评估结果（开发中运行 veriport eval，独立评估运行 veriport submit）".to_string()),
+        Some(evaluation) if evaluation.stale => {
+            blockers.push("代码在上一次评估之后有改动，需要重新评估".to_string())
+        }
+        Some(evaluation) => {
+            let outcome = &evaluation.outcome;
+            if acceptance.require_independent && evaluation.trust != Trust::Independent {
+                blockers.push("当前代码还没有独立评估环境签名的结果（运行 veriport submit）".to_string());
+            }
+            if !outcome.build_ok {
+                blockers.push("构建失败".to_string());
+            }
+            let failed = outcome.failed().len();
+            if failed > 0 {
+                blockers.push(format!("五层验证有 {failed} 项检查未通过"));
+            }
+            if outcome.build_ok {
+                let empty: Vec<&str> = Layer::ALL
+                    .into_iter()
+                    .filter(|layer| outcome.tally(*layer).1 == 0)
+                    .map(Layer::label)
+                    .collect();
+                if !empty.is_empty() {
+                    blockers.push(format!("五层验证中这些层次没有任何检查：{}", empty.join("、")));
+                }
+            }
+            match metrics.holdout_concordance {
+                None => {}
+                Some(value) if value < acceptance.holdout_concordance => blockers.push(format!(
+                    "留出数据一致率 {}，低于要求的 {}",
+                    percent(value),
+                    percent(acceptance.holdout_concordance)
+                )),
+                Some(_) => {}
+            }
+            for (name, measured, limit) in [
+                ("用时", metrics.time_ratio, acceptance.time_ratio),
+                ("峰值内存", metrics.memory_ratio, acceptance.memory_ratio),
+            ] {
+                match measured {
+                    None => blockers.push(format!("缺少{name}测量（用例需要填写 reference_run）")),
+                    Some(value) if value > limit => {
+                        blockers.push(format!("{name}为参考软件的 {}，高于上限 {}", ratio(value), ratio(limit)))
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    let verdict = if !check.intact() {
+        Verdict::Tampered
+    } else if matches!(gate, Gate::Stopped(_)) {
+        Verdict::Declined
+    } else if matches!(gate, Gate::Hold) {
+        Verdict::NotRecommended
+    } else if check.approved.is_none() {
+        Verdict::NotApproved
+    } else if blockers.is_empty() {
+        Verdict::MeetsContract
+    } else {
+        Verdict::NotMet
+    };
+
+    let reference = match (contract.reference.name.as_str(), contract.reference.version.as_str()) {
+        ("", _) => "（未填写）".to_string(),
+        (name, "") => name.to_string(),
+        (name, version) => format!("{name} {version}"),
+    };
+
+    let bench = bench::evidence(project, &current);
+    let hints = bench::hints(bench.as_ref(), &contract, metrics.time_ratio);
+    let advice = advice::load_all(project).unwrap_or_default();
+    let reference_issues = refissue::load_all(project).unwrap_or_default();
+    // 待裁决事项只有研究者用 veriport decide 记下决定才算处理过；写在文件里的不算。
+    let decided = rulings::load(project);
+    let questions = rulings::questions(project);
+    let decided_questions: Vec<Ruling> = questions.iter().filter_map(|id| decided.get(id).cloned()).collect();
+    let pending_decisions = questions.len() - decided_questions.len();
+
+    Ok(Summary {
+        request: contract.request,
+        reference,
+        verdict,
+        blockers,
+        check,
+        milestones,
+        milestones_passed,
+        findings,
+        open_bugs,
+        fixed_bugs,
+        untriaged,
+        metrics,
+        evaluation,
+        crosscheck,
+        acceptance,
+        performance: contract.performance.clone(),
+        bench,
+        hints,
+        rationale: contract.rationale.clone(),
+        worth,
+        gate,
+        advice,
+        reference_issues,
+        pending_decisions,
+        decided_questions,
+        thickness,
+        options_total: contract.scope.options_total,
+        excluded: contract.scope.excluded,
+        iteration: state.iteration,
+    })
+}
+
+fn cell(text: &str) -> String {
+    let text = text.replace('|', "\\|").replace('\n', " ");
+    if text.trim().is_empty() { "—".to_string() } else { text }
+}
+
+pub fn status_label(status: &str) -> &'static str {
+    match status {
+        "passed" => "通过",
+        "in_progress" => "进行中",
+        "blocked" => "受阻",
+        _ => "未开始",
+    }
+}
+
+pub fn layer_note(layer: Layer) -> &'static str {
+    match layer {
+        Layer::Unit => "函数是否符合预期",
+        Layer::Differential => "是否复现参考软件的输出和各阶段记录数",
+        Layer::Property => "是否始终满足确定性、线程无关、记录数守恒等性质",
+        Layer::Metamorphic => "输入做特定变换后，输出是否按预期变化",
+        Layer::Holdout => "能否泛化到开发过程中没见过的数据",
+    }
+}
+
+fn class_note(class: Class) -> &'static str {
+    match class {
+        Class::Bug => "范围内的行为与参考结果不一致，且没有解释。",
+        Class::Untriaged => "发现了差异，但还没有定位原因。只要这一节不为空，就不能发布。",
+        Class::ReferenceDefect => "参考软件的行为与它自己的文档或论文矛盾，由研究者裁决如何处理。",
+        Class::Acceptable => "参考软件自身两次运行也不一致，或研究者裁决可以接受。每条都附证据。",
+        Class::Optimization => "结果正确，但速度或内存未达到契约目标。",
+        Class::Uncovered => "契约范围内尚未实现的功能。",
+    }
+}
+
+pub fn render(summary: &Summary) -> String {
+    let mut out = String::new();
+    let s = summary;
+    // 向 String 写入不会失败，统一忽略返回值。
+    let _ = writeln!(out, "# 验收报告：{} → Rust\n", s.reference);
+    if !s.request.is_empty() {
+        let _ = writeln!(out, "> {}\n", s.request);
+    if let Some(worth) = &s.worth {
+        let _ = writeln!(
+            out,
+            "值不值得重写（{}：{}）：\n\n- 维护：{}。{}\n- 效率：{}。{}",
+            worth.value().label(),
+            worth.because(),
+            worth.maintenance.label(),
+            worth.maintenance_evidence,
+            worth.efficiency.label(),
+            worth.efficiency_evidence
+        );
+        for alternative in &worth.alternatives {
+            let _ = writeln!(out, "- 现成的更快实现：{alternative}");
+        }
+        if !worth.note.is_empty() {
+            let _ = writeln!(out, "- 备注：{}", worth.note);
+        }
+        let _ = writeln!(out);
+        match &s.gate {
+            Gate::Hold => {
+                let _ = writeln!(
+                    out,
+                    "流程停在这里，没有起草契约之后的任何工作。这个结论由工具按上面的事实推出：值得重写的是效率低的，或者没人维护的。{}。\n",
+                    worth::how_to_decide()
+                );
+            }
+            Gate::Proceed(ruling) | Gate::Stopped(ruling) => {
+                let _ = writeln!(
+                    out,
+                    "{}（{}）{}\n",
+                    s.gate.label(),
+                    ruling.at,
+                    if ruling.note.is_empty() { String::new() } else { format!("：{}", ruling.note) }
+                );
+            }
+            Gate::Go | Gate::NotAssessed => {}
+        }
+    } else if s.rationale.is_empty() {
+        let _ = writeln!(out, "为什么重写：没有评估（参考软件效率低在哪、维护状况如何；veriport worth set）。\n");
+    } else {
+        let or_blank = |text: &str| if text.is_empty() { "未写明".to_string() } else { text.to_string() };
+        let _ = writeln!(
+            out,
+            "为什么重写（{}）：\n\n- 效率：{}\n- 维护：{}\n",
+            s.rationale.value_label(),
+            or_blank(&s.rationale.efficiency),
+            or_blank(&s.rationale.maintenance)
+        );
+    }
+    }
+    let _ = writeln!(out, "**结论：{}**\n", s.verdict.label());
+    let _ = writeln!(
+        out,
+        "这个结论只回答一件事：Rust 实现是否与参考软件一致。参考软件自身对不对、下一步改不改，见后面的“参考软件自身的问题”和“复现之后的建议”两节，由研究者决定。{}\n",
+        match s.reference_issues_pending() {
+            0 => String::new(),
+            pending => format!("**其中有 {pending} 条参考软件自身的问题等研究者决定。**"),
+        }
+    );
+
+    let _ = writeln!(
+        out,
+        "这个结论有多大份量，取决于验收清单有多厚：{}{}。见“验收清单的厚度”一节。\n",
+        s.thickness.brief(),
+        match s.thickness.escaped() {
+            0 => String::new(),
+            escaped => format!("；清单之外才发现的差异 {escaped} 条"),
+        }
+    );
+    let waiting = s.awaiting_ruling();
+    if !waiting.is_empty() {
+        let ids: Vec<&str> = waiting.iter().map(|finding| finding.id.as_str()).collect();
+        let _ = writeln!(
+            out,
+            "**有 {} 条发现被归为“可接受的差异”或“参考实现的缺陷”，但没有研究者的裁决，按未分类计：{}。** 裁决只能由研究者本人在终端运行 `veriport decide <编号> --decision acceptable|reference-defect|bug --by 姓名` 记录，记录文件里的 `decided_by` 不算。\n",
+            waiting.len(),
+            ids.join("、")
+        );
+    }
+
+    let _ = writeln!(out, "| 指标 | 当前 | 要求 |\n|---|---|---|");
+    let _ = writeln!(
+        out,
+        "| 留出数据一致率 | {} | ≥ {} |",
+        s.concordance_text(),
+        percent(s.acceptance.holdout_concordance)
+    );
+    let _ = writeln!(out, "| 未解决的 bug | {} | ≤ {} |", s.open_bugs, s.acceptance.max_open_bugs);
+    let _ = writeln!(out, "| 未分类的差异 | {} | ≤ {} |", s.untriaged, s.acceptance.max_untriaged);
+    let _ = writeln!(out, "| 参数覆盖 | {} | — |", s.coverage_text());
+    let _ = writeln!(
+        out,
+        "| 交叉检验 | {} | {} |",
+        s.crosscheck_text(),
+        if s.acceptance.require_crosscheck { "必须针对当前代码做过" } else { "—" }
+    );
+    let _ = writeln!(
+        out,
+        "| 验收清单的厚度 | {} | {} |",
+        s.thickness.brief(),
+        if s.acceptance.thickness.is_empty() { "契约没有规定下限" } else { "见“验收清单的厚度”一节" }
+    );
+    let _ = writeln!(out, "| 参考软件自身的问题 | {} | 由研究者决定 |", s.reference_issues_text());
+    let _ = writeln!(out, "| 用时（相对参考软件） | {} | ≤ {} |", s.time_text(), ratio(s.acceptance.time_ratio));
+    let _ = writeln!(
+        out,
+        "| 峰值内存（相对参考软件） | {} | ≤ {} |\n",
+        s.memory_text(),
+        ratio(s.acceptance.memory_ratio)
+    );
+    match s.performance.text() {
+        Some(text) => {
+            let _ = writeln!(out, "用时和内存的比较条件（契约）：{text}。实际测量在评估方的机器上进行。");
+        }
+        None => {
+            let _ = writeln!(out, "契约没有写明用时和内存的比较条件（目标平台、线程数、数据集）。");
+        }
+    }
+    if !s.performance.allowed_result_changes.is_empty() {
+        let _ = writeln!(out, "契约允许的、会改变结果的优化：{}。", s.performance.allowed_result_changes.join("；"));
+    }
+    out.push('\n');
+
+    if !s.blockers.is_empty() {
+        let _ = writeln!(out, "## 未达标的原因\n");
+        for blocker in &s.blockers {
+            let _ = writeln!(out, "- {blocker}");
+        }
+        out.push('\n');
+    }
+
+    let _ = writeln!(out, "## 五层验证\n");
+    match &s.evaluation {
+        None => {
+            let _ = writeln!(out, "还没有评估结果。\n");
+        }
+        Some(evaluation) => {
+            let outcome = &evaluation.outcome;
+            let _ = writeln!(
+                out,
+                "{}。评估时间 {}，运行用例 {} 个，评估方封存的证据文件 {} 个。{}\n",
+                evaluation.kind(),
+                evaluation.evaluated_at,
+                outcome.cases_run,
+                evaluation.evidence_sealed,
+                if evaluation.stale { "**代码在这次评估之后有改动，以下结果已过期。**" } else { "" }
+            );
+            let _ = writeln!(out, "| 层次 | 通过 / 检查项 | 回答的问题 |\n|---|---|---|");
+            for layer in Layer::ALL {
+                let (passed, total) = outcome.tally(layer);
+                let _ = writeln!(out, "| {} | {passed} / {total} | {} |", layer.label(), layer_note(layer));
+            }
+            if outcome.holdout_skipped > 0 {
+                let _ = writeln!(
+                    out,
+                    "\n有 {} 个留出用例没有运行：这次评估的环境里没有留出数据。",
+                    outcome.holdout_skipped
+                );
+            }
+            out.push('\n');
+            let failed = outcome.failed();
+            if !failed.is_empty() {
+                let _ = writeln!(out, "未通过的检查：\n");
+                let _ = writeln!(out, "| 用例 | 层次 | 检查 | 一致 / 总数 | 首个分歧阶段 | 说明 |\n|---|---|---|---|---|---|");
+                for result in failed {
+                    let counts = if result.total == 0 {
+                        String::new()
+                    } else {
+                        format!("{} / {}", result.matched, result.total)
+                    };
+                    let _ = writeln!(
+                        out,
+                        "| {} | {} | {} | {} | {} | {} |",
+                        cell(&result.case),
+                        result.layer.label(),
+                        cell(&result.name),
+                        cell(&counts),
+                        cell(&result.stage),
+                        cell(&result.detail)
+                    );
+                }
+                out.push('\n');
+            }
+        }
+    }
+
+    render_thickness(&mut out, s);
+
+    let _ = writeln!(out, "## 里程碑（{} / {}）\n", s.milestones_passed, s.milestones.len());
+    if s.milestones.is_empty() {
+        let _ = writeln!(out, "尚未定义。\n");
+    } else {
+        let _ = writeln!(out, "| 编号 | 内容 | 参考结果来源 | 状态 |\n|---|---|---|---|");
+        for row in &s.milestones {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} |",
+                cell(&row.milestone.id),
+                cell(&row.milestone.title),
+                cell(&row.milestone.oracle),
+                status_label(&row.status)
+            );
+        }
+        out.push('\n');
+    }
+
+    for class in Class::ALL {
+        let items = s.in_class(class);
+        let _ = writeln!(out, "## {}（{}）\n", class.label(), items.len());
+        let _ = writeln!(out, "{}\n", class_note(class));
+        if class == Class::Uncovered && !s.excluded.is_empty() {
+            let _ = writeln!(out, "契约明确排除的功能：{}。\n", s.excluded.join("、"));
+        }
+        if items.is_empty() {
+            let _ = writeln!(out, "无。\n");
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "| 编号 | 标题 | 严重程度 | 阶段 | 影响记录 | 改变下游结果 | 状态 | 依据 |\n|---|---|---|---|---|---|---|---|"
+        );
+        for finding in items {
+            let basis = if finding.problems.is_empty() {
+                // 裁决人只显示工具核对过的：研究者用 veriport decide 记下的，或者 auto。
+                let by = match (&finding.ruling, finding.decided_by.as_str()) {
+                    (Some(ruling), by) if !by.is_empty() => format!("研究者 {} 裁决（{}）", ruling.by, ruling.at),
+                    (_, "auto") => "参考软件自身不确定（auto）".to_string(),
+                    _ => String::new(),
+                };
+                match (by.as_str(), finding.evidence.as_str()) {
+                    ("", "") => String::new(),
+                    ("", evidence) => evidence.to_string(),
+                    (by, "") => by.to_string(),
+                    (by, evidence) => format!("{by}：{evidence}"),
+                }
+            } else {
+                format!("记录不合规：{}", finding.problems.join("；"))
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} | {} | {} |",
+                cell(&finding.id),
+                cell(&finding.title),
+                cell(&finding.severity),
+                cell(&finding.stage),
+                finding.impact(),
+                cell(&finding.downstream),
+                finding.status.label(),
+                cell(&basis)
+            );
+        }
+        out.push('\n');
+    }
+
+    render_reference_issues(&mut out, s);
+    render_performance(&mut out, s);
+    render_advice(&mut out, s);
+
+    let _ = writeln!(out, "## 验收标准的完整性\n");
+    match &s.check.approved {
+        Some((by, at)) => {
+            let _ = writeln!(out, "- 契约由 {by} 于 {at} 批准。");
+        }
+        None => {
+            let _ = writeln!(out, "- 契约尚未批准。");
+        }
+    }
+    let _ = writeln!(out, "- 已封存的验收文件：{} 个。", s.check.sealed);
+    let _ = writeln!(out, "- 被修改：{} 个；被删除：{} 个；尚未封存：{} 个。", s.check.modified.len(), s.check.missing.len(), s.check.unsealed.len());
+    let _ = writeln!(out, "- 已修复的 bug：{} 个；迭代轮数：{}。", s.fixed_bugs, s.iteration);
+    let _ = writeln!(
+        out,
+        "\n生成时间：{}。本文件由 `veriport report` 生成，不要手工编辑。",
+        chrono::Local::now().format("%Y-%m-%d %H:%M")
+    );
+    out
+}
+
+/// 验收清单的厚度：通过的是一份多厚的清单。
+fn render_thickness(out: &mut String, s: &Summary) {
+    let _ = writeln!(out, "## 验收清单的厚度\n");
+    let _ = writeln!(
+        out,
+        "“满足契约”只说明实现通过了清单里的每一项，清单薄，这句话就轻。下面的数字由工具从已封存的清单、采信的评估和交叉检验记录里数出来，Agent 不能填写。数量不等于质量（清单可以靠重复的用例变厚），所以最后一行最要紧：五层验证没拦住、靠交叉检验或别的途径才发现的差异有多少条。\n"
+    );
+    let floors = &s.acceptance.thickness;
+    let _ = writeln!(out, "| 指标 | 当前 | 契约下限 |\n|---|---|---|");
+    for (name, value, floor) in s.thickness.rows(floors) {
+        let _ = writeln!(out, "| {name} | {value} | {floor} |");
+    }
+    out.push('\n');
+    if floors.is_empty() {
+        let _ = writeln!(
+            out,
+            "契约没有规定下限（`acceptance.thickness`），所以这一节不影响结论，只供比较：同一个参考软件的另一次移植，清单厚多少、薄多少，用 `veriport thickness --against <另一个项目>` 并排看。\n"
+        );
+    }
+    if s.thickness.shared_probes == 0 {
+        let _ = writeln!(
+            out,
+            "没有用到探测库：别的移植在同一个参考软件上积累的输入（`veriport corpus status`）一份也没有导入。\n"
+        );
+    }
+}
+
+fn megabytes(bytes: u64) -> String {
+    if bytes == 0 {
+        "—".to_string()
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    }
+}
+
+fn seconds(value: f64) -> String {
+    if value >= 10.0 {
+        format!("{value:.1} 秒")
+    } else {
+        format!("{value:.3} 秒")
+    }
+}
+
+fn series_row(out: &mut String, bench: &str, series: &bench::Series, against: Option<f64>) {
+    if !series.ok() {
+        let _ = writeln!(out, "| {} | {} | 没有跑完：{} | — | — | — | — | — |", cell(bench), cell(&series.name), cell(&series.failed));
+        return;
+    }
+    let counters = &series.counters;
+    let percent = |rate: Option<f64>| rate.map_or("—".to_string(), |rate| format!("{:.1}%", rate * 100.0));
+    let _ = writeln!(
+        out,
+        "| {} | {} | {}（中位 {}，{} 次） | {} | {} | {} | {} | {} |",
+        cell(bench),
+        cell(&series.name),
+        seconds(series.seconds_min),
+        seconds(series.seconds_median),
+        series.runs,
+        against.map_or("—".to_string(), |base| ratio(series.seconds_min / base)),
+        megabytes(series.peak_rss_bytes),
+        counters.ipc().map_or("—".to_string(), |ipc| format!("{ipc:.2}")),
+        percent(counters.cache_miss_rate()),
+        percent(counters.branch_miss_rate()),
+    );
+}
+
+/// 性能证据：基准、阶段用时、与上一版代码的变化。
+fn render_performance(out: &mut String, s: &Summary) {
+    let _ = writeln!(out, "## 性能证据\n");
+    let _ = writeln!(
+        out,
+        "这一节说明时间花在哪、与谁比、改动之后有没有变化，来自 `veriport bench`。它是本机测量，不签名，不影响上面的结论；计入结论的用时和内存倍数由评估器测量。\n"
+    );
+    let Some(evidence) = &s.bench else {
+        let _ = writeln!(out, "还没有基准记录。\n");
+        return;
+    };
+    let _ = writeln!(out, "测量机器：{}。", evidence.machine.label());
+    let _ = writeln!(
+        out,
+        "硬件计数器：{}。\n",
+        if evidence.machine.counters.is_empty() { "这台机器上拿不到" } else { evidence.machine.counters.as_str() }
+    );
+    let _ = writeln!(
+        out,
+        "| 基准 | 谁 | 最短用时 | 相对参考软件 | 峰值内存 | IPC | 缓存未命中率 | 分支预测失败率 |\n|---|---|---|---|---|---|---|---|"
+    );
+    for (bench, stale) in &evidence.benches {
+        let mut name = bench.id.clone();
+        if !bench.kernel.is_empty() {
+            name.push_str(&format!("（内核 {}）", bench.kernel));
+        }
+        if bench.threads != 1 {
+            name.push_str(&format!("，{} 线程", bench.threads));
+        }
+        match bench.verified {
+            Some(true) => name.push_str("，输出已校验"),
+            Some(false) => name.push_str("，**输出校验未通过**"),
+            None => name.push_str("，输出未校验"),
+        }
+        if *stale {
+            name.push_str("，**旧代码的结果**");
+        }
+        let reference = bench.reference().map(|series| series.seconds_min);
+        series_row(out, &name, &bench.candidate, reference);
+        for baseline in &bench.baselines {
+            series_row(out, "", baseline, if baseline.reference { None } else { reference });
+        }
+    }
+    out.push('\n');
+
+    let staged: Vec<_> = evidence.benches.iter().filter(|(bench, _)| !bench.candidate.stages.is_empty()).collect();
+    if !staged.is_empty() {
+        let _ = writeln!(out, "各阶段用时（实现；多线程时各线程相加）：\n");
+        let _ = writeln!(out, "| 基准 | 阶段 | 用时 | 占各阶段之和 | 参考软件同一阶段 |\n|---|---|---|---|---|");
+        for (bench, _) in staged {
+            let total: f64 = bench.candidate.stages.iter().map(|stage| stage.seconds).sum();
+            for stage in &bench.candidate.stages {
+                let theirs = bench
+                    .reference()
+                    .and_then(|series| series.stages.iter().find(|other| other.name == stage.name))
+                    .map_or("—".to_string(), |other| seconds(other.seconds));
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {:.0}% | {} |",
+                    cell(&bench.id),
+                    cell(&stage.name),
+                    seconds(stage.seconds),
+                    if total > 0.0 { stage.seconds / total * 100.0 } else { 0.0 },
+                    theirs
+                );
+            }
+        }
+        out.push('\n');
+    }
+
+    if !evidence.changes.is_empty() {
+        let _ = writeln!(out, "与上一版代码相比（同一台机器）：\n");
+        let _ = writeln!(out, "| 基准 | 之前 | 现在 | 用时变为 | IPC |\n|---|---|---|---|---|");
+        for change in &evidence.changes {
+            let ipc = match (change.ipc_before, change.ipc_after) {
+                (Some(before), Some(after)) => format!("{before:.2} → {after:.2}"),
+                _ => "—".to_string(),
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} |",
+                cell(&change.id),
+                seconds(change.before),
+                seconds(change.after),
+                ratio(change.factor()),
+                ipc
+            );
+        }
+        out.push('\n');
+    }
+}
+
+/// 参考软件自身的问题：现象、证据、影响，以及研究者的决定。
+fn render_reference_issues(out: &mut String, s: &Summary) {
+    let _ = writeln!(out, "## 参考软件自身的问题（{}）\n", s.reference_issues.len());
+    let _ = writeln!(
+        out,
+        "这次移植的目标是与参考软件逐字节一致。参考软件里疑似的 bug、写死的假设、与自己文档不符的行为，也因此被原样搬了过来。它们不是移植的错误，不影响上面的结论；但“与参考软件一致”不等于“结果正确”。下面每一条是保持一致还是改正，只能由研究者决定，Agent 不能替研究者做。\n"
+    );
+    if s.reference_issues.is_empty() {
+        let _ = writeln!(
+            out,
+            "还没有记录。这不说明参考软件没有问题，只说明没有人把它们记下来（`veriport issue new`）。{}\n",
+            if s.pending_decisions > 0 {
+                format!("`decisions/queue.md` 里有 {} 条待裁决事项，其中可能有属于这一类的。", s.pending_decisions)
+            } else {
+                String::new()
+            }
+        );
+        return;
+    }
+    let pending = s.reference_issues_pending();
+    if pending > 0 {
+        let _ = writeln!(out, "**有 {pending} 条等研究者决定。**\n");
+    }
+    let rank = |issue: &Issue| match issue.affects_label() {
+        "是" => 0,
+        "不清楚" => 1,
+        _ => 2,
+    };
+    let mut ordered: Vec<&Issue> = s.reference_issues.iter().collect();
+    ordered.sort_by_key(|issue| (rank(issue), issue.id.clone()));
+    let count = |label: &str| ordered.iter().filter(|issue| issue.affects_label() == label).count();
+    let _ = writeln!(
+        out,
+        "按是否影响科学结果排列：影响 {} 条，不清楚 {} 条，不影响 {} 条。“相关”一栏是 `decisions/queue.md` 里同一件事的编号，两处说的是同一件事，不要重复计数。\n",
+        count("是"),
+        count("不清楚"),
+        count("否")
+    );
+    let _ = writeln!(
+        out,
+        "| 编号 | 影响科学结果 | 类型 | 现象 | 证据 | 影响 | 移植现在的处理 | 相关 | 决定 |\n|---|---|---|---|---|---|---|---|---|"
+    );
+    for issue in ordered {
+        let decision = if issue.pending() || issue.decided_by.is_empty() {
+            issue.decision_label().to_string()
+        } else {
+            format!("{}（{}）", issue.decision_label(), issue.decided_by)
+        };
+        let evidence = if issue.problems.is_empty() {
+            issue.evidence.clone()
+        } else {
+            format!("{}（记录不合规：{}）", issue.evidence, issue.problems.join("；"))
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            cell(&issue.id),
+            issue.affects_label(),
+            cell(issue.kind_label()),
+            cell(&issue.title),
+            cell(&evidence),
+            cell(&issue.impact),
+            issue.handling_label(),
+            if issue.related.is_empty() { "—".to_string() } else { cell(&issue.related) },
+            decision
+        );
+    }
+    let _ = writeln!(out, "\n每条的详细说明在 `{}/` 下的同名文件里。\n", refissue::ISSUES_DIR);
+}
+
+fn advice_table(out: &mut String, items: &[&Advice]) {
+    let _ = writeln!(out, "| 编号 | 类别 | 建议 | 预期收益 | 代价 | 依据 | 状态 |\n|---|---|---|---|---|---|---|");
+    for advice in items {
+        let status = if advice.decided_by.is_empty() {
+            advice.status_label().to_string()
+        } else {
+            format!("{}（{}）", advice.status_label(), advice.decided_by)
+        };
+        let basis = if advice.problems.is_empty() {
+            advice.basis.clone()
+        } else {
+            format!("{}（记录不合规：{}）", advice.basis, advice.problems.join("；"))
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} |",
+            cell(&advice.id),
+            cell(advice.kind_label()),
+            cell(&advice.title),
+            cell(&advice.gain),
+            cell(&advice.cost),
+            cell(&basis),
+            status
+        );
+    }
+    out.push('\n');
+}
+
+/// 复现之后的建议：工具根据证据给的提示，加上各角色写下的建议。
+fn render_advice(out: &mut String, s: &Summary) {
+    let _ = writeln!(out, "## 复现之后的建议\n");
+    let _ = writeln!(
+        out,
+        "上面各节回答“与参考软件是否一致”。这一节回答“一致之后，下一步值得做什么”。它不影响结论。建议分两类：不改变默认输出的不涉及科学上的取舍，但可能要扩大契约的范围（新增参数）；会改变输出的意味着不再与参考软件一致，只能由研究者决定。\n"
+    );
+    if !s.hints.is_empty() {
+        let _ = writeln!(out, "工具根据性能证据给出的提示：\n");
+        for hint in &s.hints {
+            let _ = writeln!(out, "- {hint}");
+        }
+        out.push('\n');
+    }
+    let open: Vec<&Advice> = s.advice.iter().filter(|advice| advice.open()).collect();
+    let safe: Vec<&Advice> = open.iter().copied().filter(|advice| advice.effect == Effect::Preserves).collect();
+    let changing: Vec<&Advice> = open.iter().copied().filter(|advice| advice.effect != Effect::Preserves).collect();
+    let _ = writeln!(out, "### 不改变结果（{}）\n", safe.len());
+    if safe.is_empty() {
+        let _ = writeln!(out, "无。\n");
+    } else {
+        advice_table(out, &safe);
+    }
+    let _ = writeln!(out, "### 会改变结果，需要研究者决定（{}）\n", changing.len());
+    if changing.is_empty() {
+        let _ = writeln!(out, "无。\n");
+    } else {
+        advice_table(out, &changing);
+    }
+    let closed: Vec<&Advice> = s.advice.iter().filter(|advice| !advice.open()).collect();
+    if !closed.is_empty() {
+        let _ = writeln!(out, "### 已完成或不采纳（{}）\n", closed.len());
+        advice_table(out, &closed);
+    }
+    if s.pending_decisions > 0 {
+        let _ = writeln!(
+            out,
+            "`decisions/queue.md` 里还有 {} 条待裁决事项没有研究者的决定，其中与上面的问题重叠的已在“相关”一栏标出。决定由研究者本人运行 `veriport decide Q<编号> --decision <选的选项> --by 姓名` 记录；写在文件里的不算。\n",
+            s.pending_decisions
+        );
+    }
+    if !s.decided_questions.is_empty() {
+        let _ = writeln!(out, "### 研究者已决定的待裁决事项（{}）\n", s.decided_questions.len());
+        let _ = writeln!(out, "| 编号 | 决定 | 决定人 | 时间 | 说明 |\n|---|---|---|---|---|");
+        for ruling in &s.decided_questions {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} |",
+                cell(&ruling.id),
+                cell(&ruling.decision),
+                cell(&ruling.by),
+                cell(&ruling.at),
+                cell(&ruling.note)
+            );
+        }
+        out.push('\n');
+    }
+}
+
+/// 生成报告并写入 `validation/REPORT.md`。
+pub fn write(project: &Project) -> Result<Summary> {
+    let summary = summarize(project)?;
+    let path = project.path(REPORT);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(&path, render(&summary)).with_context(|| format!("无法写入 {REPORT}"))?;
+    Ok(summary)
+}

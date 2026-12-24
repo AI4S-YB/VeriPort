@@ -1,0 +1,233 @@
+//! 验证清单：验证 Agent 用声明的方式写下“怎么运行、比什么、应当满足什么关系”，
+//! 由评估器执行。清单本身是验收证据，封存后只增不改，所以按文件拆分：
+//!
+//! - `tests/acceptance/candidate.yaml`：怎么构建和运行 Rust 实现，写一次。
+//! - `tests/acceptance/cases/*.yaml`：验证用例，每个里程碑新增文件。
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+
+pub const CANDIDATE_FILE: &str = "tests/acceptance/candidate.yaml";
+pub const CASES_DIR: &str = "tests/acceptance/cases";
+
+pub const PROPERTIES: [&str; 3] = ["deterministic", "thread-invariant", "conserved"];
+pub const TRANSFORMS: [&str; 4] = ["shuffle-fastq", "shuffle-lines", "gzip-multimember", "duplicate"];
+pub const EXPECTATIONS: [&str; 2] = ["same", "scaled"];
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Candidate {
+    /// 属于 Rust 实现的文件。提交给独立评估环境的只有这些文件，代码指纹也只算它们。
+    pub sources: Vec<String>,
+    /// 构建命令，在实现的根目录执行。留空表示不需要构建。
+    pub build: String,
+    /// 单元测试命令。留空表示跳过单元层。
+    pub unit: String,
+    /// 构建产物相对实现根目录的路径。
+    pub bin: String,
+}
+
+impl Default for Candidate {
+    fn default() -> Self {
+        Self {
+            sources: ["src/**", "Cargo.toml", "Cargo.lock", "build.rs", "vendor/**", "tests/unit/**"]
+                .map(String::from)
+                .to_vec(),
+            build: "cargo build --release".to_string(),
+            unit: "cargo test --release".to_string(),
+            bin: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Compare {
+    /// 逐行完全一致。
+    #[default]
+    Exact,
+    /// 行的集合一致，顺序不限。用于输出顺序本身不确定的文件。
+    Sorted,
+    /// 逐行逐列比较，数值列允许 `tolerance` 以内的相对误差。
+    Numeric,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct OutputSpec {
+    /// 输出文件相对 `{out}` 的路径。
+    pub path: String,
+    /// 参考软件的输出，相对项目根目录。
+    pub oracle: String,
+    pub compare: Compare,
+    pub tolerance: f64,
+    /// 以这些前缀开头的行不参与比较，例如 SAM 的 `@PG`。
+    pub ignore_prefixes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Metamorphic {
+    /// 对输入做的变换，见 [`TRANSFORMS`]。
+    pub transform: String,
+    /// 被变换的输入文件，相对用例的输入目录。
+    pub file: String,
+    /// 变换后的输出与原输出应满足的关系：`same`（按各输出的比较方式一致）或 `scaled`。
+    pub expect: String,
+    /// `scaled` 的倍数。
+    pub factor: f64,
+    /// `scaled` 只作用于第一列是这些键的行，其余行必须不变。留空表示所有数值列都按倍数变化。
+    pub keys: Vec<String>,
+    /// `gzip-multimember` 拆成几个压缩块。
+    pub parts: usize,
+    pub seed: u64,
+}
+
+impl Default for Metamorphic {
+    fn default() -> Self {
+        Self {
+            transform: String::new(),
+            file: String::new(),
+            expect: "same".to_string(),
+            factor: 2.0,
+            keys: Vec::new(),
+            parts: 3,
+            seed: 20261223,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Case {
+    pub id: String,
+    pub milestone: String,
+    /// 输入数据目录，相对项目根目录。位于 `holdout/` 下的用例属于留出层。
+    pub input: String,
+    /// 运行命令模板。可用占位符：`{bin}` `{input}` `{out}` `{threads}`。
+    pub run: String,
+    pub threads: u32,
+    /// 期望的退出码，默认 0。参考软件在这份输入上以非零退出时，实现也应当如此。
+    pub exit_code: i32,
+    pub outputs: Vec<OutputSpec>,
+    /// 参考软件的阶段计数文件。填写后，评估器会逐阶段核对并报告第一个出现分歧的阶段。
+    pub stages: String,
+    /// 采集参考结果时记录的 `RUN.json`，用来计算用时和内存的相对倍数。
+    pub reference_run: String,
+    /// 见 [`PROPERTIES`]。
+    pub properties: Vec<String>,
+    pub metamorphic: Vec<Metamorphic>,
+}
+
+impl Default for Case {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            milestone: String::new(),
+            input: String::new(),
+            run: String::new(),
+            threads: 1,
+            exit_code: 0,
+            outputs: Vec::new(),
+            stages: String::new(),
+            reference_run: String::new(),
+            properties: Vec::new(),
+            metamorphic: Vec::new(),
+        }
+    }
+}
+
+impl Case {
+    pub fn is_holdout(&self) -> bool {
+        self.input == "holdout" || self.input.starts_with("holdout/")
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CaseFile {
+    cases: Vec<Case>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Checks {
+    pub candidate: Candidate,
+    pub cases: Vec<Case>,
+}
+
+/// 读取项目中的全部验证清单。还没有清单时返回空清单。
+pub fn load(root: &Path) -> Result<Checks> {
+    let candidate_path = root.join(CANDIDATE_FILE);
+    let candidate = match fs::read_to_string(&candidate_path) {
+        Ok(text) => serde_yaml_ng::from_str(&text).with_context(|| format!("{CANDIDATE_FILE} 格式错误"))?,
+        Err(_) => Candidate::default(),
+    };
+
+    let mut files = Vec::new();
+    if let Ok(entries) = fs::read_dir(root.join(CASES_DIR)) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_yaml = matches!(path.extension().and_then(|e| e.to_str()), Some("yaml" | "yml"));
+            if path.is_file() && is_yaml {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+
+    let mut cases = Vec::new();
+    for path in files {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = fs::read_to_string(&path).with_context(|| format!("无法读取 {CASES_DIR}/{name}"))?;
+        let file: CaseFile =
+            serde_yaml_ng::from_str(&text).with_context(|| format!("{CASES_DIR}/{name} 格式错误"))?;
+        cases.extend(file.cases);
+    }
+
+    let checks = Checks { candidate, cases };
+    validate(&checks)?;
+    Ok(checks)
+}
+
+fn validate(checks: &Checks) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for case in &checks.cases {
+        let id = &case.id;
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            bail!("用例编号“{id}”无效：只能包含字母、数字、连字符和下划线");
+        }
+        if !seen.insert(id.clone()) {
+            bail!("用例编号 {id} 重复");
+        }
+        if case.input.is_empty() || case.run.is_empty() {
+            bail!("用例 {id} 缺少 input 或 run");
+        }
+        if case.outputs.is_empty() {
+            bail!("用例 {id} 没有声明任何要比对的输出");
+        }
+        for output in &case.outputs {
+            if output.path.is_empty() || output.oracle.is_empty() {
+                bail!("用例 {id} 的输出缺少 path 或 oracle");
+            }
+        }
+        if let Some(unknown) = case.properties.iter().find(|p| !PROPERTIES.contains(&p.as_str())) {
+            bail!("用例 {id}：未知性质 {unknown}，可选：{}", PROPERTIES.join("、"));
+        }
+        for m in &case.metamorphic {
+            if !TRANSFORMS.contains(&m.transform.as_str()) {
+                bail!("用例 {id}：未知变换 {}，可选：{}", m.transform, TRANSFORMS.join("、"));
+            }
+            if !EXPECTATIONS.contains(&m.expect.as_str()) {
+                bail!("用例 {id}：未知关系 {}，可选：{}", m.expect, EXPECTATIONS.join("、"));
+            }
+            if m.file.is_empty() {
+                bail!("用例 {id}：变换 {} 没有指定 file", m.transform);
+            }
+        }
+    }
+    Ok(())
+}

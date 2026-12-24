@@ -1,0 +1,699 @@
+//! 评估器：按验证清单构建并运行 Rust 实现，在五个层次上与参考结果核对。
+//!
+//! 评估器是确定性的程序，不是 Agent。度量结果由它产生，Agent 不能自己填写。
+//! 它既可以在开发机上就地运行（本地评估），也可以在另一台机器上对提交来的源码运行（独立评估）。
+
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::time::Instant;
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::checks::{self, Case, Checks, Compare, Metamorphic};
+use crate::compare::{self, Comparison};
+use crate::sandbox::{self, Policy, Sandbox};
+use crate::stages;
+use crate::transform;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Layer {
+    Unit,
+    Differential,
+    Property,
+    Metamorphic,
+    Holdout,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 5] =
+        [Layer::Unit, Layer::Differential, Layer::Property, Layer::Metamorphic, Layer::Holdout];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Layer::Unit => "单元",
+            Layer::Differential => "差分",
+            Layer::Property => "属性",
+            Layer::Metamorphic => "变形",
+            Layer::Holdout => "留出数据",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Layer::Unit => "unit",
+            Layer::Differential => "differential",
+            Layer::Property => "property",
+            Layer::Metamorphic => "metamorphic",
+            Layer::Holdout => "holdout",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckResult {
+    pub case: String,
+    pub milestone: String,
+    pub layer: Layer,
+    /// 这一项检查的名字：输出文件、性质或变换。
+    pub name: String,
+    pub passed: bool,
+    pub matched: u64,
+    pub total: u64,
+    /// 第一个出现分歧的处理阶段（能定位时）。
+    pub stage: String,
+    /// 给实现 Agent 看的说明。留出数据上的检查不带任何数据内容。
+    pub detail: String,
+}
+
+impl CheckResult {
+    /// 同一项检查在多次评估之间保持不变的标识，用来对应发现记录。
+    pub fn key(&self) -> String {
+        format!("{}/{}/{}", self.case, self.layer.key(), self.name)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EvalMetrics {
+    pub dev_concordance: Option<f64>,
+    pub dev_records: u64,
+    pub holdout_concordance: Option<f64>,
+    pub holdout_records: u64,
+    /// 实现用时 / 参考软件用时，只统计记录了参考用时的用例。
+    pub time_ratio: Option<f64>,
+    pub memory_ratio: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EvalOutcome {
+    pub build_ok: bool,
+    pub results: Vec<CheckResult>,
+    pub metrics: EvalMetrics,
+    pub cases_run: usize,
+    /// 因为本地没有留出数据或没有要求运行而跳过的留出用例数。
+    pub holdout_skipped: usize,
+    pub sandbox: String,
+}
+
+impl EvalOutcome {
+    pub fn failed(&self) -> Vec<&CheckResult> {
+        self.results.iter().filter(|result| !result.passed).collect()
+    }
+
+    /// 某一层通过的项数和总项数。
+    pub fn tally(&self, layer: Layer) -> (usize, usize) {
+        let in_layer = self.results.iter().filter(|result| result.layer == layer);
+        (in_layer.clone().filter(|result| result.passed).count(), in_layer.count())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EvalOptions {
+    /// 保存验收证据（清单、参考结果、留出数据）的项目目录。
+    pub evidence: PathBuf,
+    /// Rust 实现的根目录。本地评估时与 `evidence` 相同。
+    pub candidate: PathBuf,
+    pub include_holdout: bool,
+    /// `auto`、`none`、`sandbox-exec` 或 `bwrap`。
+    pub sandbox: String,
+    pub keep_work: bool,
+}
+
+/// 采集参考结果时的运行记录，保存为 `RUN.json`。
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReferenceRun {
+    pub command: String,
+    pub captured_at: String,
+    pub seconds: Option<f64>,
+    pub peak_rss_bytes: Option<u64>,
+    pub exit_code: Option<i32>,
+}
+
+/// 标准输出、标准错误和退出码在输出目录里的文件名。参考软件和被评估的程序两边都这样保存，
+/// 所以验证清单可以像比对普通输出文件一样比对它们。
+pub const STDOUT_FILE: &str = "stdout.txt";
+pub const STDERR_FILE: &str = "stderr.txt";
+pub const EXIT_CODE_FILE: &str = "exit_code.txt";
+
+/// 运行参考软件并保存它的输出，作为参考结果。
+///
+/// `command` 里的 `{input}` 和 `{out}` 会替换成绝对路径；`VERIPORT_TRACE` 指向 `{out}/stages.json`，
+/// 加了转储语句的参考软件可以把阶段计数写到那里。标准输出、标准错误和退出码分别存为
+/// `{out}/stdout.txt`、`stderr.txt`、`exit_code.txt`，用时和峰值内存记入 `{out}/RUN.json`。
+/// 退出码与 `expect_exit` 不符时不保存任何结果。
+/// 输出目录必须是新的：参考结果一经采集就不能覆盖。
+pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: i32) -> Result<ReferenceRun> {
+    let input_dir = root.join(input);
+    if !input_dir.is_dir() {
+        bail!("输入目录不存在：{input}");
+    }
+    let out_dir = root.join(out);
+    if out_dir.exists() {
+        bail!("{out} 已存在：参考结果不能覆盖，换一个目录");
+    }
+    fs::create_dir_all(&out_dir)?;
+    let (input_dir, out_dir) = (fs::canonicalize(input_dir)?, fs::canonicalize(out_dir)?);
+    let script = command.replace("{input}", &sh_quote(&input_dir)).replace("{out}", &sh_quote(&out_dir));
+    let started = Instant::now();
+    let child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(root)
+        .env(veriport_trace_env(), out_dir.join("stages.json"))
+        .stdin(Stdio::null())
+        .stdout(File::create(out_dir.join(STDOUT_FILE))?)
+        .stderr(File::create(out_dir.join(STDERR_FILE))?)
+        .spawn()
+        .with_context(|| format!("无法执行：{script}"))?;
+    let (code, peak_rss) = wait_with_usage(child)?;
+    let seconds = started.elapsed().as_secs_f64();
+    if code != Some(expect_exit) {
+        let stderr = tail(&out_dir.join(STDERR_FILE), 400);
+        let _ = fs::remove_dir_all(&out_dir);
+        bail!(
+            "参考软件{}，期望退出码 {expect_exit}，没有保存任何结果{}",
+            code.map_or("被信号终止".to_string(), |c| format!("以退出码 {c} 结束")),
+            if stderr.is_empty() { String::new() } else { format!("：{stderr}") }
+        );
+    }
+    fs::write(out_dir.join(EXIT_CODE_FILE), format!("{expect_exit}\n"))?;
+    let record = ReferenceRun {
+        command: command.to_string(),
+        captured_at: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+        seconds: Some(seconds),
+        peak_rss_bytes: (peak_rss > 0).then_some(peak_rss),
+        exit_code: code,
+    };
+    fs::write(out_dir.join("RUN.json"), serde_json::to_string_pretty(&record)? + "\n")?;
+    Ok(record)
+}
+
+struct Run {
+    ok: bool,
+    code: Option<i32>,
+    seconds: f64,
+    peak_rss: u64,
+    stderr: String,
+}
+
+impl Run {
+    fn failure(&self) -> String {
+        let code = self.code.map_or("被信号终止".to_string(), |code| format!("退出码 {code}"));
+        format!("运行失败（{code}）{}", if self.stderr.is_empty() { String::new() } else { format!("：{}", self.stderr) })
+    }
+}
+
+/// 一次运行留下的东西。
+struct Variant {
+    run: Run,
+    out: PathBuf,
+    trace: PathBuf,
+}
+
+#[cfg(unix)]
+fn wait_with_usage(child: Child) -> Result<(Option<i32>, u64)> {
+    let pid = child.id() as libc::pid_t;
+    let mut status: libc::c_int = 0;
+    // SAFETY: rusage 是纯数据结构，全零是合法的初始值；wait4 只写入我们传入的两个指针。
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    let reaped = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
+    if reaped < 0 {
+        bail!("等待子进程失败：{}", std::io::Error::last_os_error());
+    }
+    let code = libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));
+    // ru_maxrss 在 macOS 上以字节计，在 Linux 上以 KB 计。
+    let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
+    Ok((code, usage.ru_maxrss.max(0) as u64 * unit))
+}
+
+#[cfg(not(unix))]
+fn wait_with_usage(mut child: Child) -> Result<(Option<i32>, u64)> {
+    Ok((child.wait()?.code(), 0))
+}
+
+pub(crate) fn sh_quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
+pub(crate) fn tail(path: &Path, limit: usize) -> String {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let text = text.trim();
+    let count = text.chars().count();
+    let clipped: String = text.chars().skip(count.saturating_sub(limit)).collect();
+    clipped.replace('\n', " ⏎ ")
+}
+
+/// 把目录树复制到 `target`。`skip` 是相对路径，对应的文件不复制。
+/// 不用硬链接：那样被评估的程序改写输入文件时会改到证据本身。在支持写时复制的文件系统上复制几乎没有开销。
+pub(crate) fn stage_tree(source: &Path, target: &Path, skip: Option<&Path>) -> Result<()> {
+    fn visit(root: &Path, dir: &Path, target: &Path, skip: Option<&Path>) -> Result<()> {
+        fs::create_dir_all(target.join(dir.strip_prefix(root).unwrap_or(Path::new(""))))?;
+        for entry in fs::read_dir(dir).with_context(|| format!("无法读取 {}", dir.display()))? {
+            let path = entry?.path();
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            if path.is_dir() {
+                visit(root, &path, target, skip)?;
+            } else if skip != Some(rel.as_path()) {
+                fs::copy(&path, target.join(&rel)).with_context(|| format!("无法复制 {}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+    if !source.is_dir() {
+        bail!("输入目录不存在：{}", source.display());
+    }
+    visit(source, source, target, skip)
+}
+
+/// 被评估的程序能碰什么：读不到参考结果和留出数据，改不了验收证据，只能写工作目录。
+pub(crate) fn evidence_policy(roots: &[&Path], work: &Path, network: bool) -> Policy {
+    let mut policy = Policy { writable: vec![work.to_path_buf()], network, ..Default::default() };
+    for root in roots {
+        policy.deny_read.extend(["tests/oracle", "holdout"].map(|rel| root.join(rel)));
+        policy.read_only.extend(
+            ["tests/oracle", "tests/acceptance", "tests/fixtures", "holdout", "veriport", "validation", "specs"]
+                .map(|rel| root.join(rel)),
+        );
+    }
+    policy
+}
+
+struct Runner<'a> {
+    checks: &'a Checks,
+    evidence: PathBuf,
+    candidate: PathBuf,
+    work: PathBuf,
+    sandbox: Sandbox,
+}
+
+impl Runner<'_> {
+    fn policy(&self, network: bool) -> Policy {
+        evidence_policy(&[&self.evidence], &self.work, network)
+    }
+
+    fn exec(&self, script: &str, network: bool, envs: &[(&str, &OsStr)], logs: &Path) -> Result<Run> {
+        fs::create_dir_all(logs)?;
+        let stderr_log = logs.join("stderr.log");
+        let mut command = sandbox::command(self.sandbox, &self.policy(network), script);
+        command
+            .current_dir(&self.candidate)
+            .stdin(Stdio::null())
+            .stdout(File::create(logs.join("stdout.log"))?)
+            .stderr(File::create(&stderr_log)?);
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let started = Instant::now();
+        let child = command.spawn().with_context(|| format!("无法执行：{script}"))?;
+        let (code, peak_rss) = wait_with_usage(child)?;
+        Ok(Run {
+            ok: code == Some(0),
+            code,
+            seconds: started.elapsed().as_secs_f64(),
+            peak_rss,
+            stderr: tail(&stderr_log, 400),
+        })
+    }
+
+    fn run_case(&self, case: &Case, label: &str, input: &Path, threads: u32) -> Result<Variant> {
+        let dir = self.work.join(&case.id).join(label);
+        let out = dir.join("out");
+        fs::create_dir_all(&out)?;
+        let trace = dir.join("trace.json");
+        let script = case
+            .run
+            .replace("{bin}", &sh_quote(&self.candidate.join(&self.checks.candidate.bin)))
+            .replace("{input}", &sh_quote(input))
+            .replace("{out}", &sh_quote(&out))
+            .replace("{threads}", &threads.to_string());
+        let mut run = self.exec(&script, false, &[(veriport_trace_env(), trace.as_os_str())], &dir)?;
+        // 与 capture 保存参考软件的方式一致，验证清单可以直接比对这三个文件。
+        let _ = fs::copy(dir.join("stdout.log"), out.join(STDOUT_FILE));
+        let _ = fs::copy(dir.join("stderr.log"), out.join(STDERR_FILE));
+        if let Some(code) = run.code {
+            fs::write(out.join(EXIT_CODE_FILE), format!("{code}\n"))?;
+        }
+        run.ok = run.code == Some(case.exit_code);
+        Ok(Variant { run, out, trace })
+    }
+
+    fn oracle_lines(&self, case: &Case, index: usize) -> Result<Vec<String>> {
+        let spec = &case.outputs[index];
+        let path = self.evidence.join(&spec.oracle);
+        let lines = compare::read_lines(&path)
+            .with_context(|| format!("用例 {} 的参考结果 {} 无法读取", case.id, spec.oracle))?;
+        Ok(compare::without_prefixes(lines, &spec.ignore_prefixes))
+    }
+
+    fn output_lines(&self, case: &Case, index: usize, out: &Path) -> Option<Vec<String>> {
+        let spec = &case.outputs[index];
+        let lines = compare::read_lines(&out.join(&spec.path)).ok()?;
+        Some(compare::without_prefixes(lines, &spec.ignore_prefixes))
+    }
+
+    /// 两次运行的全部输出两两比较，合并成一个结果。
+    fn compare_runs(
+        &self,
+        case: &Case,
+        base: &Path,
+        other: &Path,
+        relation: impl Fn(Compare, f64, &[String], &[String]) -> Comparison,
+    ) -> Comparison {
+        let mut total = Comparison::default();
+        for (index, spec) in case.outputs.iter().enumerate() {
+            let result = match (self.output_lines(case, index, base), self.output_lines(case, index, other)) {
+                (Some(a), Some(b)) => {
+                    let mut result = relation(spec.compare, spec.tolerance, &a, &b);
+                    result.first_diff = result.first_diff.map(|diff| format!("{}：{diff}", spec.path));
+                    result
+                }
+                (a, _) => Comparison {
+                    matched: 0,
+                    total: a.map_or(1, |lines| lines.len().max(1) as u64),
+                    first_diff: Some(format!("{}：没有生成输出文件", spec.path)),
+                },
+            };
+            total.matched += result.matched;
+            total.total += result.total;
+            total.first_diff = total.first_diff.or(result.first_diff);
+        }
+        total
+    }
+}
+
+pub(crate) fn veriport_trace_env() -> &'static str {
+    "VERIPORT_TRACE"
+}
+
+/// 评估一个用例，把结果追加到 `results`，把一致率和性能数据记入 `tally`。
+fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, tally: &mut Tally) -> Result<()> {
+    let holdout = case.is_holdout();
+    let mut push = |layer: Layer, name: String, passed: bool, matched: u64, total: u64, stage: String, detail: String| {
+        let (layer, name) = if holdout {
+            // 留出层：按数据归类，名字里保留检查的种类；不带任何数据内容。
+            (Layer::Holdout, format!("{} {name}", layer.label()))
+        } else {
+            (layer, name)
+        };
+        let detail = if holdout { String::new() } else { detail };
+        results.push(CheckResult {
+            case: case.id.clone(),
+            milestone: case.milestone.clone(),
+            layer,
+            name,
+            passed,
+            matched,
+            total,
+            stage,
+            detail,
+        });
+    };
+
+    let input = runner.work.join(&case.id).join("input");
+    stage_tree(&runner.evidence.join(&case.input), &input, None)?;
+    let base = runner.run_case(case, "base", &input, case.threads)?;
+
+    // 差分：每个输出与参考结果比较。
+    for (index, spec) in case.outputs.iter().enumerate() {
+        let expected = runner.oracle_lines(case, index)?;
+        let result = if !base.run.ok {
+            Comparison { matched: 0, total: expected.len().max(1) as u64, first_diff: Some(base.run.failure()) }
+        } else {
+            match runner.output_lines(case, index, &base.out) {
+                Some(actual) => compare::compare(spec.compare, spec.tolerance, &expected, &actual),
+                None => Comparison {
+                    matched: 0,
+                    total: expected.len().max(1) as u64,
+                    first_diff: Some("没有生成输出文件".to_string()),
+                },
+            }
+        };
+        tally.record(holdout, &result);
+        push(
+            Layer::Differential,
+            spec.path.clone(),
+            result.passed(),
+            result.matched,
+            result.total,
+            String::new(),
+            result.first_diff.unwrap_or_default(),
+        );
+    }
+    if !base.run.ok {
+        // 基准运行都没成功，后面的检查没有意义。
+        return Ok(());
+    }
+
+    let mut reference_run = None;
+    if !case.reference_run.is_empty() {
+        let path = runner.evidence.join(&case.reference_run);
+        let text = fs::read_to_string(&path).with_context(|| format!("无法读取 {}", case.reference_run))?;
+        let reference: ReferenceRun =
+            serde_json::from_str(&text).with_context(|| format!("{} 格式错误", case.reference_run))?;
+        reference_run = Some(reference);
+    }
+    // 新构建的程序第一次启动会慢（系统要校验它），所以声明了“重复运行”时用两次里较快的一次计时。
+    let mut best_seconds = base.run.seconds;
+
+    let base_stages = stages::load(&base.trace).ok();
+
+    // 阶段计数：与参考软件逐级核对，定位第一个出现分歧的阶段。
+    if !case.stages.is_empty() {
+        let expected = stages::load(&runner.evidence.join(&case.stages))
+            .with_context(|| format!("用例 {} 的参考阶段计数无法读取", case.id))?;
+        let issue = match &base_stages {
+            Some(actual) => stages::first_divergence(&expected, actual),
+            None => Some(stages::StageIssue {
+                stage: String::new(),
+                detail: "实现没有写出阶段计数（需要使用 veriport-trace 并响应 VERIPORT_TRACE）".to_string(),
+            }),
+        };
+        let (stage, detail) = issue.clone().map(|i| (i.stage, i.detail)).unwrap_or_default();
+        push(Layer::Differential, "阶段计数".to_string(), issue.is_none(), 0, 0, stage, detail);
+    }
+
+    // 属性：不依赖参考结果、对任何输入都应成立的性质。
+    for property in &case.properties {
+        match property.as_str() {
+            "conserved" => {
+                let issue = match &base_stages {
+                    Some(actual) => stages::conservation(actual),
+                    None => Some(stages::StageIssue {
+                        stage: String::new(),
+                        detail: "实现没有写出阶段计数".to_string(),
+                    }),
+                };
+                let (stage, detail) = issue.clone().map(|i| (i.stage, i.detail)).unwrap_or_default();
+                push(Layer::Property, "各阶段记录数守恒".to_string(), issue.is_none(), 0, 0, stage, detail);
+            }
+            "deterministic" | "thread-invariant" => {
+                let (label, name, threads) = if property == "deterministic" {
+                    ("again", "重复运行结果一致".to_string(), case.threads)
+                } else {
+                    let other = if case.threads == 1 { 4 } else { 1 };
+                    ("threads", format!("线程数 {} 与 {} 结果一致", case.threads, other), other)
+                };
+                let other = runner.run_case(case, label, &input, threads)?;
+                if other.run.ok && property == "deterministic" {
+                    best_seconds = best_seconds.min(other.run.seconds);
+                }
+                let result = if other.run.ok {
+                    runner.compare_runs(case, &base.out, &other.out, compare::compare)
+                } else {
+                    Comparison { matched: 0, total: 1, first_diff: Some(other.run.failure()) }
+                };
+                push(
+                    Layer::Property,
+                    name,
+                    result.passed(),
+                    result.matched,
+                    result.total,
+                    String::new(),
+                    result.first_diff.unwrap_or_default(),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(reference) = &reference_run {
+        tally.performance(best_seconds, base.run.peak_rss, reference);
+    }
+
+    // 变形：输入做特定变换后，输出应满足已知的关系。
+    for (index, spec) in case.metamorphic.iter().enumerate() {
+        let label = format!("mm{index}");
+        let variant_input = runner.work.join(&case.id).join(&label).join("input");
+        stage_tree(&input, &variant_input, Some(Path::new(&spec.file)))?;
+        transform::apply(spec, &input.join(&spec.file), &variant_input.join(&spec.file))
+            .with_context(|| format!("用例 {}：变换 {} 失败", case.id, spec.transform))?;
+        let variant = runner.run_case(case, &label, &variant_input, case.threads)?;
+
+        let mut stage = String::new();
+        let result = if variant.run.ok {
+            let result = runner.compare_runs(case, &base.out, &variant.out, |mode, tolerance, a, b| {
+                relation(spec, mode, tolerance, a, b)
+            });
+            // 关系是“输出不变”时，两次运行的阶段计数也应相同，据此定位出问题的阶段。
+            if !result.passed() && spec.expect == "same" {
+                if let (Some(before), Ok(after)) = (&base_stages, stages::load(&variant.trace)) {
+                    stage = stages::first_divergence(before, &after).map(|issue| issue.stage).unwrap_or_default();
+                }
+            }
+            result
+        } else {
+            Comparison { matched: 0, total: 1, first_diff: Some(variant.run.failure()) }
+        };
+        push(
+            Layer::Metamorphic,
+            format!("{}（{}）", spec.transform, spec.file),
+            result.passed(),
+            result.matched,
+            result.total,
+            stage,
+            result.first_diff.unwrap_or_default(),
+        );
+    }
+    Ok(())
+}
+
+fn relation(spec: &Metamorphic, mode: Compare, tolerance: f64, base: &[String], variant: &[String]) -> Comparison {
+    if spec.expect == "scaled" {
+        compare::compare_scaled(base, variant, spec.factor, &spec.keys)
+    } else {
+        compare::compare(mode, tolerance, base, variant)
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    dev: (u64, u64),
+    holdout: (u64, u64),
+    seconds: (f64, f64),
+    peak: (u64, u64),
+}
+
+impl Tally {
+    fn record(&mut self, holdout: bool, result: &Comparison) {
+        let slot = if holdout { &mut self.holdout } else { &mut self.dev };
+        slot.0 += result.matched;
+        slot.1 += result.total;
+    }
+
+    fn performance(&mut self, seconds_taken: f64, peak_rss: u64, reference: &ReferenceRun) {
+        if let Some(seconds) = reference.seconds.filter(|s| *s > 0.0) {
+            self.seconds.0 += seconds_taken;
+            self.seconds.1 += seconds;
+        }
+        if let Some(peak) = reference.peak_rss_bytes.filter(|p| *p > 0) {
+            self.peak.0 = self.peak.0.max(peak_rss);
+            self.peak.1 = self.peak.1.max(peak);
+        }
+    }
+
+    fn metrics(&self) -> EvalMetrics {
+        let ratio = |(matched, total): (u64, u64)| (total > 0).then(|| matched as f64 / total as f64);
+        EvalMetrics {
+            dev_concordance: ratio(self.dev),
+            dev_records: self.dev.1,
+            holdout_concordance: ratio(self.holdout),
+            holdout_records: self.holdout.1,
+            time_ratio: (self.seconds.1 > 0.0).then(|| self.seconds.0 / self.seconds.1),
+            memory_ratio: (self.peak.1 > 0).then(|| self.peak.0 as f64 / self.peak.1 as f64),
+        }
+    }
+}
+
+pub fn run(options: &EvalOptions) -> Result<EvalOutcome> {
+    let evidence = fs::canonicalize(&options.evidence)
+        .with_context(|| format!("证据目录不存在：{}", options.evidence.display()))?;
+    let candidate = fs::canonicalize(&options.candidate)
+        .with_context(|| format!("实现目录不存在：{}", options.candidate.display()))?;
+    let checks = checks::load(&evidence)?;
+    if checks.cases.is_empty() {
+        bail!("还没有验证用例：先由验证 Agent 在 {} 下编写", checks::CASES_DIR);
+    }
+    if checks.candidate.bin.is_empty() {
+        bail!("{} 没有填写 bin", checks::CANDIDATE_FILE);
+    }
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let work = std::env::temp_dir().join(format!("veriport-eval-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&work)?;
+    let work = fs::canonicalize(&work)?;
+
+    let runner = Runner {
+        checks: &checks,
+        evidence,
+        candidate,
+        work: work.clone(),
+        sandbox: sandbox::detect(&options.sandbox)?,
+    };
+    let result = evaluate(&runner, options);
+    if !options.keep_work {
+        let _ = fs::remove_dir_all(&work);
+    }
+    result
+}
+
+fn evaluate(runner: &Runner, options: &EvalOptions) -> Result<EvalOutcome> {
+    let checks = runner.checks;
+    let mut outcome = EvalOutcome {
+        sandbox: runner.sandbox.label().to_string(),
+        ..Default::default()
+    };
+    let step = |name: &str, passed: bool, detail: String| CheckResult {
+        case: String::new(),
+        milestone: String::new(),
+        layer: Layer::Unit,
+        name: name.to_string(),
+        passed,
+        matched: 0,
+        total: 0,
+        stage: String::new(),
+        detail,
+    };
+
+    // 构建可以联网（下载依赖），但同样读不到参考结果和留出数据。
+    if !checks.candidate.build.is_empty() {
+        let build = runner.exec(&checks.candidate.build, true, &[], &runner.work.join("_build"))?;
+        if !build.ok {
+            outcome.results.push(step("构建", false, build.failure()));
+            return Ok(outcome);
+        }
+    }
+    outcome.build_ok = true;
+    if !runner.candidate.join(&checks.candidate.bin).is_file() {
+        outcome.build_ok = false;
+        outcome.results.push(step("构建", false, format!("构建后没有找到 {}", checks.candidate.bin)));
+        return Ok(outcome);
+    }
+
+    if !checks.candidate.unit.is_empty() {
+        let unit = runner.exec(&checks.candidate.unit, true, &[], &runner.work.join("_unit"))?;
+        let detail = if unit.ok { String::new() } else { unit.failure() };
+        outcome.results.push(step("单元测试", unit.ok, detail));
+    }
+
+    let mut tally = Tally::default();
+    for case in &checks.cases {
+        let available = runner.evidence.join(&case.input).is_dir();
+        if case.is_holdout() && (!options.include_holdout || !available) {
+            outcome.holdout_skipped += 1;
+            continue;
+        }
+        evaluate_case(runner, case, &mut outcome.results, &mut tally)?;
+        outcome.cases_run += 1;
+    }
+    outcome.metrics = tally.metrics();
+    Ok(outcome)
+}

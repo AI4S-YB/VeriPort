@@ -1,0 +1,140 @@
+//! 启动器：用一个假的 `claude` 脚本检查启动、查看、停止和时间上限。不调用任何模型。
+#![cfg(unix)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use veriport_core::launch::{self, Config, Detection, Gateway, Run, State, Tool};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("veriport-launch-test-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+/// 假的 claude：把收到的参数和环境记下来，输出两行 stream-json，然后按 `body` 行事。
+fn fake_claude(dir: &Path, body: &str) -> Detection {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}/args.txt\"\nenv | grep -E '^(ANTHROPIC|CLAUDE)' | sort > \"{0}/env.txt\"\n\
+         echo '{{\"type\":\"system\",\"subtype\":\"thinking_tokens\",\"estimated_tokens\":1}}'\n\
+         echo '{{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"veriport worth\"}}}}]}}}}'\n{body}\n",
+        dir.display()
+    );
+    for name in ["claude", "veriport"] {
+        let path = bin.join(name);
+        fs::write(&path, &script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    Detection {
+        claude: Tool { path: Some(bin.join("claude")), version: "fake".into() },
+        veriport: Tool { path: Some(bin.join("veriport")), version: "fake".into() },
+        plugin: Some(dir.to_path_buf()),
+        gateway: Gateway { url: "http://127.0.0.1:1".into(), reachable: true, ..Default::default() },
+        blocked: vec!["deepseek-v4-pro".into()],
+    }
+}
+
+fn wait_for(run: &Run, done: impl Fn(State) -> bool) -> State {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let state = run.state();
+        if done(state) || Instant::now() > deadline {
+            return state;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_run_starts_detached_reports_progress_and_finishes() {
+    let dir = scratch("finish");
+    let detection = fake_claude(
+        &dir,
+        "echo '{\"type\":\"result\",\"is_error\":false,\"num_turns\":3,\"duration_ms\":60000,\"result\":\"不建议重写\"}'",
+    );
+    let work = dir.join("work");
+    let config = Config {
+        request: "用 Rust 重写 STAR".into(),
+        model: "deepseek/deepseek-flash".into(),
+        subagent_model: "kimi/k3".into(),
+        gateway: "http://127.0.0.1:3425/".into(),
+        ..Default::default()
+    };
+    let run = launch::start(&work, &config, &detection).unwrap();
+    assert_eq!(wait_for(&run, |state| state != State::Running), State::Finished);
+
+    // 命令行：从斜杠命令开始，加载插件，逐条输出。
+    let args = fs::read_to_string(dir.join("args.txt")).unwrap();
+    for expected in ["/veriport:port 用 Rust 重写 STAR", "--plugin-dir", "deepseek/deepseek-flash", "acceptEdits", "stream-json"] {
+        assert!(args.contains(expected), "{expected}：{args}");
+    }
+    // 环境变量只给这一个进程：网关、模型、独立的配置目录。
+    let env = fs::read_to_string(dir.join("env.txt")).unwrap();
+    assert!(env.contains("ANTHROPIC_BASE_URL=http://127.0.0.1:3425\n"), "{env}");
+    assert!(env.contains("ANTHROPIC_MODEL=deepseek/deepseek-flash"));
+    assert!(env.contains("CLAUDE_CODE_SUBAGENT_MODEL=kimi/k3"));
+    assert!(env.contains(&format!("CLAUDE_CONFIG_DIR={}", work.canonicalize().unwrap().join(launch::RUNS_DIR).display())));
+
+    let progress = run.progress();
+    assert_eq!(progress.recent, ["主会话　Bash：veriport worth"]);
+    // “思考进度”事件不进记录：它们占原始输出的九成。
+    let log = fs::read_to_string(&run.log).unwrap();
+    assert!(log.contains("\"type\":\"assistant\"") && !log.contains("thinking_tokens"), "{log}");
+    assert!(progress.result.unwrap().contains("3 个回合"));
+
+    // 记录留在工作目录里，重新打开也能列出来；上次的配置会带出来。
+    let listed = launch::list(&work);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, run.id);
+    assert_eq!(launch::load_config(&work).model, "deepseek/deepseek-flash");
+    assert!(run.stop().is_err(), "已经结束的运行不能再停");
+}
+
+#[test]
+fn a_running_run_can_be_stopped_and_a_time_cap_ends_it() {
+    let dir = scratch("stop");
+    let detection = fake_claude(&dir, "sleep 300");
+    let config = Config { request: "x".into(), model: "kimi/k3".into(), max_hours: 0.0, ..Default::default() };
+    let run = launch::start(&dir.join("work"), &config, &detection).unwrap();
+    // 等假的 claude 写出第一行，说明进程确实起来了。
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while run.progress().recent.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(run.state(), State::Running);
+    run.stop().unwrap();
+    let state = wait_for(&run, |state| state != State::Running);
+    assert_eq!(state.label(), "已停止", "{state:?}");
+
+    // 时间上限：到点后进程被结束，状态不是“正常结束”。
+    let capped = Config { max_hours: 1.0 / 3600.0, ..config };
+    let run = launch::start(&dir.join("work2"), &capped, &detection).unwrap();
+    let state = wait_for(&run, |state| state != State::Running);
+    assert!(matches!(state, State::Failed(_)), "{state:?}");
+    assert!(fs::read_to_string(&run.errors).unwrap().contains("到达时间上限"));
+}
+
+#[test]
+fn nothing_starts_when_the_setup_is_incomplete_or_the_model_is_excluded() {
+    let dir = scratch("refuse");
+    let detection = fake_claude(&dir, "true");
+    let work = dir.join("work");
+    let base = Config { request: "x".into(), model: "kimi/k3".into(), ..Default::default() };
+
+    let excluded = Config { model: "deepseek/deepseek-v4-pro".into(), ..base.clone() };
+    assert!(launch::start(&work, &excluded, &detection).unwrap_err().to_string().contains("已被排除"));
+    let empty = Config { request: " ".into(), ..base.clone() };
+    assert!(launch::start(&work, &empty, &detection).is_err());
+    let odd = Config { permission_mode: "plan".into(), ..base.clone() };
+    assert!(launch::start(&work, &odd, &detection).is_err());
+    let missing = Detection { claude: Tool::default(), ..detection.clone() };
+    assert!(launch::start(&work, &base, &missing).unwrap_err().to_string().contains("claude"));
+    let offline = Detection { gateway: Gateway::default(), ..detection };
+    assert!(launch::start(&work, &base, &offline).is_err());
+    assert!(launch::list(&work).is_empty(), "被拒绝的启动不应留下运行记录");
+}

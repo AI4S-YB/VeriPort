@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "template/vendor/veriport-trace"]
+exclude = ["examples"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# 压缩、哈希和签名在未优化时慢几十倍，评估器要处理整份测序数据，所以开发构建也给它们开优化。
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3

@@ -1,0 +1,10 @@
+[package]
+name = "readstats"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+flate2 = "1"
+veriport-trace = { path = "vendor/veriport-trace" }
+
+[workspace]

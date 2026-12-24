@@ -1,0 +1,28 @@
+cases:
+  - id: dev-small
+    milestone: M1
+    input: tests/fixtures/dev-small
+    run: "{bin} --threads {threads} {input} {out}"
+    outputs:
+      - path: stats.tsv
+        oracle: tests/oracle/dev-small/stats.tsv
+        compare: numeric
+        tolerance: 1.0e-9
+    stages: tests/oracle/dev-small/stages.json
+    reference_run: tests/oracle/dev-small/RUN.json
+    properties: [deterministic, thread-invariant, conserved]
+    metamorphic:
+      # 同样的内容拆成多个 gzip 压缩块，统计结果不应有任何变化
+      - transform: gzip-multimember
+        file: reads.fq.gz
+        expect: same
+      # 统计量与 reads 的顺序无关
+      - transform: shuffle-fastq
+        file: reads.fq.gz
+        expect: same
+      # 输入重复一遍：计数翻倍，平均长度和 GC 比例不变
+      - transform: duplicate
+        file: reads.fq.gz
+        expect: scaled
+        factor: 2
+        keys: [reads_in, reads_kept, bases_kept]

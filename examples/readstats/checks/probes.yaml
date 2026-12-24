@@ -1,0 +1,16 @@
+# 交叉检验的探测：不需要参考结果。从开发数据出发随机生成输入，实现与参考脚本互相比。
+probes:
+  - id: m1-mutated-reads
+    milestone: M1
+    input: tests/fixtures/dev-small
+    run: "{bin} --threads {threads} {input} {out}"
+    reference: "bash references/readstats.sh {input} {out}"
+    outputs:
+      - { path: stats.tsv, compare: numeric, tolerance: 1.0e-9 }
+      - { path: exit_code.txt }
+    mutate:
+      file: reads.fq.gz
+      ops: [flip-case, shuffle-lines, dup-lines, drop-lines]
+      record_lines: 4
+      max_records: 300
+    count: 40
