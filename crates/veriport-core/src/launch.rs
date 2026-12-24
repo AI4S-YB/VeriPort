@@ -386,12 +386,25 @@ pub fn start(workdir: &Path, config: &Config, detection: &Detection) -> Result<R
 part="$VERIPORT_RUN_EXIT.part"
 ( "$@"; echo $? > "$part" ) | grep --line-buffered -v '"subtype":"thinking_tokens"' > "$VERIPORT_RUN_LOG" &
 pipeline=$!
-if [ "$VERIPORT_RUN_SECONDS" -gt 0 ]; then
-    # 到点结束整个进程组：模型启动的子进程也握着输出管道，只结束 claude 不够。
-    ( sleep "$VERIPORT_RUN_SECONDS"; echo "到达时间上限，已停止" >&2; kill -s TERM -- "-$$" ) &
-fi
+# 时间上限由这个 shell 自己看着，不交给旁路的计时子进程：那个子进程的命令行里带着任务文字，
+# 模型一句 `pkill -f <任务里的词>` 就会把它结束，上限从此失效（真实运行里发生过）。
+# 这个 shell 捕获 TERM，又是模型所有进程的祖先，同样的命令结束不了它。
+deadline=0
+if [ "$VERIPORT_RUN_SECONDS" -gt 0 ]; then deadline=$(( $(date +%s) + VERIPORT_RUN_SECONDS )); fi
 trap : TERM INT
-while kill -0 "$pipeline" 2>/dev/null; do wait "$pipeline"; done
+said=
+while kill -0 "$pipeline" 2>/dev/null; do
+    if [ "$deadline" -eq 0 ]; then
+        wait "$pipeline"
+    elif [ "$(date +%s)" -ge "$deadline" ]; then
+        if [ -z "$said" ]; then echo "到达时间上限，已停止" >&2; said=1; fi
+        # 到点结束整个进程组：模型启动的子进程也握着输出管道，只结束 claude 不够。
+        kill -s TERM -- "-$$" 2>/dev/null
+        sleep 1
+    else
+        sleep 1
+    fi
+done
 status=$(cat "$part" 2>/dev/null || echo 143)
 rm -f "$part"
 echo "$status" > "$VERIPORT_RUN_EXIT"

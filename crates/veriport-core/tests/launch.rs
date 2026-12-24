@@ -123,6 +123,21 @@ fn a_running_run_can_be_stopped_and_a_time_cap_ends_it() {
     assert!(fs::read_to_string(&run.errors).unwrap().contains("到达时间上限"));
 }
 
+/// 真实运行里出现过：模型用 `pkill -f <任务里的词>` 清理自己的进程，顺带结束了计时的子进程，
+/// 时间上限从此失效。上限不能依赖一个命令行里带着任务文字的旁路进程。
+#[test]
+fn the_time_cap_survives_a_pkill_that_matches_the_request() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
+    let dir = scratch("cap-pkill");
+    let marker = format!("capmarker{}", std::process::id());
+    // 给计时留出启动的时间，再按任务里的词结束进程，然后一直运行下去。
+    let detection = fake_claude(&dir, &format!("sleep 0.3\npkill -f {marker}\nsleep 300 &\nwait"));
+    let config = Config { request: marker, model: "kimi/k3".into(), max_hours: 2.0 / 3600.0, ..Default::default() };
+    let run = launch::start(&dir.join("work"), &config, &detection).unwrap();
+    let state = wait_for(&run, |state| state != State::Running);
+    assert_ne!(state, State::Running, "到了时间上限仍在运行");
+}
+
 #[test]
 fn nothing_starts_when_the_setup_is_incomplete_or_the_model_is_excluded() {
     veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
