@@ -46,9 +46,9 @@
 | 平台 | 文件名里的平台 | 状态 |
 |---|---|---|
 | macOS，Apple 芯片 | `aarch64-apple-darwin` | 流程在这个平台上完整跑过。不提供 Intel Mac 的包 |
-| Linux，x86_64 | `x86_64-unknown-linux-musl` | 静态链接，不依赖系统的 glibc；流程没有在 Linux 上跑过 |
+| Linux，x86_64 | `x86_64-unknown-linux-musl` | 静态链接，不依赖系统的 glibc。CI 里构建并通过自检（能启动、找到插件、建出项目）；完整流程没有在 Linux 上跑过 |
 | Linux，arm64 | `aarch64-unknown-linux-musl` | 同上 |
-| Windows，x86_64 | `x86_64-pc-windows-msvc`（`.zip`） | 实验性：能构建，流程没有在 Windows 上跑过 |
+| Windows，x86_64 | `x86_64-pc-windows-msvc`（`.zip`） | 实验性：CI 里构建并通过同样的自检；沙箱和完整流程没有在 Windows 上跑过 |
 
 解压，把里面的 `bin` 加进 `PATH`：
 
@@ -60,7 +60,7 @@ export PATH="$HOME/opt/veriport-<版本>-<平台>/bin:$PATH"     # 加进 ~/.zsh
 解压出的目录同时是程序和 Claude Code 插件，`veriport` 会自己找到它，**不需要**设下面方式二里的 `VERIPORT_PLUGIN_DIR`。后文凡是写 `$VERIPORT_PLUGIN_DIR` 的地方，换成这个解压出的目录。
 
 - macOS 上用浏览器下载的文件会被系统隔离，第一次运行前执行：`xattr -dr com.apple.quarantine ~/opt/veriport-<版本>-<平台>`。
-- 桌面界面 `veriport-ui` 目前只随 macOS（Apple 芯片）的包提供；包里没有时用方式二自己构建。
+- 桌面界面 `veriport-ui` 目前只随 macOS（Apple 芯片）的包提供；其他平台用方式二自己构建。
 - 下载的程序省掉的是编译 VeriPort 本身。移植出来的是 Rust 代码，所以“开始之前”里的 Rust 仍然要装。
 
 ### 方式二：从源码构建

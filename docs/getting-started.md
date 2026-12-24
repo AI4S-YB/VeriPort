@@ -46,9 +46,9 @@ Download the archive for your platform from the [Releases page](https://github.c
 | Platform | Platform in the file name | Status |
 |---|---|---|
 | macOS, Apple silicon | `aarch64-apple-darwin` | The whole workflow has run on this platform. There is no archive for Intel Macs |
-| Linux, x86_64 | `x86_64-unknown-linux-musl` | Statically linked, independent of the system glibc; the workflow has not run on Linux |
+| Linux, x86_64 | `x86_64-unknown-linux-musl` | Statically linked, independent of the system glibc. Built in CI and passes a self-check there (it starts, finds the plugin and creates a project); the whole workflow has not run on Linux |
 | Linux, arm64 | `aarch64-unknown-linux-musl` | Same |
-| Windows, x86_64 | `x86_64-pc-windows-msvc` (`.zip`) | Experimental: builds; the workflow has not run on Windows |
+| Windows, x86_64 | `x86_64-pc-windows-msvc` (`.zip`) | Experimental: built in CI and passes the same self-check; the sandbox and the whole workflow have not run on Windows |
 
 Unpack it and put its `bin` on your `PATH`:
 
@@ -60,7 +60,7 @@ export PATH="$HOME/opt/veriport-<version>-<platform>/bin:$PATH"     # add it to 
 The unpacked directory is both the program and the Claude Code plugin, and `veriport` finds it on its own. You do **not** need the `VERIPORT_PLUGIN_DIR` of option 2. Wherever the rest of this guide writes `$VERIPORT_PLUGIN_DIR`, use the unpacked directory.
 
 - On macOS a file downloaded with a browser is quarantined. Before the first run: `xattr -dr com.apple.quarantine ~/opt/veriport-<version>-<platform>`.
-- The desktop app `veriport-ui` currently ships only in the macOS (Apple silicon) archive; when it is not in the archive, build it with option 2.
+- The desktop app `veriport-ui` currently ships only in the macOS (Apple silicon) archive; on other platforms, build it with option 2.
 - The download saves you compiling VeriPort itself. A port produces Rust code, so the Rust from "Before you start" is still needed.
 
 ### Option 2: build from source
