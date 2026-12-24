@@ -5,6 +5,7 @@
 
 use gpui::{canvas, div, point, prelude::*, px, rgb, size, Bounds, Div, FontWeight};
 use veriport_core::events::Event;
+use veriport_core::lang;
 
 /// 头像的边长，格。
 const GRID: usize = 12;
@@ -12,21 +13,44 @@ const GRID: usize = 12;
 pub struct Persona {
     /// 事件里的角色名；`researcher`、`evaluator`、`agent` 是界面自己加的。
     pub key: &'static str,
-    pub name: &'static str,
-    pub nick: &'static str,
-    pub duty: &'static str,
+    /// 称呼、外号、一句话的职责，每项是（英文，中文）；用同名的方法按当前语言取。
+    /// 英文称呼与 `veriport_core::events::actor_label` 给的一致，运行记录行首的称呼才能对上。
+    name: (&'static str, &'static str),
+    nick: (&'static str, &'static str),
+    duty: (&'static str, &'static str),
     pub color: u32,
     /// 每个字符一格：`.` 透明，`#` 轮廓，`o` 角色色，`+` 角色色的浅色，`w` 白，`y` 黄，`r` 红，
     /// `G` 绿，`s` 肤色，`m` 金属灰。
     sprite: [&'static str; GRID],
 }
 
+impl Persona {
+    pub fn name(&self) -> &'static str {
+        pick(self.name)
+    }
+
+    pub fn nick(&self) -> &'static str {
+        pick(self.nick)
+    }
+
+    pub fn duty(&self) -> &'static str {
+        pick(self.duty)
+    }
+}
+
+fn pick((en, zh): (&'static str, &'static str)) -> &'static str {
+    match lang::current() {
+        lang::Lang::En => en,
+        lang::Lang::Zh => zh,
+    }
+}
+
 pub const CAST: [Persona; 11] = [
     Persona {
         key: "main",
-        name: "监督者",
-        nick: "领队",
-        duty: "只调度，不写代码",
+        name: ("supervisor", "监督者"),
+        nick: ("Lead", "领队"),
+        duty: ("Delegates only, writes no code", "只调度，不写代码"),
         color: 0x44546a,
         sprite: [
             ".....y......",
@@ -45,9 +69,9 @@ pub const CAST: [Persona; 11] = [
     },
     Persona {
         key: "profiler",
-        name: "画像 Agent",
-        nick: "探子",
-        duty: "摸清参考软件和重写价值",
+        name: ("profiler", "画像 Agent"),
+        nick: ("Scout", "探子"),
+        duty: ("Sizes up the reference software and the value of a rewrite", "摸清参考软件和重写价值"),
         color: 0x0e7490,
         sprite: [
             "............",
@@ -66,9 +90,9 @@ pub const CAST: [Persona; 11] = [
     },
     Persona {
         key: "spec-writer",
-        name: "规格 Agent",
-        nick: "书记",
-        duty: "写契约、规格和里程碑",
+        name: ("spec-writer", "规格 Agent"),
+        nick: ("Scribe", "书记"),
+        duty: ("Writes the contract, spec and milestones", "写契约、规格和里程碑"),
         color: 0x4f46e5,
         sprite: [
             "............",
@@ -87,9 +111,9 @@ pub const CAST: [Persona; 11] = [
     },
     Persona {
         key: "implementer",
-        name: "实现 Agent",
-        nick: "工匠",
-        duty: "写实现，看不到留出数据",
+        name: ("implementer", "实现 Agent"),
+        nick: ("Builder", "工匠"),
+        duty: ("Writes the implementation, cannot see holdout data", "写实现，看不到留出数据"),
         color: 0x0969da,
         sprite: [
             "....yyyy....",
@@ -108,9 +132,9 @@ pub const CAST: [Persona; 11] = [
     },
     Persona {
         key: "validator",
-        name: "验证 Agent",
-        nick: "考官",
-        duty: "独立设计验收清单",
+        name: ("validator", "验证 Agent"),
+        nick: ("Examiner", "考官"),
+        duty: ("Designs the acceptance list independently", "独立设计验收清单"),
         color: 0x1a7f37,
         sprite: [
             "............",
@@ -129,9 +153,9 @@ pub const CAST: [Persona; 11] = [
     },
     Persona {
         key: "triager",
-        name: "分类 Agent",
-        nick: "分诊",
-        duty: "给每条差异定性",
+        name: ("triager", "分类 Agent"),
+        nick: ("Triage", "分诊"),
+        duty: ("Classifies every difference", "给每条差异定性"),
         color: 0x8250df,
         sprite: [
             "..r..yy..G..",
@@ -150,9 +174,9 @@ pub const CAST: [Persona; 11] = [
     },
     Persona {
         key: "perf",
-        name: "性能 Agent",
-        nick: "快手",
-        duty: "先诊断，再优化",
+        name: ("perf agent", "性能 Agent"),
+        nick: ("Sprinter", "快手"),
+        duty: ("Diagnoses first, then optimizes", "先诊断，再优化"),
         color: 0xbc4c00,
         sprite: [
             ".......yy...",
@@ -171,9 +195,9 @@ pub const CAST: [Persona; 11] = [
     },
     Persona {
         key: "researcher",
-        name: "研究者",
-        nick: "你",
-        duty: "做最后的决定",
+        name: ("researcher", "研究者"),
+        nick: ("You", "你"),
+        duty: ("Makes the final decision", "做最后的决定"),
         color: 0x9a6700,
         sprite: [
             "....####....",
@@ -192,9 +216,9 @@ pub const CAST: [Persona; 11] = [
     },
     Persona {
         key: "evaluator",
-        name: "评估方",
-        nick: "封印",
-        duty: "隔离测量并签名",
+        name: ("evaluator", "评估方"),
+        nick: ("Seal", "封印"),
+        duty: ("Measures in isolation and signs", "隔离测量并签名"),
         color: 0x57606a,
         sprite: [
             "............",
@@ -213,9 +237,9 @@ pub const CAST: [Persona; 11] = [
     },
     Persona {
         key: "terminal",
-        name: "终端",
-        nick: "终端",
-        duty: "直接运行的命令",
+        name: ("terminal", "终端"),
+        nick: ("Shell", "终端"),
+        duty: ("Commands run directly", "直接运行的命令"),
         color: 0x6e7781,
         sprite: [
             "............",
@@ -234,9 +258,9 @@ pub const CAST: [Persona; 11] = [
     },
     Persona {
         key: "agent",
-        name: "角色 Agent",
-        nick: "某个角色",
-        duty: "看不出是哪个角色",
+        name: ("role agent", "角色 Agent"),
+        nick: ("Some role", "某个角色"),
+        duty: ("Cannot tell which role", "看不出是哪个角色"),
         color: 0x8c959f,
         sprite: [
             "............",
@@ -328,7 +352,7 @@ pub fn chip(persona: &'static Persona) -> Div {
         .items_center()
         .gap_2()
         .child(avatar(persona.key, 24.0))
-        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(persona.name))
+        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(persona.name()))
 }
 
 #[cfg(test)]
@@ -342,6 +366,32 @@ mod tests {
                 assert_eq!(line.len(), GRID, "{}：{line}", persona.key);
                 assert!(line.bytes().all(|cell| cell == b'.' || paint(cell, 0).is_some()), "{}：{line}", persona.key);
             }
+        }
+    }
+
+    #[test]
+    fn names_follow_the_language_and_match_the_core() {
+        use veriport_core::events::actor_label;
+        use veriport_core::lang::{with, Lang};
+        for lang in [Lang::En, Lang::Zh] {
+            with(lang, || {
+                for key in ["main", "profiler", "spec-writer", "implementer", "validator", "triager", "perf", "terminal"] {
+                    assert_eq!(persona(key).name(), actor_label(key), "{key}");
+                }
+                for persona in &CAST {
+                    assert!(!persona.name().is_empty() && !persona.nick().is_empty() && !persona.duty().is_empty(), "{}", persona.key);
+                }
+            });
+        }
+        assert_eq!(with(Lang::En, || (persona("main").nick(), persona("researcher").name())), ("Lead", "researcher"));
+        assert_eq!(with(Lang::Zh, || (persona("main").nick(), persona("researcher").name())), ("领队", "研究者"));
+        // 运行记录里分不清是哪个角色的行，核心库在行首写的就是这个称呼。
+        let line = r#"{"type":"assistant","parent_tool_use_id":"x","message":{"content":[{"type":"text","text":"hi"}]}}"#;
+        for lang in [Lang::En, Lang::Zh] {
+            with(lang, || {
+                let (key, text) = veriport_core::launch::describe_as(line, &Default::default()).unwrap();
+                assert!(text.starts_with(persona(&key).name()), "{text}");
+            });
         }
     }
 

@@ -7,6 +7,7 @@
 
 mod cast;
 
+use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -20,9 +21,10 @@ use veriport_core::lock::{self, CheckReport};
 use veriport_core::attest::Trust;
 use veriport_core::eval::Layer;
 use veriport_core::events::{self, EvalBrief, Event, Group};
+use veriport_core::lang::{self, Lang};
 use veriport_core::launch::{self, Detection, Progress, Run, State};
 use veriport_core::report::{self, layer_note, percent, ratio, status_label, Summary, Verdict};
-use veriport_core::Project;
+use veriport_core::{t, tf, Project};
 
 const BG: u32 = 0xf5f6f8;
 const CARD: u32 = 0xffffff;
@@ -69,6 +71,8 @@ struct Dashboard {
     config: launch::Config,
     detection: Option<Detection>,
     detecting: bool,
+    /// 检测还没回来时换了语言：回来之后再检测一次，出错说明才是新语言的。
+    detect_again: bool,
     runs: Vec<(Run, State, Progress)>,
     /// 模型列表正在看哪个提供方（模型编号里斜杠前的部分）。
     provider: String,
@@ -104,6 +108,7 @@ impl Dashboard {
             config,
             detection: None,
             detecting: false,
+            detect_again: false,
             runs: Vec::new(),
             picking_subagent: false,
             request_focus: cx.focus_handle(),
@@ -111,7 +116,7 @@ impl Dashboard {
             notice: String::new(),
             workdir,
             check: None,
-            view: Err("正在读取".to_string()),
+            view: Err(t!("Loading", "正在读取").to_string()),
             refreshed_at: String::new(),
             tab,
             events: Vec::new(),
@@ -165,6 +170,9 @@ impl Dashboard {
                 }
                 this.detection = Some(detection);
                 this.detecting = false;
+                if std::mem::take(&mut this.detect_again) {
+                    this.detect(cx);
+                }
                 cx.notify();
             });
         })
@@ -190,6 +198,61 @@ impl Dashboard {
         self.events = Project::discover(&self.dir).map(|project| events::load(&project)).unwrap_or_default();
         self.refreshed_at = chrono::Local::now().format("%H:%M:%S").to_string();
     }
+
+    /// 换界面语言，记住这个选择，并把已经按旧语言生成的文字重新生成一遍。
+    fn set_lang(&mut self, to: Lang, cx: &mut Context<Self>) {
+        let other = other_provider();
+        lang::set_default(to);
+        let _ = fs::create_dir_all(veriport_core::attest::config_dir());
+        let _ = fs::write(lang_file(), format!("{}\n", to.code()));
+        // 没有提供方前缀的模型归在“其他”名下，这个名字跟着语言走。
+        if self.provider == other {
+            self.provider = other_provider().to_string();
+        }
+        // 上一次启动或停止的结果是按旧语言写的，没法重新生成。
+        self.notice.clear();
+        // 检测结果里的出错说明是核心库按当时的语言给的。
+        if self.detecting {
+            self.detect_again = true;
+        } else {
+            self.detect(cx);
+        }
+        // 运行的进度、总览的结论和各项说明：重新读一遍，核心库按新语言给出。
+        self.refresh(false);
+        cx.notify();
+    }
+}
+
+/// 记住界面语言的文件，内容只有 `en` 或 `zh`。
+fn lang_file() -> PathBuf {
+    veriport_core::attest::config_dir().join("ui-lang")
+}
+
+/// 命令行上的 `--lang=en|zh` 或 `--lang en|zh`。
+fn lang_flag(args: &[String]) -> Option<Lang> {
+    args.iter().enumerate().find_map(|(index, arg)| match arg.strip_prefix("--lang=") {
+        Some(value) => Lang::parse(value),
+        None if arg == "--lang" => args.get(index + 1).and_then(|value| Lang::parse(value)),
+        None => None,
+    })
+}
+
+/// 命令行上的目录：第一个不是选项、也不是 `--lang` 的值的参数。
+fn dir_arg(args: &[String]) -> Option<&String> {
+    args.iter().enumerate().find(|(index, arg)| !arg.starts_with("--") && !(*index > 0 && args[index - 1] == "--lang")).map(|(_, arg)| arg)
+}
+
+/// 启动时的界面语言：命令行的 `--lang`，其次环境变量（写错了就当没有），其次上次在界面里选的，都没有就是英文。
+fn startup_lang(args: &[String]) -> Lang {
+    lang_flag(args)
+        .or_else(|| lang::from_env().and_then(Result::ok))
+        .or_else(|| fs::read_to_string(lang_file()).ok().and_then(|text| Lang::parse(&text)))
+        .unwrap_or(Lang::En)
+}
+
+/// 没有提供方前缀的模型归在这个名下。
+fn other_provider() -> &'static str {
+    t!("other", "其他")
 }
 
 fn card() -> Div {
@@ -286,18 +349,21 @@ fn trend(evals: &[&Event]) -> Div {
             .flex()
             .items_center()
             .gap_2()
-            .child(heading(format!("历次评估（{} 次）", evals.len())))
-            .child(muted("每一列是一次评估，从左到右按时间。绿：该层全部通过；红：有检查未通过；灰：该层没有运行。")),
+            .child(heading(tf!("Evaluations ({})", "历次评估（{} 次）", evals.len())))
+            .child(muted(t!(
+                "Each column is one evaluation, oldest on the left. Green: every check in the layer passed; red: a check failed; gray: the layer did not run.",
+                "每一列是一次评估，从左到右按时间。绿：该层全部通过；红：有检查未通过；灰：该层没有运行。"
+            ))),
     );
     if evals.is_empty() {
-        return panel.child(muted("还没有评估。运行 veriport eval 或 veriport submit 之后会出现在这里。"));
+        return panel.child(muted(t!("No evaluations yet. They appear here after veriport eval or veriport submit.", "还没有评估。运行 veriport eval 或 veriport submit 之后会出现在这里。")));
     }
     let cell = || div().flex_none().w(px(18.)).h(px(18.)).rounded_sm();
     let mut labels = div().flex_none().flex().flex_col().gap_1();
     for layer in Layer::ALL {
         labels = labels.child(div().h(px(18.)).text_xs().text_color(rgb(MUTED)).child(layer.label()));
     }
-    labels = labels.child(div().h(px(18.)).text_xs().text_color(rgb(MUTED)).child("环境"));
+    labels = labels.child(div().h(px(18.)).text_xs().text_color(rgb(MUTED)).child(t!("env", "环境")));
 
     let mut columns = div().flex().gap_1();
     let shown = &evals[evals.len().saturating_sub(40)..];
@@ -307,32 +373,35 @@ fn trend(evals: &[&Event]) -> Div {
         for (passed, total) in &brief.layers {
             column = column.child(cell().bg(rgb(layer_color(*passed, *total))));
         }
-        let (mark, color) = if brief.independent { ("独", GREEN) } else { ("本", MUTED) };
+        let (mark, color) = if brief.independent { (t!("I", "独"), GREEN) } else { (t!("L", "本"), MUTED) };
         columns = columns.child(column.child(div().h(px(18.)).text_xs().text_color(rgb(color)).child(mark)));
     }
     panel = panel.child(div().flex().gap_3().child(labels).child(columns));
-    panel.child(muted("“独”是独立评估环境签名的结果，“本”是开发机上的本地评估。只有前者计入报告。"))
+    panel.child(muted(t!(
+        "\"I\" is a result signed by the independent evaluation environment, \"L\" is a local evaluation on the development machine. Only the former counts toward the report.",
+        "“独”是独立评估环境签名的结果，“本”是开发机上的本地评估。只有前者计入报告。"
+    )))
 }
 
 fn eval_body(brief: &EvalBrief, previous: Option<&EvalBrief>) -> Div {
     let mut chips = div().flex().flex_wrap().items_center().gap_2();
     chips = chips.child(if brief.independent {
-        badge("独立评估，签名有效", GREEN)
+        badge(t!("Independent evaluation, signature valid", "独立评估，签名有效"), GREEN)
     } else {
-        badge("本地评估", GRAY)
+        badge(t!("Local evaluation", "本地评估"), GRAY)
     });
     for (layer, (passed, total)) in Layer::ALL.into_iter().zip(&brief.layers) {
-        let text = if *total == 0 { format!("{} 无检查", layer.label()) } else { format!("{} {passed} / {total}", layer.label()) };
+        let text = if *total == 0 { tf!("{}: no checks", "{} 无检查", layer.label()) } else { format!("{} {passed} / {total}", layer.label()) };
         chips = chips.child(badge(text, layer_color(*passed, *total)));
     }
     let mut body = div().flex().flex_col().gap_1().child(chips);
     if let Some(previous) = previous {
-        let code = if previous.candidate == brief.candidate { "代码与上一次评估相同" } else { "代码有改动" };
+        let code = if previous.candidate == brief.candidate { t!("Same code as the previous evaluation", "代码与上一次评估相同") } else { t!("Code changed", "代码有改动") };
         let changes = brief.changes_since(previous);
         let text = if changes.is_empty() {
-            format!("{code}；各层结果与上一次相同")
+            tf!("{code}; layer results unchanged", "{code}；各层结果与上一次相同")
         } else {
-            format!("{code}；相比上一次：{}", changes.join("，"))
+            tf!("{code}; since the previous one: {}", "{code}；相比上一次：{}", changes.join(t!(", ", "，")))
         };
         body = body.child(muted(text));
     }
@@ -374,28 +443,33 @@ fn tiles(s: &Summary) -> Div {
         .flex()
         .gap_3()
         .child(tile(
-            "留出数据一致率",
+            t!("Holdout concordance", "留出数据一致率"),
             s.concordance_text(),
-            format!("要求 ≥ {}", percent(a.holdout_concordance)),
+            tf!("Required ≥ {}", "要求 ≥ {}", percent(a.holdout_concordance)),
             m.holdout_concordance.map(|v| v >= a.holdout_concordance),
         ))
         .child(tile(
-            "未解决的 bug",
+            t!("Open bugs", "未解决的 bug"),
             s.open_bugs.to_string(),
-            format!("上限 {}，已修复 {}", a.max_open_bugs, s.fixed_bugs),
+            tf!("Limit {}, fixed {}", "上限 {}，已修复 {}", a.max_open_bugs, s.fixed_bugs),
             Some(s.open_bugs <= a.max_open_bugs),
         ))
         .child(tile(
-            "未分类的差异",
+            t!("Untriaged differences", "未分类的差异"),
             s.untriaged.to_string(),
-            format!("上限 {}", a.max_untriaged),
+            tf!("Limit {}", "上限 {}", a.max_untriaged),
             Some(s.untriaged <= a.max_untriaged),
         ))
-        .child(tile("参数覆盖", s.coverage_text(), "已支持 / 参考软件总数".to_string(), None))
         .child(tile(
-            "用时 / 内存",
+            t!("Option coverage", "参数覆盖"),
+            s.coverage_text(),
+            t!("Supported / total in the reference software", "已支持 / 参考软件总数").to_string(),
+            None,
+        ))
+        .child(tile(
+            t!("Time / memory", "用时 / 内存"),
             format!("{} / {}", s.time_text(), s.memory_text()),
-            format!("上限 {} / {}", ratio(a.time_ratio), ratio(a.memory_ratio)),
+            tf!("Limit {} / {}", "上限 {} / {}", ratio(a.time_ratio), ratio(a.memory_ratio)),
             match (m.time_ratio, m.memory_ratio) {
                 (Some(t), Some(mem)) => Some(t <= a.time_ratio && mem <= a.memory_ratio),
                 _ => None,
@@ -407,14 +481,17 @@ fn tiles(s: &Summary) -> Div {
 fn layers(s: &Summary) -> Div {
     let Some(evaluation) = &s.evaluation else {
         return card()
-            .child(heading("五层验证"))
-            .child(muted("还没有评估结果。开发中运行 veriport eval，独立评估运行 veriport submit。"));
+            .child(heading(t!("Five-layer validation", "五层验证")))
+            .child(muted(t!(
+                "No evaluation results yet. Run veriport eval during development, veriport submit for an independent evaluation.",
+                "还没有评估结果。开发中运行 veriport eval，独立评估运行 veriport submit。"
+            )));
     };
     let outcome = &evaluation.outcome;
     let (kind_color, kind_label) = match (evaluation.stale, evaluation.trust) {
-        (true, _) => (AMBER, "已过期：代码在评估之后有改动"),
-        (false, Trust::Independent) => (GREEN, "独立评估，签名有效"),
-        (false, Trust::Local) => (GRAY, "本地评估，不算独立"),
+        (true, _) => (AMBER, t!("Stale: the code changed after the evaluation", "已过期：代码在评估之后有改动")),
+        (false, Trust::Independent) => (GREEN, t!("Independent evaluation, signature valid", "独立评估，签名有效")),
+        (false, Trust::Local) => (GRAY, t!("Local evaluation, not independent", "本地评估，不算独立")),
     };
     let mut row = div().flex().gap_3();
     for layer in Layer::ALL {
@@ -427,6 +504,7 @@ fn layers(s: &Summary) -> Div {
         row = row.child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -436,7 +514,7 @@ fn layers(s: &Summary) -> Div {
                         .text_xl()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(color))
-                        .child(if total == 0 { "无检查".to_string() } else { format!("{passed} / {total}") }),
+                        .child(if total == 0 { t!("no checks", "无检查").to_string() } else { format!("{passed} / {total}") }),
                 )
                 .child(muted(layer_note(layer))),
         );
@@ -445,10 +523,11 @@ fn layers(s: &Summary) -> Div {
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .child(cast::avatar("evaluator", 24.0))
-                .child(heading("五层验证"))
+                .child(heading(t!("Five-layer validation", "五层验证")))
                 .child(badge(kind_label, kind_color))
                 .child(muted(format!("{} · {}", evaluation.kind(), evaluation.evaluated_at))),
         )
@@ -462,10 +541,10 @@ fn layers(s: &Summary) -> Div {
             .child(div().flex_none().text_color(rgb(MUTED)).child(result.case.clone()))
             .child(div().child(result.name.clone()));
         if !result.stage.is_empty() {
-            line = line.child(badge(format!("首个分歧阶段：{}", result.stage), AMBER));
+            line = line.child(badge(tf!("first diverging stage: {}", "首个分歧阶段：{}", result.stage), AMBER));
         }
         if result.total > 0 {
-            line = line.child(muted(format!("一致 {} / {}", result.matched, result.total)));
+            line = line.child(muted(tf!("matched {} / {}", "一致 {} / {}", result.matched, result.total)));
         }
         panel = panel.child(line);
     }
@@ -473,13 +552,14 @@ fn layers(s: &Summary) -> Div {
 }
 
 fn milestones(s: &Summary) -> Div {
-    let mut list = card().flex_1().child(heading(format!(
+    let mut list = card().flex_1().child(heading(tf!(
+        "Milestones {} / {}",
         "里程碑 {} / {}",
         s.milestones_passed,
         s.milestones.len()
     )));
     if s.milestones.is_empty() {
-        return list.child(muted("尚未定义。契约起草完成后会出现在这里。"));
+        return list.child(muted(t!("None defined yet. They appear here once the contract is drafted.", "尚未定义。契约起草完成后会出现在这里。")));
     }
     for row in &s.milestones {
         list = list.child(
@@ -505,13 +585,13 @@ fn finding_row(finding: &Finding) -> Div {
         .child(div().child(finding.title.clone()))
         .child(muted(finding.impact()));
     if !finding.problems.is_empty() {
-        row = row.child(badge("记录不合规", RED));
+        row = row.child(badge(t!("record not compliant", "记录不合规"), RED));
     }
     row
 }
 
 fn findings(s: &Summary) -> Div {
-    let mut list = card().flex_1().child(heading("发现记录"));
+    let mut list = card().flex_1().child(heading(t!("Findings", "发现记录")));
     for class in Class::ALL {
         let items = s.in_class(class);
         let open = s.open_in_class(class);
@@ -523,7 +603,7 @@ fn findings(s: &Summary) -> Div {
                 .pt_1()
                 .child(div().font_weight(FontWeight::MEDIUM).child(class.label()))
                 .child(badge(
-                    format!("{} 条，未解决 {}", items.len(), open),
+                    tf!("{} ({} open)", "{} 条，未解决 {}", items.len(), open),
                     class_color(class, open),
                 )),
         );
@@ -538,7 +618,7 @@ fn blockers(s: &Summary) -> Option<Div> {
     if s.blockers.is_empty() {
         return None;
     }
-    let mut list = card().child(heading("未达标的原因"));
+    let mut list = card().child(heading(t!("Reasons the contract is not met", "未达标的原因")));
     for blocker in &s.blockers {
         list = list.child(div().child(format!("· {blocker}")));
     }
@@ -547,10 +627,11 @@ fn blockers(s: &Summary) -> Option<Div> {
 
 fn integrity(s: &Summary) -> Div {
     let approval = match &s.check.approved {
-        Some((by, at)) => format!("契约由 {by} 于 {at} 批准"),
-        None => "契约尚未批准".to_string(),
+        Some((by, at)) => tf!("Contract approved by {by} at {at}", "契约由 {by} 于 {at} 批准"),
+        None => t!("Contract not approved yet", "契约尚未批准").to_string(),
     };
-    muted(format!(
+    muted(tf!(
+        "{approval} · {} acceptance files sealed · {} modified · {} deleted · {} not sealed · iteration {}",
         "{approval} · 已封存 {} 个验收文件 · 被修改 {} · 被删除 {} · 未封存 {} · 第 {} 轮迭代",
         s.check.sealed,
         s.check.modified.len(),
@@ -569,31 +650,31 @@ impl Dashboard {
             }))
         };
         let running = self.runs.iter().filter(|(_, state, _)| *state == State::Running).count();
-        let launch = if running > 0 { format!("运行（{running} 个进行中）") } else { "运行".to_string() };
+        let launch = if running > 0 { tf!("Run ({running} running)", "运行（{running} 个进行中）") } else { t!("Run", "运行").to_string() };
         div()
             .flex()
             .gap_2()
             .child(tab("tab-launch", launch, Tab::Launch, cx))
-            .child(tab("tab-overview", "总览".to_string(), Tab::Overview, cx))
-            .child(tab("tab-timeline", format!("时间线（{} 条事件）", self.events.len()), Tab::Timeline, cx))
+            .child(tab("tab-overview", t!("Overview", "总览").to_string(), Tab::Overview, cx))
+            .child(tab("tab-timeline", tf!("Timeline ({} events)", "时间线（{} 条事件）", self.events.len()), Tab::Timeline, cx))
     }
 
     fn filters(&self, cx: &mut Context<Self>) -> Div {
         let count = |group: Group| self.events.iter().filter(|event| event.group() == group).count();
         let mut row = div().flex().items_center().gap_2();
         for (id, label, target) in [
-            ("filter-all", format!("全部 {}", self.events.len()), None),
-            ("filter-eval", format!("评估 {}", count(Group::Eval)), Some(Group::Eval)),
-            ("filter-denied", format!("被拦下 {}", count(Group::Denied)), Some(Group::Denied)),
-            ("filter-agent", format!("角色调度 {}", count(Group::Agent)), Some(Group::Agent)),
-            ("filter-progress", format!("其他 {}", count(Group::Progress)), Some(Group::Progress)),
+            ("filter-all", tf!("All {}", "全部 {}", self.events.len()), None),
+            ("filter-eval", tf!("Evaluations {}", "评估 {}", count(Group::Eval)), Some(Group::Eval)),
+            ("filter-denied", tf!("Blocked {}", "被拦下 {}", count(Group::Denied)), Some(Group::Denied)),
+            ("filter-agent", tf!("Delegation {}", "角色调度 {}", count(Group::Agent)), Some(Group::Agent)),
+            ("filter-progress", tf!("Other {}", "其他 {}", count(Group::Progress)), Some(Group::Progress)),
         ] {
             row = row.child(pill(id, label, self.filter == target).on_click(cx.listener(move |this, _, _, cx| {
                 this.filter = target;
                 cx.notify();
             })));
         }
-        let order = if self.newest_first { "最新在上" } else { "最早在上" };
+        let order = if self.newest_first { t!("Newest first", "最新在上") } else { t!("Oldest first", "最早在上") };
         row.child(div().flex_1()).child(pill("order", order, false).on_click(cx.listener(|this, _, _, cx| {
             this.newest_first = !this.newest_first;
             cx.notify();
@@ -626,15 +707,15 @@ impl Dashboard {
                     .child(div().flex_none().text_color(rgb(MUTED)).child(failed.case.clone()))
                     .child(div().child(failed.name.clone()));
                 if !failed.stage.is_empty() {
-                    line = line.child(badge(format!("首个分歧阶段：{}", failed.stage), AMBER));
+                    line = line.child(badge(tf!("first diverging stage: {}", "首个分歧阶段：{}", failed.stage), AMBER));
                 }
                 if failed.total > 0 {
-                    line = line.child(muted(format!("一致 {} / {}", failed.matched, failed.total)));
+                    line = line.child(muted(tf!("matched {} / {}", "一致 {} / {}", failed.matched, failed.total)));
                 }
                 content = content.child(line);
             }
             if brief.failed.len() > FAILED_SHOWN {
-                let label = if open { "收起".to_string() } else { format!("还有 {} 项未通过", brief.failed.len() - FAILED_SHOWN) };
+                let label = if open { t!("Show less", "收起").to_string() } else { tf!("{} more failed", "还有 {} 项未通过", brief.failed.len() - FAILED_SHOWN) };
                 content = content.child(div().flex().child(pill(("more", index), label, false).text_xs().on_click(
                     cx.listener(move |this, _, _, cx| {
                         if !this.expanded.remove(&index) {
@@ -689,20 +770,23 @@ impl Dashboard {
         let mut list = card().gap_0();
         if indices.is_empty() {
             list = list.child(muted(if self.events.is_empty() {
-                "还没有事件。veriport 的每条命令和 hook 的每次拦截都会自动记到这里。"
+                t!(
+                    "No events yet. Every veriport command and every hook block is recorded here automatically.",
+                    "还没有事件。veriport 的每条命令和 hook 的每次拦截都会自动记到这里。"
+                )
             } else {
-                "这一类还没有事件。"
+                t!("No events of this kind yet.", "这一类还没有事件。")
             }));
         }
         if hidden > 0 {
-            list = list.child(div().pb_3().child(muted(format!("更早的 {hidden} 条没有显示，用 veriport log 查看全部。"))));
+            list = list.child(div().pb_3().child(muted(tf!("{hidden} earlier events are not shown; see all of them with veriport log.", "更早的 {hidden} 条没有显示，用 veriport log 查看全部。"))));
         }
         let mut section = (String::new(), u64::MAX);
         for index in indices {
             let event = &self.events[index];
             if section != (event.date().to_string(), event.iteration) {
                 section = (event.date().to_string(), event.iteration);
-                let round = if event.iteration == 0 { "准备阶段".to_string() } else { format!("第 {} 轮", event.iteration) };
+                let round = if event.iteration == 0 { t!("Preparation", "准备阶段").to_string() } else { tf!("Iteration {}", "第 {} 轮", event.iteration) };
                 list = list.child(
                     div()
                         .flex()
@@ -757,10 +841,10 @@ impl Dashboard {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(persona.name))
-                                    .child(muted(format!("“{}”　{count} 条", persona.nick))),
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(persona.name()))
+                                    .child(muted(tf!("{count} events", "{count} 条"))),
                             )
-                            .child(muted(persona.duty)),
+                            .child(muted(tf!("\"{}\" · {}", "“{}”　{}", persona.nick(), persona.duty()))),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.actor = if this.actor == Some(key) { None } else { Some(key) };
@@ -774,8 +858,11 @@ impl Dashboard {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(heading("角色"))
-                    .child(muted("点一个角色只看它的事件。研究者的事件是 veriport decide 记下的决定；评估方出现在每次独立评估上。")),
+                    .child(heading(t!("Roles", "角色")))
+                    .child(muted(t!(
+                        "Click a role to see only its events. The researcher's events are the decisions recorded by veriport decide; the evaluator appears on every independent evaluation.",
+                        "点一个角色只看它的事件。研究者的事件是 veriport decide 记下的决定；评估方出现在每次独立评估上。"
+                    ))),
             )
             .child(strip)
     }
@@ -785,7 +872,7 @@ impl Dashboard {
 fn providers(detection: &Detection) -> Vec<String> {
     let mut providers: Vec<String> = Vec::new();
     for model in &detection.gateway.models {
-        let provider = model.id.split_once('/').map(|(provider, _)| provider).unwrap_or("其他").to_string();
+        let provider = model.id.split_once('/').map(|(provider, _)| provider).unwrap_or(other_provider()).to_string();
         if !providers.contains(&provider) {
             providers.push(provider);
         }
@@ -826,7 +913,7 @@ fn label(text: &'static str) -> Div {
 }
 
 fn row(name: &'static str, content: Div) -> Div {
-    div().flex().items_start().gap_2().child(label(name)).child(content.flex_1())
+    div().flex().items_start().gap_2().child(label(name)).child(content.flex_1().min_w_0())
 }
 
 impl Dashboard {
@@ -892,38 +979,52 @@ impl Dashboard {
     }
 
     fn detection_card(&self, cx: &mut Context<Self>) -> Div {
-        let redo = pill("detect", if self.detecting { "检测中…" } else { "重新检测" }, false).on_click(cx.listener(|this, _, _, cx| {
+        let redo = pill("detect", if self.detecting { t!("Detecting…", "检测中…") } else { t!("Detect again", "重新检测") }, false).on_click(cx.listener(|this, _, _, cx| {
             this.detect(cx);
             cx.notify();
         }));
-        let top = div().flex().items_center().justify_between().child(heading("检测")).child(redo);
+        let top = div().flex().items_center().justify_between().child(heading(t!("Detection", "检测"))).child(redo);
         let Some(detection) = &self.detection else {
-            return card().child(top).child(muted("正在检测 Claude Code、veriport 和模型网关…"));
+            return card().child(top).child(muted(t!("Detecting Claude Code, veriport and the model gateway…", "正在检测 Claude Code、veriport 和模型网关…")));
         };
         let tool = |name: &str, tool: &launch::Tool, missing: &str| match &tool.path {
-            Some(path) => check_row(true, name, format!("{}　{}", tool.version, short_path(path))),
+            Some(path) => check_row(true, name, tf!("{}  {}", "{}　{}", tool.version, short_path(path))),
             None => check_row(false, name, missing.to_string()),
         };
         let gateway = &detection.gateway;
         let via_gateway = self.config.via_gateway();
         card()
             .child(top)
-            .child(tool("Claude Code", &detection.claude, "没有找到 claude 命令，先安装 Claude Code"))
-            .child(tool("veriport 命令", &detection.veriport, "没有找到；插件的 hook 要调用它"))
+            .child(tool("Claude Code", &detection.claude, t!("claude command not found: install Claude Code first", "没有找到 claude 命令，先安装 Claude Code")))
+            .child(tool(t!("veriport", "veriport 命令"), &detection.veriport, t!("not found; the plugin's hooks call it", "没有找到；插件的 hook 要调用它")))
             .child(match &detection.plugin {
-                Some(dir) => check_row(true, "插件目录", short_path(dir)),
-                None => check_row(false, "插件目录", "没有找到；用环境变量 VERIPORT_PLUGIN_DIR 指向 VeriPort 的源码目录".to_string()),
+                Some(dir) => check_row(true, t!("Plugin dir", "插件目录"), short_path(dir)),
+                None => check_row(
+                    false,
+                    t!("Plugin dir", "插件目录"),
+                    t!(
+                        "not found; point the environment variable VERIPORT_PLUGIN_DIR at the VeriPort source directory",
+                        "没有找到；用环境变量 VERIPORT_PLUGIN_DIR 指向 VeriPort 的源码目录"
+                    )
+                    .to_string(),
+                ),
             })
             .child(if gateway.reachable {
-                check_row(true, "模型网关", format!("{}　{} 个模型", gateway.url, gateway.models.len()))
+                check_row(true, t!("Gateway", "模型网关"), tf!("{}  {} models", "{}　{} 个模型", gateway.url, gateway.models.len()))
             } else {
                 check_row(
                     !via_gateway,
-                    "模型网关",
-                    format!("{} 连不上（{}）{}", gateway.url, gateway.problem, if via_gateway { "" } else { "；现在用的是自己的登录，不需要它" }),
+                    t!("Gateway", "模型网关"),
+                    tf!(
+                        "cannot reach {} ({}){}",
+                        "{} 连不上（{}）{}",
+                        gateway.url,
+                        gateway.problem,
+                        if via_gateway { "" } else { t!("; you are using your own login, so it is not needed", "；现在用的是自己的登录，不需要它") }
+                    ),
                 )
             })
-            .children((!detection.blocked.is_empty()).then(|| muted(format!("已排除的模型：{}", detection.blocked.join("、")))))
+            .children((!detection.blocked.is_empty()).then(|| muted(tf!("Excluded models: {}", "已排除的模型：{}", detection.blocked.join(t!(", ", "、"))))))
     }
 
     fn model_rows(&self, detection: &Detection, cx: &mut Context<Self>) -> Div {
@@ -940,10 +1041,10 @@ impl Dashboard {
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .child(which("pick-main", format!("主会话：{}", or(&self.config.model, "未选")), false, cx))
-                .child(which("pick-sub", format!("角色 Agent：{}", or(&self.config.subagent_model, "与主会话相同")), true, cx))
+                .child(which("pick-main", tf!("Main session: {}", "主会话：{}", or(&self.config.model, t!("not chosen", "未选"))), false, cx))
+                .child(which("pick-sub", tf!("Role agents: {}", "角色 Agent：{}", or(&self.config.subagent_model, t!("same as the main session", "与主会话相同"))), true, cx))
                 .children((!self.config.subagent_model.is_empty()).then(|| {
-                    pill("sub-same", "角色改回与主会话相同", false).on_click(cx.listener(|this, _, _, cx| {
+                    pill("sub-same", t!("Reset role agents to the main session's model", "角色改回与主会话相同"), false).on_click(cx.listener(|this, _, _, cx| {
                         this.config.subagent_model.clear();
                         cx.notify();
                     }))
@@ -952,7 +1053,7 @@ impl Dashboard {
         if !self.config.via_gateway() {
             // 用自己的登录：Claude Code 自己的模型别名。
             let mut aliases = div().flex().flex_wrap().gap_2();
-            for (id, alias, text) in [("alias-default", "", "默认"), ("alias-opus", "opus", "opus"), ("alias-sonnet", "sonnet", "sonnet"), ("alias-haiku", "haiku", "haiku")] {
+            for (id, alias, text) in [("alias-default", "", t!("default", "默认")), ("alias-opus", "opus", "opus"), ("alias-sonnet", "sonnet", "sonnet"), ("alias-haiku", "haiku", "haiku")] {
                 let current = if self.picking_subagent { &self.config.subagent_model } else { &self.config.model };
                 aliases = aliases.child(pill(id, text, current == alias).on_click(cx.listener(move |this, _, _, cx| {
                     let slot = if this.picking_subagent { &mut this.config.subagent_model } else { &mut this.config.model };
@@ -963,7 +1064,10 @@ impl Dashboard {
             return column.child(aliases);
         }
         if !detection.gateway.reachable {
-            return column.child(muted("网关连不上，拿不到模型列表。检查上面的地址，或者改用自己的登录。"));
+            return column.child(muted(t!(
+                "Cannot reach the gateway, so there is no model list. Check the address above, or switch to your own login.",
+                "网关连不上，拿不到模型列表。检查上面的地址，或者改用自己的登录。"
+            )));
         }
         let mut tabs = div().flex().flex_wrap().gap_2();
         for (index, provider) in providers(detection).into_iter().enumerate() {
@@ -982,7 +1086,7 @@ impl Dashboard {
         for (index, model) in detection.gateway.models.iter().filter(|model| model.id.starts_with(&prefix)).enumerate() {
             let short = model.id.trim_start_matches(&prefix).to_string();
             if model.blocked {
-                models = models.child(pill(("blocked", index), format!("{short}（已排除）"), false).opacity(0.45).cursor_default());
+                models = models.child(pill(("blocked", index), tf!("{short} (excluded)", "{short}（已排除）"), false).opacity(0.45).cursor_default());
                 continue;
             }
             let id = model.id.clone();
@@ -1001,7 +1105,7 @@ impl Dashboard {
             .flex()
             .flex_wrap()
             .gap_2()
-            .child(pill("via-gateway", "经模型网关", via_gateway).on_click(cx.listener(|this, _, _, cx| {
+            .child(pill("via-gateway", t!("Through the model gateway", "经模型网关"), via_gateway).on_click(cx.listener(|this, _, _, cx| {
                 if !this.config.via_gateway() {
                     this.config.gateway = launch::DEFAULT_GATEWAY.to_string();
                     this.config.model.clear();
@@ -1010,7 +1114,7 @@ impl Dashboard {
                 }
                 cx.notify();
             })))
-            .child(pill("via-login", "用自己的 Claude Code 登录", !via_gateway).on_click(cx.listener(|this, _, _, cx| {
+            .child(pill("via-login", t!("Your own Claude Code login", "用自己的 Claude Code 登录"), !via_gateway).on_click(cx.listener(|this, _, _, cx| {
                 if this.config.via_gateway() {
                     this.config.gateway.clear();
                     this.config.model.clear();
@@ -1019,7 +1123,10 @@ impl Dashboard {
                 cx.notify();
             })));
         let mut permission = div().flex().flex_wrap().items_center().gap_2();
-        for (id, mode, text) in [("perm-edits", "acceptEdits", "试运行（不执行命令）"), ("perm-bypass", "bypassPermissions", "正式运行（允许运行命令）")] {
+        for (id, mode, text) in [
+            ("perm-edits", "acceptEdits", t!("Trial run (commands not executed)", "试运行（不执行命令）")),
+            ("perm-bypass", "bypassPermissions", t!("Real run (commands allowed)", "正式运行（允许运行命令）")),
+        ] {
             permission = permission.child(pill(id, text, self.config.permission_mode == mode).on_click(cx.listener(move |this, _, _, cx| {
                 this.config.permission_mode = mode.to_string();
                 cx.notify();
@@ -1027,19 +1134,30 @@ impl Dashboard {
         }
         let bypass = self.config.permission_mode == "bypassPermissions";
         let permission_note = if bypass {
-            div().text_xs().text_color(rgb(RED)).child("模型可以不经确认运行任何命令。移植要构建和运行参考软件，需要这一档；请只在你愿意交给它的目录和机器上用。")
+            div().text_xs().text_color(rgb(RED)).child(t!(
+                "The model can run any command without confirmation. Porting has to build and run the reference software, so it needs this mode; use it only in a directory and on a machine you are willing to hand over.",
+                "模型可以不经确认运行任何命令。移植要构建和运行参考软件，需要这一档；请只在你愿意交给它的目录和机器上用。"
+            ))
         } else {
-            muted("命令不会被执行（无头模式下没有人确认），流程会停在第一步。只用来确认模型、网关和插件都通。")
+            muted(t!(
+                "Commands are not executed (in headless mode nobody can confirm them), so the workflow stops at the first step. Use it only to check that the model, the gateway and the plugin work.",
+                "命令不会被执行（无头模式下没有人确认），流程会停在第一步。只用来确认模型、网关和插件都通。"
+            ))
         };
         let mut cap = div().flex().flex_wrap().gap_2();
-        for (id, hours, text) in [("cap-1", 1.0, "1 小时"), ("cap-3", 3.0, "3 小时"), ("cap-8", 8.0, "8 小时"), ("cap-0", 0.0, "不限")] {
+        for (id, hours, text) in [
+            ("cap-1", 1.0, t!("1 hour", "1 小时")),
+            ("cap-3", 3.0, t!("3 hours", "3 小时")),
+            ("cap-8", 8.0, t!("8 hours", "8 小时")),
+            ("cap-0", 0.0, t!("No limit", "不限")),
+        ] {
             cap = cap.child(pill(id, text, self.config.max_hours == hours).on_click(cx.listener(move |this, _, _, cx| {
                 this.config.max_hours = hours;
                 cx.notify();
             })));
         }
         let detection = self.detection.clone().unwrap_or_default();
-        let problems = if self.detection.is_some() { self.config.problems(&detection) } else { vec!["正在检测".to_string()] };
+        let problems = if self.detection.is_some() { self.config.problems(&detection) } else { vec![t!("detecting", "正在检测").to_string()] };
         let ready = problems.is_empty();
         let start = div()
             .id("start")
@@ -1050,13 +1168,18 @@ impl Dashboard {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(0xffffff))
             .bg(rgb(if ready { GREEN } else { FAINT }))
-            .child("启动")
+            .child(t!("Start", "启动"))
             .when(ready, |this| {
                 this.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                     let detection = this.detection.clone().unwrap_or_default();
                     this.notice = match launch::start(&this.workdir, &this.config, &detection) {
-                        Ok(run) => format!("已启动 {}（进程 {}），在后台运行；关掉这个窗口它也会继续。", run.id, run.pid),
-                        Err(error) => format!("没有启动：{error:#}"),
+                        Ok(run) => tf!(
+                            "Started {} (process {}), running in the background; it keeps going if you close this window.",
+                            "已启动 {}（进程 {}），在后台运行；关掉这个窗口它也会继续。",
+                            run.id,
+                            run.pid
+                        ),
+                        Err(error) => tf!("Not started: {error:#}", "没有启动：{error:#}"),
                     };
                     this.refresh(false);
                     cx.notify();
@@ -1064,22 +1187,25 @@ impl Dashboard {
             });
         card()
             .gap_3()
-            .child(heading("配置"))
+            .child(heading(t!("Configuration", "配置")))
             .child(row(
-                "要做什么",
+                t!("Request", "要做什么"),
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(self.input(Field::Request, "一句话，例如：用 Rust 重写 STAR", window, cx))
-                    .child(muted("点一下再打字；中文请粘贴（⌘V）。启动后发给 Claude Code 的是 /veriport:port 加这句话。")),
+                    .child(self.input(Field::Request, t!("One sentence, e.g. rewrite fastx_trimmer in Rust", "一句话，例如：用 Rust 重写 fastx_trimmer"), window, cx))
+                    .child(muted(t!(
+                        "Click, then type; paste Chinese text (⌘V). On start, Claude Code is sent /veriport:port followed by this sentence.",
+                        "点一下再打字；中文请粘贴（⌘V）。启动后发给 Claude Code 的是 /veriport:port 加这句话。"
+                    ))),
             ))
-            .child(row("工作目录", div().pt_1().child(short_path(&self.workdir))))
-            .child(row("连接方式", connection))
-            .children(via_gateway.then(|| row("网关地址", div().child(self.input(Field::Gateway, launch::DEFAULT_GATEWAY, window, cx)))))
-            .child(row("模型", self.model_rows(&detection, cx)))
-            .child(row("权限", div().flex().flex_col().gap_1().child(permission).child(permission_note)))
-            .child(row("时间上限", cap))
+            .child(row(t!("Working dir", "工作目录"), div().pt_1().child(short_path(&self.workdir))))
+            .child(row(t!("Connection", "连接方式"), connection))
+            .children(via_gateway.then(|| row(t!("Gateway URL", "网关地址"), div().child(self.input(Field::Gateway, launch::DEFAULT_GATEWAY, window, cx)))))
+            .child(row(t!("Model", "模型"), self.model_rows(&detection, cx)))
+            .child(row(t!("Permissions", "权限"), div().flex().flex_col().gap_1().child(permission).child(permission_note)))
+            .child(row(t!("Time limit", "时间上限"), cap))
             .child(
                 div()
                     .flex()
@@ -1087,18 +1213,21 @@ impl Dashboard {
                     .gap_3()
                     .child(start)
                     .child(if ready {
-                        muted("只对这一个进程设置模型和网关，不改你自己的 Claude Code 配置。")
+                        muted(t!(
+                            "The model and gateway are set for this one process only; your own Claude Code configuration is not changed.",
+                            "只对这一个进程设置模型和网关，不改你自己的 Claude Code 配置。"
+                        ))
                     } else {
-                        div().text_xs().text_color(rgb(AMBER)).child(format!("还不能启动：{}", problems.join("；")))
+                        div().text_xs().text_color(rgb(AMBER)).child(tf!("Cannot start yet: {}", "还不能启动：{}", problems.join(t!("; ", "；"))))
                     }),
             )
             .children((!self.notice.is_empty()).then(|| div().child(self.notice.clone())))
     }
 
     fn runs_card(&self, cx: &mut Context<Self>) -> Div {
-        let mut list = card().gap_3().child(heading("运行"));
+        let mut list = card().gap_3().child(heading(t!("Runs", "运行")));
         if self.runs.is_empty() {
-            return list.child(muted("这个工作目录下还没有启动过运行。"));
+            return list.child(muted(t!("No run has been started in this working directory yet.", "这个工作目录下还没有启动过运行。")));
         }
         for (index, (run, state, progress)) in self.runs.iter().enumerate() {
             let color = match state {
@@ -1107,28 +1236,28 @@ impl Dashboard {
                 State::Failed(143) | State::Failed(137) => GRAY,
                 State::Failed(_) | State::Lost => RED,
             };
-            let model = if run.config.model.is_empty() { "默认模型".to_string() } else { run.config.model.clone() };
+            let model = if run.config.model.is_empty() { t!("default model", "默认模型").to_string() } else { run.config.model.clone() };
             let mut top = div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .child(badge(state.label(), color))
                 .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(run.config.request.clone()))
-                .child(muted(format!("{model}　{}　{}", run.elapsed_text(), run.id)).flex_none())
+                .child(muted(tf!("{model}  {}  {}", "{model}　{}　{}", run.elapsed_text(), run.id)).flex_none())
                 .child(div().flex_1());
             if *state == State::Running {
                 let target = run.clone();
-                top = top.child(pill(("stop", index), "停止", false).on_click(cx.listener(move |this, _, _, cx| {
+                top = top.child(pill(("stop", index), t!("Stop", "停止"), false).on_click(cx.listener(move |this, _, _, cx| {
                     this.notice = match target.stop() {
-                        Ok(()) => format!("已停止 {}", target.id),
-                        Err(error) => format!("没有停止：{error:#}"),
+                        Ok(()) => tf!("Stopped {}", "已停止 {}", target.id),
+                        Err(error) => tf!("Not stopped: {error:#}", "没有停止：{error:#}"),
                     };
                     this.refresh(false);
                     cx.notify();
                 })));
             }
             if let Some(project) = run.project() {
-                top = top.child(pill(("open", index), "看结果", false).on_click(cx.listener(move |this, _, _, cx| {
+                top = top.child(pill(("open", index), t!("View results", "看结果"), false).on_click(cx.listener(move |this, _, _, cx| {
                     this.dir = project.clone();
                     this.tab = Tab::Overview;
                     this.refresh(true);
@@ -1146,8 +1275,8 @@ impl Dashboard {
                             .items_center()
                             .gap_2()
                             .child(cast::avatar(persona.key, 36.0))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(format!("现在：{}", persona.name)))
-                            .child(muted(persona.duty)),
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(tf!("Now: {}", "现在：{}", persona.name())))
+                            .child(muted(persona.duty())),
                     );
                 }
             }
@@ -1155,7 +1284,13 @@ impl Dashboard {
                 // 行首的称呼由头像代替。
                 let persona = (!key.is_empty()).then(|| cast::persona(key));
                 let text = match persona {
-                    Some(persona) => line.strip_prefix(persona.name).map(|rest| rest.trim_start_matches('　')).unwrap_or(line).to_string(),
+                    // 核心库在行首写的是 actor_label 给的称呼，后面英文跟两个空格，中文跟一个全角空格。
+                    Some(persona) => line
+                        .strip_prefix(events::actor_label(key).as_str())
+                        .or_else(|| line.strip_prefix(persona.name()))
+                        .map(|rest| rest.trim_start_matches(['　', ' ']))
+                        .unwrap_or(line)
+                        .to_string(),
                     None => line.clone(),
                 };
                 body = body.child(
@@ -1177,11 +1312,11 @@ impl Dashboard {
                 body = body.child(div().text_xs().text_color(rgb(RED)).child(progress.errors.clone()));
             }
             if run.config.permission_mode == "bypassPermissions" {
-                body = body.child(muted("这次运行允许模型不经确认运行命令。"));
+                body = body.child(muted(t!("This run lets the model run commands without confirmation.", "这次运行允许模型不经确认运行命令。")));
             }
             list = list.child(body);
         }
-        list.child(muted(format!("逐条记录在 {}", short_path(&self.workdir.join(launch::RUNS_DIR)))))
+        list.child(muted(tf!("Line-by-line log in {}", "逐条记录在 {}", short_path(&self.workdir.join(launch::RUNS_DIR)))))
     }
 
     fn launch_page(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1208,11 +1343,29 @@ impl Render for Dashboard {
             .rounded_md()
             .cursor_pointer()
             .hover(|this| this.bg(rgb(BG)))
-            .child("重新校验")
+            .child(t!("Recheck", "重新校验"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.refresh(true);
                 cx.notify();
             }));
+        // 语言开关：上面写的是点了之后换成的语言。
+        let other = match lang::current() {
+            Lang::En => Lang::Zh,
+            Lang::Zh => Lang::En,
+        };
+        let switch = div()
+            .id("lang")
+            .flex_none()
+            .px_3()
+            .py_1()
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|this| this.bg(rgb(BG)))
+            .child(other.name())
+            .on_click(cx.listener(move |this, _, _, cx| this.set_lang(other, cx)));
 
         let root = div()
             .id("root")
@@ -1230,16 +1383,27 @@ impl Render for Dashboard {
             Ok(summary) => summary,
             Err(message) => {
                 let root = root
-                    .child(div().flex().justify_between().child(div().text_2xl().font_weight(FontWeight::BOLD).child("VeriPort")).child(recheck))
-                    .child(self.tabs(cx));
+                    .child(div().text_2xl().font_weight(FontWeight::BOLD).child("VeriPort"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(self.tabs(cx))
+                            .child(div().flex().flex_none().items_center().gap_3().child(switch).child(recheck)),
+                    );
                 if self.tab == Tab::Launch {
                     return root.child(self.launch_page(window, cx));
                 }
                 return root.child(
                     card()
-                        .child(heading("这里还没有项目"))
-                        .child(div().child("到“运行”页启动一次移植；项目建出来之后，结果和时间线会显示在这里。"))
-                        .child(muted(format!("目录：{}　{}", self.dir.display(), message))),
+                        .child(heading(t!("No project here yet", "这里还没有项目")))
+                        .child(div().child(t!(
+                            "Start a port on the Run tab; once the project is created, its results and timeline appear here.",
+                            "到“运行”页启动一次移植；项目建出来之后，结果和时间线会显示在这里。"
+                        )))
+                        .child(muted(tf!("Directory: {}  {}", "目录：{}　{}", self.dir.display(), message))),
                 );
             }
         };
@@ -1251,6 +1415,8 @@ impl Render for Dashboard {
             .gap_4()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -1262,29 +1428,39 @@ impl Render for Dashboard {
                     )
                     .children((!s.request.is_empty()).then(|| muted(s.request.clone())))
                     .children(s.worth.as_ref().map(|worth| {
-                        muted(format!("值不值得重写：{}。{}；{}", worth.value().label(), worth.because(), s.gate.label()))
+                        muted(tf!("Value of rewriting: {} ({}); {}", "值不值得重写：{}。{}；{}", worth.value().label(), worth.because(), s.gate.label()))
                     })),
             )
             .child(
                 div()
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(verdict_color(s.verdict)))
+                    .text_color(rgb(0xffffff))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(s.verdict.label()),
+            );
+        // 语言开关和重新校验放在页签那一行的右边：结论的英文很长，放在标题行会被挤出窗口。
+        let bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(self.tabs(cx))
+            .child(
+                div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_3()
-                    .child(
-                        div()
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(verdict_color(s.verdict)))
-                            .text_color(rgb(0xffffff))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(s.verdict.label()),
-                    )
-                    .child(muted(format!("{} 更新", self.refreshed_at)))
+                    .child(muted(tf!("Updated {}", "{} 更新", self.refreshed_at)))
+                    .child(switch)
                     .child(recheck),
             );
 
-        let root = root.child(header).child(self.tabs(cx));
+        let root = root.child(header).child(bar);
         if self.tab == Tab::Launch {
             return root.child(self.launch_page(window, cx));
         }
@@ -1296,26 +1472,29 @@ impl Render for Dashboard {
             .child(layers(s))
             .child(
                 card()
-                    .child(heading("交叉检验"))
-                    .child(muted(format!("清单之外的输入：{}", s.crosscheck_text()))),
+                    .child(heading(t!("Cross-check", "交叉检验")))
+                    .child(muted(tf!("Inputs outside the acceptance list: {}", "清单之外的输入：{}", s.crosscheck_text()))),
             )
             .child(
                 card()
-                    .child(heading("验收清单的厚度"))
-                    .child(muted(format!(
+                    .child(heading(t!("Thickness of the acceptance list", "验收清单的厚度")))
+                    .child(muted(tf!(
+                        "How thick a list was passed: {}; {} of the probes come from the probe library",
                         "通过的是一份多厚的清单：{}；其中 {} 个探测来自探测库",
                         s.thickness.brief(),
                         s.thickness.shared_probes
                     )))
-                    .child(muted(format!(
+                    .child(muted(tf!(
+                        "Differences found only outside the five-layer validation: {}{}",
                         "五层验证之外才发现的差异：{}{}",
                         s.thickness.escaped_text(),
                         match s.thickness.shortfalls(&s.acceptance.thickness).len() {
                             0 => String::new(),
-                            short => format!("；低于契约下限 {short} 项"),
+                            short => tf!("; {short} below the contract floor", "；低于契约下限 {short} 项"),
                         }
                     )))
-                    .child(muted(format!(
+                    .child(muted(tf!(
+                        "Awaiting the researcher's ruling: {} findings, {} pending decisions (veriport decide)",
                         "等研究者裁决：发现 {} 条，待裁决事项 {} 条（veriport decide）",
                         s.awaiting_ruling().len(),
                         s.pending_decisions
@@ -1323,9 +1502,14 @@ impl Render for Dashboard {
             )
             .child(
                 card()
-                    .child(div().flex().items_center().gap_2().child(cast::avatar("researcher", 24.0)).child(heading("一致之后：由研究者决定")))
-                    .child(muted(format!("参考软件自身的问题（照原样复现的疑似 bug 和假设）：{}", s.reference_issues_text())))
-                    .child(muted(format!(
+                    .child(div().flex().items_center().gap_2().child(cast::avatar("researcher", 24.0)).child(heading(t!("Once the port agrees: for the researcher to decide", "一致之后：由研究者决定"))))
+                    .child(muted(tf!(
+                        "Issues in the reference software itself (suspected bugs and assumptions reproduced as they are): {}",
+                        "参考软件自身的问题（照原样复现的疑似 bug 和假设）：{}",
+                        s.reference_issues_text()
+                    )))
+                    .child(muted(tf!(
+                        "Advice after reproduction: {} pending decision, {} of them would change results",
                         "复现之后的建议：{} 条待决定，其中会改变结果的 {} 条",
                         s.advice.iter().filter(|advice| advice.open()).count(),
                         s.advice
@@ -1334,12 +1518,13 @@ impl Render for Dashboard {
                             .count()
                     )))
                     .child(muted(match &s.bench {
-                        Some(evidence) => format!(
+                        Some(evidence) => tf!(
+                            "Performance evidence: {} benchmarks{}",
                             "性能证据：{} 条基准{}",
                             evidence.benches.len(),
-                            if evidence.stale() { "，部分是旧代码的结果" } else { "" }
+                            if evidence.stale() { t!(", some from older code", "，部分是旧代码的结果") } else { "" }
                         ),
-                        None => "性能证据：还没有基准记录".to_string(),
+                        None => t!("Performance evidence: no benchmark records yet", "性能证据：还没有基准记录").to_string(),
                     })),
             )
             .child(div().flex().items_start().gap_3().child(milestones(s)).child(findings(s)))
@@ -1348,10 +1533,11 @@ impl Render for Dashboard {
 }
 
 fn main() {
-    // 界面目前只有中文：核心库给出的文字（结论、角色名、未达标的原因）也用中文。
-    veriport_core::lang::set_default(veriport_core::lang::Lang::Zh);
-    // 用法：veriport-ui [工作目录或项目目录] [--launch] [--timeline] [--only=eval|denied|agent] [--height=像素]
+    // 用法：veriport-ui [工作目录或项目目录] [--lang=en|zh] [--launch] [--timeline] [--only=eval|denied|agent] [--height=像素]
+    // 界面语言：--lang（也可以写成 --lang en），其次环境变量 VERIPORT_LANG，其次上次在界面里选的，默认英文。
+    // 核心库给出的文字（结论、角色名、未达标的原因）跟着同一个设置走。
     let args: Vec<String> = std::env::args().skip(1).collect();
+    lang::set_default(startup_lang(&args));
     let filter = args.iter().find_map(|arg| match arg.as_str() {
         "--only=eval" => Some(Group::Eval),
         "--only=denied" => Some(Group::Denied),
@@ -1366,7 +1552,7 @@ fn main() {
     } else {
         None
     };
-    let dir = args.iter().find(|arg| !arg.starts_with("--")).map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let dir = dir_arg(&args).map_or_else(|| PathBuf::from("."), PathBuf::from);
     application().run(move |cx: &mut App| {
         let height = args.iter().find_map(|arg| arg.strip_prefix("--height=")?.parse::<f32>().ok()).unwrap_or(780.);
         let bounds = Bounds::centered(None, size(px(1120.), px(height)), cx);
@@ -1390,4 +1576,21 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_flag_and_directory_argument() {
+        let args = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(lang_flag(&args("proj --lang=zh")), Some(Lang::Zh));
+        assert_eq!(lang_flag(&args("--lang en proj")), Some(Lang::En));
+        assert_eq!(lang_flag(&args("--lang=fr proj")), None);
+        assert_eq!(lang_flag(&args("proj --timeline")), None);
+        assert_eq!(dir_arg(&args("--lang zh proj --launch")).map(String::as_str), Some("proj"));
+        assert_eq!(dir_arg(&args("--lang zh")), None);
+        assert_eq!(dir_arg(&args("zh --lang=en")).map(String::as_str), Some("zh"));
+    }
 }
