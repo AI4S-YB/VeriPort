@@ -84,6 +84,8 @@ fn sources() -> Vec<String> {
 
 #[test]
 fn only_a_signed_independent_result_meets_the_contract() {
+    // 这些断言核对的是中文输出；英文输出另有测试。
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let (p, home, key) = project("independent", GOOD_TOOL);
     p.set_milestone("M1", "passed").unwrap();
     assert!(report::summarize(&p).unwrap().blockers.iter().any(|b| b.contains("还没有评估结果")));
@@ -141,6 +143,7 @@ fn only_a_signed_independent_result_meets_the_contract() {
 
 #[test]
 fn evaluator_accepts_new_evidence_but_never_changes_or_holdout() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let (p, home, key) = project("merge", GOOD_TOOL);
     let submission = attest::pack_submission(&p, &sources()).unwrap();
     attest::evaluate_submission(&home, &submission, &key, "auto").unwrap();
@@ -176,6 +179,7 @@ fn evaluator_accepts_new_evidence_but_never_changes_or_holdout() {
 
 #[test]
 fn failed_checks_become_untriaged_findings_once() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     // 丢掉最后一行的实现。
     let (p, home, key) = project("findings", "sed '$d' \"$1/in.txt\" | tr a-z A-Z > \"$2/out.txt\"\n");
     let local = attest::evaluate_local(&p, "auto", false).unwrap().body().unwrap().outcome;
@@ -206,6 +210,7 @@ fn failed_checks_become_untriaged_findings_once() {
 
 #[test]
 fn sandbox_keeps_the_candidate_away_from_the_oracle() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     // 作弊的实现：不做计算，直接把参考结果抄过来。
     let cheat = "cp tests/oracle/c1/out.txt \"$2/out.txt\"\n";
     let (p, _, _) = project("cheat", cheat);

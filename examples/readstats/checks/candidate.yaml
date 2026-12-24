@@ -1,4 +1,4 @@
-# 怎么构建和运行 Rust 实现。由验证 Agent 填写一次。
+# How to build and run the Rust implementation. Filled in once by the validator.
 sources: ["src/**", "Cargo.toml", "Cargo.lock", "vendor/**"]
 build: cargo build --release --quiet
 unit: cargo test --release --quiet

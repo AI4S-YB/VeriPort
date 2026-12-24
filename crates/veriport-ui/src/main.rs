@@ -1348,6 +1348,8 @@ impl Render for Dashboard {
 }
 
 fn main() {
+    // 界面目前只有中文：核心库给出的文字（结论、角色名、未达标的原因）也用中文。
+    veriport_core::lang::set_default(veriport_core::lang::Lang::Zh);
     // 用法：veriport-ui [工作目录或项目目录] [--launch] [--timeline] [--only=eval|denied|agent] [--height=像素]
     let args: Vec<String> = std::env::args().skip(1).collect();
     let filter = args.iter().find_map(|arg| match arg.as_str() {

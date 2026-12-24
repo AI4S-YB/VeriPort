@@ -1,5 +1,5 @@
-//! readstats 的 Rust 重写：统计 FASTQ 里通过过滤的 reads。
-//! 用法：readstats [--min-len N] [--threads N] <输入目录> <输出目录>
+//! Rust rewrite of readstats: statistics of the reads in a FASTQ file that pass the filters.
+//! Usage: readstats [--min-len N] [--threads N] <input directory> <output directory>
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--min-len" => min_len = args.next().ok_or("--min-len 缺少数值")?.parse()?,
+            "--min-len" => min_len = args.next().ok_or("--min-len needs a value")?.parse()?,
             "--threads" => {
                 args.next();
             }
@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let [input, out] = paths.as_slice() else {
-        return Err("用法：readstats [--min-len N] [--threads N] <输入目录> <输出目录>".into());
+        return Err("usage: readstats [--min-len N] [--threads N] <input directory> <output directory>".into());
     };
 
     let trace = Trace::from_env();
@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reader = BufReader::new(GzDecoder::new(File::open(input.join("reads.fq.gz"))?));
     let mut lines = reader.split(b'\n');
     let mut stats = Stats::default();
-    // 按批处理：一批记录先读进来，再统一过滤。阶段计时按批进行，不按单条记录。
+    // Work in batches: a batch of records is read first, then filtered together. Stages are timed per batch, not per record.
     let mut batch: Vec<Vec<u8>> = Vec::with_capacity(4096);
     let mut index = 0usize;
     loop {

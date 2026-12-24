@@ -77,7 +77,7 @@ Check the license before borrowing a technique. Copying or adapting someone else
 
 ## Writing down advice
 
-Things you saw in the diagnosis but did not do this round, or that are not yours to do, record as advice with `veriport advice new`, then finish the body in the generated file. The report's "复现之后的建议" (advice after reproduction) section is made up of them, and the researcher decides the next step from it.
+Things you saw in the diagnosis but did not do this round, or that are not yours to do, record as advice with `veriport advice new`, then finish the body in the generated file. The report's "Advice after reproduction" section is made up of them, and the researcher decides the next step from it.
 
 - Every piece of advice must have a basis (`--basis`): which benchmark, which counter, or which document of which existing implementation. Give the expected gain with numbers and sources where possible; for anything not measured, write "not measured".
 - `--changes-results` must be filled in truthfully:

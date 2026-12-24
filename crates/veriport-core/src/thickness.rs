@@ -130,7 +130,7 @@ pub fn measure(
 }
 
 fn count(value: Option<usize>) -> String {
-    value.map_or("还没有".to_string(), |value| value.to_string())
+    value.map_or(t!("none yet", "还没有").to_string(), |value| value.to_string())
 }
 
 fn floor(value: usize) -> String {
@@ -140,15 +140,15 @@ fn floor(value: usize) -> String {
 impl Thickness {
     /// 放在结论旁边的一句话。
     pub fn brief(&self) -> String {
-        let mut parts = vec![format!("{} 个用例", self.cases + self.holdout_cases)];
+        let mut parts = vec![tf!("{} cases", "{} 个用例", self.cases + self.holdout_cases)];
         if let Some(checks) = self.checks {
-            parts.push(format!("{checks} 项检查"));
+            parts.push(tf!("{checks} checks", "{checks} 项检查"));
         }
         parts.push(match self.crosscheck_inputs {
-            Some(inputs) => format!("交叉检验 {inputs} 份输入"),
-            None => "没有做交叉检验".to_string(),
+            Some(inputs) => tf!("cross-check on {inputs} inputs", "交叉检验 {inputs} 份输入"),
+            None => t!("no cross-check", "没有做交叉检验").to_string(),
         });
-        parts.join("，")
+        parts.join(t!(", ", "，"))
     }
 
     /// 低于契约下限的项。
@@ -156,18 +156,18 @@ impl Thickness {
         let mut out = Vec::new();
         let mut check = |name: &str, actual: usize, min: usize| {
             if actual < min {
-                out.push(format!("{name} {actual}，低于契约要求的 {min}"));
+                out.push(tf!("{name}: {actual}, below the {min} the contract requires", "{name} {actual}，低于契约要求的 {min}"));
             }
         };
-        check("验收用例", self.cases, floors.min_cases);
-        check("错误路径用例", self.error_cases, floors.min_error_cases);
-        check("留出用例", self.holdout_cases, floors.min_holdout_cases);
+        check(t!("acceptance cases", "验收用例"), self.cases, floors.min_cases);
+        check(t!("error-path cases", "错误路径用例"), self.error_cases, floors.min_error_cases);
+        check(t!("holdout cases", "留出用例"), self.holdout_cases, floors.min_holdout_cases);
         // 还没有评估、还没有交叉检验时，另有别的原因拦着，这里不重复报。
         if let Some(checks) = self.checks {
-            check("检查项", checks, floors.min_checks);
+            check(t!("checks", "检查项"), checks, floors.min_checks);
         }
         if floors.min_crosscheck_inputs > 0 {
-            check("交叉检验的输入", self.crosscheck_inputs.unwrap_or(0), floors.min_crosscheck_inputs);
+            check(t!("cross-check inputs", "交叉检验的输入"), self.crosscheck_inputs.unwrap_or(0), floors.min_crosscheck_inputs);
         }
         out
     }
@@ -179,36 +179,50 @@ impl Thickness {
 
     pub fn escaped_text(&self) -> String {
         match (self.escaped_crosscheck, self.escaped_other) {
-            (0, 0) => "0 条".to_string(),
-            (found, 0) => format!("{found} 条（交叉检验发现）"),
-            (0, other) => format!("{other} 条（其他来源发现）"),
-            (found, other) => format!("{} 条（交叉检验 {found}，其他来源 {other}）", found + other),
+            (0, 0) => t!("0", "0 条").to_string(),
+            (found, 0) => tf!("{found} (found by cross-check)", "{found} 条（交叉检验发现）"),
+            (0, other) => tf!("{other} (found by other sources)", "{other} 条（其他来源发现）"),
+            (found, other) => tf!(
+                "{} (cross-check {found}, other sources {other})",
+                "{} 条（交叉检验 {found}，其他来源 {other}）",
+                found + other
+            ),
         }
     }
 
     /// 报告和命令行用的表：指标、当前值、契约下限。
     pub fn rows(&self, floors: &Floors) -> Vec<(&'static str, String, String)> {
         let mut rows = vec![
-            ("验收用例（不含留出）", format!("{}，用到 {} 份不同的输入", self.cases, self.inputs), floor(floors.min_cases)),
-            ("留出用例", self.holdout_cases.to_string(), floor(floors.min_holdout_cases)),
-            ("错误路径用例（预期非零退出）", self.error_cases.to_string(), floor(floors.min_error_cases)),
             (
-                "声明的比对",
-                format!(
+                t!("Acceptance cases (excluding holdout)", "验收用例（不含留出）"),
+                tf!("{}, using {} distinct inputs", "{}，用到 {} 份不同的输入", self.cases, self.inputs),
+                floor(floors.min_cases),
+            ),
+            (t!("Holdout cases", "留出用例"), self.holdout_cases.to_string(), floor(floors.min_holdout_cases)),
+            (
+                t!("Error-path cases (expected to exit non-zero)", "错误路径用例（预期非零退出）"),
+                self.error_cases.to_string(),
+                floor(floors.min_error_cases),
+            ),
+            (
+                t!("Declared comparisons", "声明的比对"),
+                tf!(
+                    "{} outputs, {} properties, {} metamorphic relations, {} cases checked stage by stage",
                     "{} 个输出，{} 条性质，{} 个变形关系，{} 个用例逐阶段核对",
                     self.outputs, self.properties, self.metamorphic, self.staged_cases
                 ),
                 "—".to_string(),
             ),
-            ("评估器运行的检查项", count(self.checks), floor(floors.min_checks)),
+            (t!("Checks run by the evaluator", "评估器运行的检查项"), count(self.checks), floor(floors.min_checks)),
             (
-                "逐条比对的记录",
-                self.records.map_or("还没有".to_string(), |records| records.to_string()),
+                t!("Records compared one by one", "逐条比对的记录"),
+                self.records.map_or(t!("none yet", "还没有").to_string(), |records| records.to_string()),
                 "—".to_string(),
             ),
             (
-                "交叉检验的探测",
-                format!(
+                t!("Cross-check probes", "交叉检验的探测"),
+                tf!(
+                    "{}, declaring {} inputs, using {} / {} kinds of mutation; {} of them from the probe library",
                     "{} 个，声明 {} 份输入，用到 {} / {} 种变异；其中 {} 个来自探测库",
                     self.probes,
                     self.probe_inputs,
@@ -219,27 +233,34 @@ impl Thickness {
                 "—".to_string(),
             ),
             (
-                "交叉检验实际运行的输入",
+                t!("Inputs actually run in the cross-check", "交叉检验实际运行的输入"),
                 match (self.crosscheck_inputs, self.reference_ran) {
-                    (Some(inputs), Some(ran)) => format!(
+                    (Some(inputs), Some(ran)) => tf!(
+                        "{inputs}, {ran} of them adjudicated by the reference software{}",
                         "{inputs} 份，参考软件裁决 {ran} 份{}",
-                        if self.crosscheck_stale { "；针对的是旧代码" } else { "" }
+                        if self.crosscheck_stale { t!("; run on old code", "；针对的是旧代码") } else { "" }
                     ),
-                    _ => "没有做".to_string(),
+                    _ => t!("not done", "没有做").to_string(),
                 },
                 floor(floors.min_crosscheck_inputs),
             ),
-            ("清单之外才发现的差异", self.escaped_text(), "—".to_string()),
+            (
+                t!("Differences found only outside the acceptance list", "清单之外才发现的差异"),
+                self.escaped_text(),
+                "—".to_string(),
+            ),
         ];
         if self.reference_lines > 0 {
             let per_hundred = |n: usize| n as f64 * 100.0 / self.reference_lines as f64;
             rows.push((
-                "相对参考软件的规模",
-                format!(
+                t!("Size relative to the reference software", "相对参考软件的规模"),
+                tf!(
+                    "reference software: {} lines; per hundred lines: {:.1} cases{}",
                     "参考软件 {} 行；每百行 {:.1} 个用例{}",
                     self.reference_lines,
                     per_hundred(self.cases + self.holdout_cases),
-                    self.checks.map_or(String::new(), |checks| format!("、{:.1} 项检查", per_hundred(checks)))
+                    self.checks
+                        .map_or(String::new(), |checks| tf!(", {:.1} checks", "、{:.1} 项检查", per_hundred(checks)))
                 ),
                 "—".to_string(),
             ));
@@ -254,6 +275,7 @@ mod tests {
 
     #[test]
     fn floors_only_bite_when_set() {
+        crate::lang::set_for_thread(crate::lang::Lang::Zh);
         let thin = Thickness { cases: 3, error_cases: 0, checks: Some(12), ..Default::default() };
         assert!(thin.shortfalls(&Floors::default()).is_empty());
         let floors = Floors { min_cases: 10, min_error_cases: 1, min_checks: 12, min_crosscheck_inputs: 50, ..Default::default() };

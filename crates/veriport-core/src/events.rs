@@ -153,14 +153,15 @@ impl Event {
 /// 角色名对应的中文称呼。
 pub fn actor_label(actor: &str) -> String {
     match actor {
-        "main" => "监督者".to_string(),
-        "profiler" => "画像 Agent".to_string(),
-        "spec-writer" => "规格 Agent".to_string(),
-        "implementer" => "实现 Agent".to_string(),
-        "validator" => "验证 Agent".to_string(),
-        "triager" => "分类 Agent".to_string(),
-        "perf" => "性能 Agent".to_string(),
-        "terminal" | "" => "终端".to_string(),
+        "main" => t!("supervisor", "监督者").to_string(),
+        "profiler" => t!("profiler", "画像 Agent").to_string(),
+        "spec-writer" => t!("spec-writer", "规格 Agent").to_string(),
+        "implementer" => t!("implementer", "实现 Agent").to_string(),
+        "validator" => t!("validator", "验证 Agent").to_string(),
+        "triager" => t!("triager", "分类 Agent").to_string(),
+        "perf" => t!("perf agent", "性能 Agent").to_string(),
+        "terminal" | "" => t!("terminal", "终端").to_string(),
+        // researcher、evaluator 等没有单独称呼的名字原样返回。
         other => other.to_string(),
     }
 }
@@ -206,7 +207,7 @@ pub fn append(project: &Project, mut event: Event) -> Result<()> {
         .append(true)
         .open(project.path(EVENTS))
         .and_then(|mut file| file.write_all(line.as_bytes()))
-        .with_context(|| format!("无法写入 {EVENTS}"))
+        .with_context(|| tf!("cannot write {EVENTS}", "无法写入 {EVENTS}"))
 }
 
 /// 记一条事件，署名取当前角色。日志写不进去不应该让命令失败，所以错误只打印。
@@ -231,7 +232,7 @@ pub fn record_as(
         ..Default::default()
     };
     if let Err(error) = append(project, event) {
-        eprintln!("提示：事件没有记入日志（{error:#}）");
+        eprintln!("{}", tf!("note: the event was not written to the log ({error:#})", "提示：事件没有记入日志（{error:#}）"));
     }
 }
 

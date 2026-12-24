@@ -3,7 +3,7 @@
 Design decision records, one matter per file, file name `NNNN-short-title.md`, stating the background, the choice and the reason.
 
 `queue.md` holds the pending decisions for the researcher, append-only. Which option the researcher chose is recorded by them in person running `veriport decide Q<n> --decision <option> --by name`;
-until then the report counts it as “待裁决” (pending decision). An agent may go ahead with the default option for now, but cannot record the decision on the researcher's behalf, and must not write "the researcher has ruled" in the records either.
+until then the report counts it as "pending decision". An agent may go ahead with the default option for now, but cannot record the decision on the researcher's behalf, and must not write "the researcher has ruled" in the records either.
 
 `reference/` holds issues in the reference software itself: suspected bugs that are reproduced as they are, hard-coded assumptions, behavior that does not match the documentation. Create them with `veriport issue new`,
 stating the symptom, the evidence and the impact. They are not errors of the port, but they go into the final report as they are.

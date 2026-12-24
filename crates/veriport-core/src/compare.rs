@@ -28,18 +28,18 @@ impl Comparison {
 
 pub fn is_gzip(path: &Path) -> Result<bool> {
     let mut magic = [0u8; 2];
-    let mut file = File::open(path).with_context(|| format!("无法读取 {}", path.display()))?;
+    let mut file = File::open(path).with_context(|| tf!("Cannot read {}", "无法读取 {}", path.display()))?;
     Ok(file.read(&mut magic)? == 2 && magic == [0x1f, 0x8b])
 }
 
 /// 读取文本文件的全部内容，gzip（包括多个压缩块拼接的）自动解压。
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let file = File::open(path).with_context(|| format!("无法读取 {}", path.display()))?;
+    let file = File::open(path).with_context(|| tf!("Cannot read {}", "无法读取 {}", path.display()))?;
     if is_gzip(path)? {
         MultiGzDecoder::new(file)
             .read_to_end(&mut bytes)
-            .with_context(|| format!("无法解压 {}", path.display()))?;
+            .with_context(|| tf!("Cannot decompress {}", "无法解压 {}", path.display()))?;
     } else {
         BufReader::new(file).read_to_end(&mut bytes)?;
     }
@@ -107,8 +107,8 @@ fn positional(expected: &[String], actual: &[String], eq: impl Fn(&str, &str) ->
             (Some(e), Some(a)) if eq(e, a) => matched += 1,
             (e, a) => {
                 if first_diff.is_none() {
-                    let show = |line: Option<&String>| line.map_or("（没有这一行）".to_string(), |l| clip(l));
-                    first_diff = Some(format!("第 {} 行：期望 {}，实际 {}", index + 1, show(e), show(a)));
+                    let show = |line: Option<&String>| line.map_or(t!("(no such line)", "（没有这一行）").to_string(), |l| clip(l));
+                    first_diff = Some(tf!("line {}: expected {}, actual {}", "第 {} 行：期望 {}，实际 {}", index + 1, show(e), show(a)));
                 }
             }
         }
@@ -131,20 +131,20 @@ fn multiset(expected: &[String], actual: &[String]) -> Comparison {
                 j += 1;
             }
             std::cmp::Ordering::Less => {
-                first_diff.get_or_insert_with(|| format!("实际输出缺少：{}", clip(left[i])));
+                first_diff.get_or_insert_with(|| tf!("Missing from the actual output: {}", "实际输出缺少：{}", clip(left[i])));
                 i += 1;
             }
             std::cmp::Ordering::Greater => {
-                first_diff.get_or_insert_with(|| format!("实际输出多出：{}", clip(right[j])));
+                first_diff.get_or_insert_with(|| tf!("Extra in the actual output: {}", "实际输出多出：{}", clip(right[j])));
                 j += 1;
             }
         }
     }
     if first_diff.is_none() {
         if let Some(line) = left.get(i) {
-            first_diff = Some(format!("实际输出缺少：{}", clip(line)));
+            first_diff = Some(tf!("Missing from the actual output: {}", "实际输出缺少：{}", clip(line)));
         } else if let Some(line) = right.get(j) {
-            first_diff = Some(format!("实际输出多出：{}", clip(line)));
+            first_diff = Some(tf!("Extra in the actual output: {}", "实际输出多出：{}", clip(line)));
         }
     }
     Comparison {
@@ -200,6 +200,7 @@ mod tests {
 
     #[test]
     fn exact_counts_matching_positions() {
+        crate::lang::set_for_thread(crate::lang::Lang::Zh);
         let result = compare(Compare::Exact, 0.0, &lines(&["a", "b", "c"]), &lines(&["a", "x"]));
         assert_eq!((result.matched, result.total), (1, 3));
         assert!(result.first_diff.unwrap().starts_with("第 2 行"));

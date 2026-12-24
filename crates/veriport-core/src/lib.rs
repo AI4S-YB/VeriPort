@@ -1,6 +1,31 @@
 //! VeriPort 的核心逻辑：项目读取、锁定、写入防护、发现记录和验收报告。
 //! 命令行程序和桌面界面都只是这个库的入口。
 
+/// Pick a fixed piece of text by the output language: `t!("English", "中文")`.
+#[macro_export]
+macro_rules! t {
+    ($en:literal, $zh:literal $(,)?) => {
+        if $crate::lang::is_zh() {
+            $zh
+        } else {
+            $en
+        }
+    };
+}
+
+/// `format!` in the output language: `tf!("{n} files", "{n} 个文件")`. Both format strings take the same
+/// arguments; when the word order differs, number the positional ones (`{1} … {0}`).
+#[macro_export]
+macro_rules! tf {
+    ($en:literal, $zh:literal $(, $($arg:tt)*)?) => {
+        if $crate::lang::is_zh() {
+            format!($zh $(, $($arg)*)?)
+        } else {
+            format!($en $(, $($arg)*)?)
+        }
+    };
+}
+
 pub mod advice;
 pub mod attest;
 pub mod bench;
@@ -12,6 +37,7 @@ pub mod eval;
 pub mod events;
 pub mod findings;
 pub mod guard;
+pub mod lang;
 pub mod launch;
 pub mod lock;
 pub mod project;

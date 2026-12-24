@@ -1,6 +1,6 @@
 #!/bin/bash
-# 生成确定性的模拟 reads：make-reads.sh <种子> <条数> <小写比例> <输出目录>
-# 约 5% 的 reads 短于 20bp，约 3% 含 N；按“小写比例”把一部分 reads 写成小写（软屏蔽）。
+# Generate deterministic simulated reads: make-reads.sh <seed> <count> <lowercase fraction> <output directory>
+# About 5% of the reads are shorter than 20 bp and about 3% contain an N; the "lowercase fraction" of the reads is written in lowercase (soft-masked).
 set -euo pipefail
 mkdir -p "$4"
 awk -v seed="$1" -v n="$2" -v lower="$3" 'BEGIN {

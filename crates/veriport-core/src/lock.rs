@@ -57,13 +57,13 @@ impl CheckReport {
 pub fn glob_set(patterns: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
-        builder.add(Glob::new(pattern).with_context(|| format!("无效的路径模式：{pattern}"))?);
+        builder.add(Glob::new(pattern).with_context(|| tf!("invalid path pattern: {pattern}", "无效的路径模式：{pattern}"))?);
     }
     Ok(builder.build()?)
 }
 
 pub fn hash_file(path: &Path) -> Result<String> {
-    let mut file = fs::File::open(path).with_context(|| format!("无法读取 {}", path.display()))?;
+    let mut file = fs::File::open(path).with_context(|| tf!("cannot read {}", "无法读取 {}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 16];
     loop {
@@ -79,7 +79,7 @@ pub fn hash_file(path: &Path) -> Result<String> {
 /// 项目内所有文件的相对路径（正斜杠分隔），按字典序。
 pub fn walk(root: &Path) -> Result<Vec<String>> {
     fn visit(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
-        for entry in fs::read_dir(dir).with_context(|| format!("无法读取目录 {}", dir.display()))? {
+        for entry in fs::read_dir(dir).with_context(|| tf!("cannot read directory {}", "无法读取目录 {}", dir.display()))? {
             let entry = entry?;
             let path = entry.path();
             let kind = entry.file_type()?;
@@ -115,14 +115,14 @@ fn evidence_files(project: &Project) -> Result<Vec<String>> {
 
 pub fn load(project: &Project) -> Result<LockFile> {
     match fs::read_to_string(project.path(LOCK)) {
-        Ok(text) => serde_json::from_str(&text).with_context(|| format!("{LOCK} 格式错误")),
+        Ok(text) => serde_json::from_str(&text).with_context(|| tf!("{LOCK} is malformed", "{LOCK} 格式错误")),
         Err(_) => Ok(LockFile::default()),
     }
 }
 
 pub(crate) fn save(project: &Project, lock: &LockFile) -> Result<()> {
     let text = serde_json::to_string_pretty(lock)? + "\n";
-    fs::write(project.path(LOCK), text).with_context(|| format!("无法写入 {LOCK}"))
+    fs::write(project.path(LOCK), text).with_context(|| tf!("cannot write {LOCK}", "无法写入 {LOCK}"))
 }
 
 /// 契约是否已批准。锁文件损坏时按已锁定处理，避免借此绕过防护。
@@ -155,29 +155,47 @@ pub fn approve(project: &Project, by: &str) -> Result<LockFile> {
     let mut lock = load(project)?;
     if let Some(existing) = &lock.contract {
         bail!(
-            "契约已由 {} 于 {} 批准。修改契约需要研究者运行 veriport relock",
-            existing.approved_by,
-            existing.approved_at
+            "{}",
+            tf!(
+                "the contract was approved by {} at {}. Changing it requires the researcher to run veriport relock",
+                "契约已由 {} 于 {} 批准。修改契约需要研究者运行 veriport relock",
+                existing.approved_by,
+                existing.approved_at
+            )
         );
     }
     // 第一道关口：画像判断不建议重写时，只有研究者决定继续才批准。
     match crate::worth::gate(project)? {
         crate::worth::Gate::Hold => {
             let because = crate::worth::load(project)?.map(|worth| worth.because()).unwrap_or_default();
-            bail!("画像判断不建议重写：{because}。{}", crate::worth::how_to_decide());
+            bail!(
+                "{}",
+                tf!("the profiler judged the rewrite not recommended: {because}. {}", "画像判断不建议重写：{because}。{}", crate::worth::how_to_decide())
+            );
         }
         crate::worth::Gate::Stopped(ruling) => {
-            bail!("研究者 {} 已于 {} 决定不重写，契约不再批准", ruling.by, ruling.at);
+            bail!(
+                "{}",
+                tf!(
+                    "the researcher {} decided not to rewrite at {}; the contract can no longer be approved",
+                    "研究者 {} 已于 {} 决定不重写，契约不再批准",
+                    ruling.by,
+                    ruling.at
+                )
+            );
         }
         _ => {}
     }
     // 契约必须能解析，并且至少写明了参考软件，才值得锁定。
     let contract = project.contract()?;
     if contract.reference.name.is_empty() {
-        bail!("契约中 reference.name 为空，先完成契约再批准");
+        bail!("{}", t!("reference.name is empty in the contract; finish the contract before approving", "契约中 reference.name 为空，先完成契约再批准"));
     }
     if project.milestones()?.is_empty() {
-        bail!("里程碑阶梯为空，先完成 veriport/milestones.yaml 再批准");
+        bail!(
+            "{}",
+            t!("the milestone ladder is empty; finish veriport/milestones.yaml before approving", "里程碑阶梯为空，先完成 veriport/milestones.yaml 再批准")
+        );
     }
     lock.version = 1;
     lock.contract = Some(ContractLock {

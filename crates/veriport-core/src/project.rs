@@ -52,10 +52,10 @@ pub struct Rationale {
 impl Rationale {
     pub fn value_label(&self) -> &'static str {
         match self.value.as_str() {
-            "strong" => "理由充分",
-            "moderate" => "理由一般",
-            "weak" => "理由不足：参考软件既不慢，也有人维护",
-            _ => "未评估",
+            "strong" => t!("strong case", "理由充分"),
+            "moderate" => t!("moderate case", "理由一般"),
+            "weak" => t!("weak case: the reference software is neither slow nor unmaintained", "理由不足：参考软件既不慢，也有人维护"),
+            _ => t!("not assessed", "未评估"),
         }
     }
 
@@ -83,15 +83,15 @@ impl Performance {
     pub fn text(&self) -> Option<String> {
         let mut parts = Vec::new();
         if !self.platform.is_empty() {
-            parts.push(format!("目标平台 {}", self.platform));
+            parts.push(tf!("target platform {}", "目标平台 {}", self.platform));
         }
         if self.threads > 0 {
-            parts.push(format!("{} 线程", self.threads));
+            parts.push(tf!("{} threads", "{} 线程", self.threads));
         }
         if !self.dataset.is_empty() {
-            parts.push(format!("数据集 {}", self.dataset));
+            parts.push(tf!("dataset {}", "数据集 {}", self.dataset));
         }
-        (!self.platform.is_empty() || !self.dataset.is_empty()).then(|| parts.join("，"))
+        (!self.platform.is_empty() || !self.dataset.is_empty()).then(|| parts.join(t!(", ", "，")))
     }
 }
 
@@ -173,6 +173,9 @@ struct MilestoneFile {
 pub struct State {
     pub milestones: BTreeMap<String, String>,
     pub iteration: u64,
+    /// Language of `validation/REPORT.md`: `en` or `zh`. Absent in projects created before the setting existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_lang: Option<String>,
 }
 
 /// 报告用的度量结果。一致率、用时和内存来自评估证明，不读文件；
@@ -203,13 +206,17 @@ impl Project {
 
     pub fn discover(start: &Path) -> Result<Self> {
         let start = fs::canonicalize(start)
-            .with_context(|| format!("目录不存在：{}", start.display()))?;
+            .with_context(|| tf!("directory does not exist: {}", "目录不存在：{}", start.display()))?;
         match Self::find_root(&start) {
             Some(root) => Ok(Self { root }),
             None => bail!(
-                "{} 不在 veriport 项目内（向上找不到 {}），先运行 veriport init",
-                start.display(),
-                GUARD
+                "{}",
+                tf!(
+                    "{} is not inside a veriport project (no {} in it or any parent directory); run veriport init first",
+                    "{} 不在 veriport 项目内（向上找不到 {}），先运行 veriport init",
+                    start.display(),
+                    GUARD
+                )
             ),
         }
     }
@@ -219,16 +226,16 @@ impl Project {
     }
 
     fn read(&self, rel: &str) -> Result<String> {
-        fs::read_to_string(self.path(rel)).with_context(|| format!("无法读取 {rel}"))
+        fs::read_to_string(self.path(rel)).with_context(|| tf!("cannot read {rel}", "无法读取 {rel}"))
     }
 
     pub fn contract(&self) -> Result<Contract> {
-        serde_yaml_ng::from_str(&self.read(CONTRACT)?).with_context(|| format!("{CONTRACT} 格式错误"))
+        serde_yaml_ng::from_str(&self.read(CONTRACT)?).with_context(|| tf!("{CONTRACT} is malformed", "{CONTRACT} 格式错误"))
     }
 
     pub fn milestones(&self) -> Result<Vec<Milestone>> {
         let file: MilestoneFile = serde_yaml_ng::from_str(&self.read(MILESTONES)?)
-            .with_context(|| format!("{MILESTONES} 格式错误"))?;
+            .with_context(|| tf!("{MILESTONES} is malformed", "{MILESTONES} 格式错误"))?;
         // 模板里的占位项没有标题，不算真正的里程碑。
         Ok(file
             .milestones
@@ -238,35 +245,51 @@ impl Project {
     }
 
     pub fn guard(&self) -> Result<GuardConfig> {
-        serde_json::from_str(&self.read(GUARD)?).with_context(|| format!("{GUARD} 格式错误"))
+        serde_json::from_str(&self.read(GUARD)?).with_context(|| tf!("{GUARD} is malformed", "{GUARD} 格式错误"))
     }
 
     /// 状态文件缺失时视为全新项目；格式错误则报错，避免把进度悄悄清零。
     pub fn state(&self) -> Result<State> {
         match fs::read_to_string(self.path(STATE)) {
-            Ok(text) => serde_json::from_str(&text).with_context(|| format!("{STATE} 格式错误")),
+            Ok(text) => serde_json::from_str(&text).with_context(|| tf!("{STATE} is malformed", "{STATE} 格式错误")),
             Err(_) => Ok(State::default()),
         }
     }
 
+    /// The language of the report: the project's setting, or failing that the language of the request.
+    pub fn report_lang(&self) -> crate::lang::Lang {
+        use crate::lang::Lang;
+        let setting = self.state().ok().and_then(|state| state.report_lang).and_then(|code| Lang::parse(&code));
+        setting.unwrap_or_else(|| Lang::of_text(&self.contract().map(|contract| contract.request).unwrap_or_default()))
+    }
+
+    pub fn set_report_lang(&self, lang: crate::lang::Lang) -> Result<()> {
+        let mut state = self.state()?;
+        state.report_lang = Some(lang.code().to_string());
+        self.save_state(&state)
+    }
+
     pub fn save_state(&self, state: &State) -> Result<()> {
         let text = serde_json::to_string_pretty(state)? + "\n";
-        fs::write(self.path(STATE), text).with_context(|| format!("无法写入 {STATE}"))
+        fs::write(self.path(STATE), text).with_context(|| tf!("cannot write {STATE}", "无法写入 {STATE}"))
     }
 
     pub fn metrics(&self) -> Result<Metrics> {
         match fs::read_to_string(self.path(METRICS)) {
-            Ok(text) => serde_json::from_str(&text).with_context(|| format!("{METRICS} 格式错误")),
+            Ok(text) => serde_json::from_str(&text).with_context(|| tf!("{METRICS} is malformed", "{METRICS} 格式错误")),
             Err(_) => Ok(Metrics::default()),
         }
     }
 
     pub fn set_milestone(&self, id: &str, status: &str) -> Result<()> {
         if !MILESTONE_STATUSES.contains(&status) {
-            bail!("未知状态 {status}，可选：{}", MILESTONE_STATUSES.join(" | "));
+            bail!(
+                "{}",
+                tf!("unknown status {status}; choose one of: {}", "未知状态 {status}，可选：{}", MILESTONE_STATUSES.join(" | "))
+            );
         }
         if !self.milestones()?.iter().any(|m| m.id == id) {
-            bail!("{MILESTONES} 中没有里程碑 {id}");
+            bail!("{}", tf!("there is no milestone {id} in {MILESTONES}", "{MILESTONES} 中没有里程碑 {id}"));
         }
         let mut state = self.state()?;
         state.milestones.insert(id.to_string(), status.to_string());

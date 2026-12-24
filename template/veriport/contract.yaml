@@ -24,7 +24,7 @@ target:
 scope:
   # subcommands, modes and options in scope; for the detailed ladder see veriport/milestones.yaml
   included: []
-  # explicitly excluded features; they appear in the report's “未覆盖” (uncovered) section
+  # explicitly excluded features; they appear in the report's "Uncovered" section
   excluded: []
   # total number of the reference software's command-line options, the denominator for coverage
   options_total: 0
@@ -56,7 +56,7 @@ acceptance:
   memory_ratio: 1.0          # Rust peak memory / reference software peak memory; must not be higher than this
   require_independent: true  # the contract is met only with a result signed by the independent evaluation environment (see veriport/evaluator.yaml)
   require_crosscheck: false  # the contract is met only if the current code has been cross-checked (veriport crosscheck); turn on when there is budget to write a second implementation
-  # Lower bounds for the thickness of the acceptance list. “满足契约” (meets the contract) only says that every item on the list passed; if the list is thin, that statement carries little weight;
+  # Lower bounds for the thickness of the acceptance list. "meets the contract" only says that every item on the list passed; if the list is thin, that statement carries little weight;
   # the lower bounds are written here and locked together with the contract, so the agent writing the list cannot lower them afterwards. 0 means not set.
   # Filled in by the spec-writer from the profile: every option in scope, every kind of input situation and every error path corresponds to at least one case.
   thickness:

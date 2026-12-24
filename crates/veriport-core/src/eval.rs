@@ -34,11 +34,11 @@ impl Layer {
 
     pub fn label(self) -> &'static str {
         match self {
-            Layer::Unit => "单元",
-            Layer::Differential => "差分",
-            Layer::Property => "属性",
-            Layer::Metamorphic => "变形",
-            Layer::Holdout => "留出数据",
+            Layer::Unit => t!("unit", "单元"),
+            Layer::Differential => t!("differential", "差分"),
+            Layer::Property => t!("property", "属性"),
+            Layer::Metamorphic => t!("metamorphic", "变形"),
+            Layer::Holdout => t!("holdout", "留出数据"),
         }
     }
 
@@ -71,9 +71,91 @@ pub struct CheckResult {
 
 impl CheckResult {
     /// 同一项检查在多次评估之间保持不变的标识，用来对应发现记录。
+    ///
+    /// 检查的名字随输出语言变，标识不能跟着变：发现记录的 `source` 里存的就是它，
+    /// 以前的记录又是按中文名写下的。所以标识里一律用中文名。
     pub fn key(&self) -> String {
-        format!("{}/{}/{}", self.case, self.layer.key(), self.name)
+        format!("{}/{}/{}", self.case, self.layer.key(), stable_name(self.layer, &self.name))
     }
+}
+
+/// 评估器自己起的检查名。名字进入检查的标识（[`CheckResult::key`]）：
+/// 改这里的英文时，同时改 [`stable_name`] 里认英文名的地方；中文名不能改。
+mod names {
+    use super::Layer;
+
+    pub fn build() -> &'static str {
+        t!("build", "构建")
+    }
+
+    pub fn unit_tests() -> &'static str {
+        t!("unit tests", "单元测试")
+    }
+
+    pub fn stage_counts() -> &'static str {
+        t!("stage counts", "阶段计数")
+    }
+
+    pub fn conserved() -> &'static str {
+        t!("record counts conserved across stages", "各阶段记录数守恒")
+    }
+
+    pub fn deterministic() -> &'static str {
+        t!("repeated runs give the same result", "重复运行结果一致")
+    }
+
+    pub fn thread_invariant(threads: u32, other: u32) -> String {
+        tf!("{} and {} threads give the same result", "线程数 {} 与 {} 结果一致", threads, other)
+    }
+
+    pub fn metamorphic(transform: &str, file: &str) -> String {
+        tf!("{} ({})", "{}（{}）", transform, file)
+    }
+
+    /// 留出层的名字里保留检查原来所在的层。
+    pub fn holdout(layer: Layer, name: &str) -> String {
+        format!("{} {name}", layer.label())
+    }
+}
+
+/// 检查名在标识里的写法：不论名字是用哪种语言起的，都得到中文名。输出文件的路径原样返回。
+fn stable_name(layer: Layer, name: &str) -> String {
+    use crate::lang::{with, Lang};
+
+    let fixed: &[fn() -> &'static str] = match layer {
+        Layer::Unit => &[names::build, names::unit_tests],
+        Layer::Differential => &[names::stage_counts],
+        Layer::Property => &[names::conserved, names::deterministic],
+        Layer::Metamorphic => &[],
+        Layer::Holdout => {
+            for inner in [Layer::Differential, Layer::Property, Layer::Metamorphic] {
+                let zh = with(Lang::Zh, || inner.label());
+                for label in [with(Lang::En, || inner.label()), zh] {
+                    if let Some(rest) = name.strip_prefix(label).and_then(|rest| rest.strip_prefix(' ')) {
+                        return format!("{zh} {}", stable_name(inner, rest));
+                    }
+                }
+            }
+            return name.to_string();
+        }
+    };
+    for fixed in fixed {
+        if with(Lang::En, fixed) == name {
+            return with(Lang::Zh, fixed).to_string();
+        }
+    }
+    if layer == Layer::Property {
+        let threads = name.strip_suffix(" threads give the same result").and_then(|rest| rest.split_once(" and "));
+        if let Some((Ok(threads), Ok(other))) = threads.map(|(a, b)| (a.parse(), b.parse())) {
+            return with(Lang::Zh, || names::thread_invariant(threads, other));
+        }
+    }
+    if layer == Layer::Metamorphic {
+        if let Some((transform, file)) = name.strip_suffix(')').and_then(|rest| rest.split_once(" (")) {
+            return with(Lang::Zh, || names::metamorphic(transform, file));
+        }
+    }
+    name.to_string()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -151,11 +233,11 @@ pub const EXIT_CODE_FILE: &str = "exit_code.txt";
 pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: i32) -> Result<ReferenceRun> {
     let input_dir = root.join(input);
     if !input_dir.is_dir() {
-        bail!("输入目录不存在：{input}");
+        bail!("{}", tf!("Input directory does not exist: {input}", "输入目录不存在：{input}"));
     }
     let out_dir = root.join(out);
     if out_dir.exists() {
-        bail!("{out} 已存在：参考结果不能覆盖，换一个目录");
+        bail!("{}", tf!("{out} already exists: a reference result cannot be overwritten, use another directory", "{out} 已存在：参考结果不能覆盖，换一个目录"));
     }
     fs::create_dir_all(&out_dir)?;
     let (input_dir, out_dir) = (fs::canonicalize(input_dir)?, fs::canonicalize(out_dir)?);
@@ -170,16 +252,20 @@ pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: 
         .stdout(File::create(out_dir.join(STDOUT_FILE))?)
         .stderr(File::create(out_dir.join(STDERR_FILE))?)
         .spawn()
-        .with_context(|| format!("无法执行：{script}"))?;
+        .with_context(|| tf!("Cannot run: {script}", "无法执行：{script}"))?;
     let (code, peak_rss) = wait_with_usage(child)?;
     let seconds = started.elapsed().as_secs_f64();
     if code != Some(expect_exit) {
         let stderr = tail(&out_dir.join(STDERR_FILE), 400);
         let _ = fs::remove_dir_all(&out_dir);
         bail!(
-            "参考软件{}，期望退出码 {expect_exit}，没有保存任何结果{}",
-            code.map_or("被信号终止".to_string(), |c| format!("以退出码 {c} 结束")),
-            if stderr.is_empty() { String::new() } else { format!("：{stderr}") }
+            "{}",
+            tf!(
+                "The reference software {}, expected exit code {expect_exit}; no result was saved{}",
+                "参考软件{}，期望退出码 {expect_exit}，没有保存任何结果{}",
+                code.map_or(t!("was killed by a signal", "被信号终止").to_string(), |c| tf!("exited with code {c}", "以退出码 {c} 结束")),
+                if stderr.is_empty() { String::new() } else { tf!(": {stderr}", "：{stderr}") }
+            )
         );
     }
     fs::write(out_dir.join(EXIT_CODE_FILE), format!("{expect_exit}\n"))?;
@@ -204,8 +290,12 @@ struct Run {
 
 impl Run {
     fn failure(&self) -> String {
-        let code = self.code.map_or("被信号终止".to_string(), |code| format!("退出码 {code}"));
-        format!("运行失败（{code}）{}", if self.stderr.is_empty() { String::new() } else { format!("：{}", self.stderr) })
+        let code = self.code.map_or(t!("killed by a signal", "被信号终止").to_string(), |code| tf!("exit code {code}", "退出码 {code}"));
+        tf!(
+            "Run failed ({code}){}",
+            "运行失败（{code}）{}",
+            if self.stderr.is_empty() { String::new() } else { tf!(": {}", "：{}", self.stderr) }
+        )
     }
 }
 
@@ -224,7 +314,7 @@ fn wait_with_usage(child: Child) -> Result<(Option<i32>, u64)> {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     let reaped = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
     if reaped < 0 {
-        bail!("等待子进程失败：{}", std::io::Error::last_os_error());
+        bail!("{}", tf!("Waiting for the child process failed: {}", "等待子进程失败：{}", std::io::Error::last_os_error()));
     }
     let code = libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));
     // ru_maxrss 在 macOS 上以字节计，在 Linux 上以 KB 计。
@@ -254,19 +344,19 @@ pub(crate) fn tail(path: &Path, limit: usize) -> String {
 pub(crate) fn stage_tree(source: &Path, target: &Path, skip: Option<&Path>) -> Result<()> {
     fn visit(root: &Path, dir: &Path, target: &Path, skip: Option<&Path>) -> Result<()> {
         fs::create_dir_all(target.join(dir.strip_prefix(root).unwrap_or(Path::new(""))))?;
-        for entry in fs::read_dir(dir).with_context(|| format!("无法读取 {}", dir.display()))? {
+        for entry in fs::read_dir(dir).with_context(|| tf!("Cannot read {}", "无法读取 {}", dir.display()))? {
             let path = entry?.path();
             let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             if path.is_dir() {
                 visit(root, &path, target, skip)?;
             } else if skip != Some(rel.as_path()) {
-                fs::copy(&path, target.join(&rel)).with_context(|| format!("无法复制 {}", path.display()))?;
+                fs::copy(&path, target.join(&rel)).with_context(|| tf!("Cannot copy {}", "无法复制 {}", path.display()))?;
             }
         }
         Ok(())
     }
     if !source.is_dir() {
-        bail!("输入目录不存在：{}", source.display());
+        bail!("{}", tf!("Input directory does not exist: {}", "输入目录不存在：{}", source.display()));
     }
     visit(source, source, target, skip)
 }
@@ -310,7 +400,7 @@ impl Runner<'_> {
             command.env(key, value);
         }
         let started = Instant::now();
-        let child = command.spawn().with_context(|| format!("无法执行：{script}"))?;
+        let child = command.spawn().with_context(|| tf!("Cannot run: {script}", "无法执行：{script}"))?;
         let (code, peak_rss) = wait_with_usage(child)?;
         Ok(Run {
             ok: code == Some(0),
@@ -347,7 +437,7 @@ impl Runner<'_> {
         let spec = &case.outputs[index];
         let path = self.evidence.join(&spec.oracle);
         let lines = compare::read_lines(&path)
-            .with_context(|| format!("用例 {} 的参考结果 {} 无法读取", case.id, spec.oracle))?;
+            .with_context(|| tf!("Cannot read reference result {1} of case {0}", "用例 {0} 的参考结果 {1} 无法读取", case.id, spec.oracle))?;
         Ok(compare::without_prefixes(lines, &spec.ignore_prefixes))
     }
 
@@ -370,13 +460,13 @@ impl Runner<'_> {
             let result = match (self.output_lines(case, index, base), self.output_lines(case, index, other)) {
                 (Some(a), Some(b)) => {
                     let mut result = relation(spec.compare, spec.tolerance, &a, &b);
-                    result.first_diff = result.first_diff.map(|diff| format!("{}：{diff}", spec.path));
+                    result.first_diff = result.first_diff.map(|diff| tf!("{}: {diff}", "{}：{diff}", spec.path));
                     result
                 }
                 (a, _) => Comparison {
                     matched: 0,
                     total: a.map_or(1, |lines| lines.len().max(1) as u64),
-                    first_diff: Some(format!("{}：没有生成输出文件", spec.path)),
+                    first_diff: Some(tf!("{}: no output file was produced", "{}：没有生成输出文件", spec.path)),
                 },
             };
             total.matched += result.matched;
@@ -397,7 +487,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     let mut push = |layer: Layer, name: String, passed: bool, matched: u64, total: u64, stage: String, detail: String| {
         let (layer, name) = if holdout {
             // 留出层：按数据归类，名字里保留检查的种类；不带任何数据内容。
-            (Layer::Holdout, format!("{} {name}", layer.label()))
+            (Layer::Holdout, names::holdout(layer, &name))
         } else {
             (layer, name)
         };
@@ -430,7 +520,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
                 None => Comparison {
                     matched: 0,
                     total: expected.len().max(1) as u64,
-                    first_diff: Some("没有生成输出文件".to_string()),
+                    first_diff: Some(t!("No output file was produced", "没有生成输出文件").to_string()),
                 },
             }
         };
@@ -453,9 +543,9 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     let mut reference_run = None;
     if !case.reference_run.is_empty() {
         let path = runner.evidence.join(&case.reference_run);
-        let text = fs::read_to_string(&path).with_context(|| format!("无法读取 {}", case.reference_run))?;
+        let text = fs::read_to_string(&path).with_context(|| tf!("Cannot read {}", "无法读取 {}", case.reference_run))?;
         let reference: ReferenceRun =
-            serde_json::from_str(&text).with_context(|| format!("{} 格式错误", case.reference_run))?;
+            serde_json::from_str(&text).with_context(|| tf!("{} is malformed", "{} 格式错误", case.reference_run))?;
         reference_run = Some(reference);
     }
     // 新构建的程序第一次启动会慢（系统要校验它），所以声明了“重复运行”时用两次里较快的一次计时。
@@ -466,16 +556,20 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     // 阶段计数：与参考软件逐级核对，定位第一个出现分歧的阶段。
     if !case.stages.is_empty() {
         let expected = stages::load(&runner.evidence.join(&case.stages))
-            .with_context(|| format!("用例 {} 的参考阶段计数无法读取", case.id))?;
+            .with_context(|| tf!("Cannot read the reference stage counts of case {}", "用例 {} 的参考阶段计数无法读取", case.id))?;
         let issue = match &base_stages {
             Some(actual) => stages::first_divergence(&expected, actual),
             None => Some(stages::StageIssue {
                 stage: String::new(),
-                detail: "实现没有写出阶段计数（需要使用 veriport-trace 并响应 VERIPORT_TRACE）".to_string(),
+                detail: t!(
+                    "The implementation did not write stage counts (it must use veriport-trace and honor VERIPORT_TRACE)",
+                    "实现没有写出阶段计数（需要使用 veriport-trace 并响应 VERIPORT_TRACE）"
+                )
+                .to_string(),
             }),
         };
         let (stage, detail) = issue.clone().map(|i| (i.stage, i.detail)).unwrap_or_default();
-        push(Layer::Differential, "阶段计数".to_string(), issue.is_none(), 0, 0, stage, detail);
+        push(Layer::Differential, names::stage_counts().to_string(), issue.is_none(), 0, 0, stage, detail);
     }
 
     // 属性：不依赖参考结果、对任何输入都应成立的性质。
@@ -486,18 +580,18 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
                     Some(actual) => stages::conservation(actual),
                     None => Some(stages::StageIssue {
                         stage: String::new(),
-                        detail: "实现没有写出阶段计数".to_string(),
+                        detail: t!("The implementation did not write stage counts", "实现没有写出阶段计数").to_string(),
                     }),
                 };
                 let (stage, detail) = issue.clone().map(|i| (i.stage, i.detail)).unwrap_or_default();
-                push(Layer::Property, "各阶段记录数守恒".to_string(), issue.is_none(), 0, 0, stage, detail);
+                push(Layer::Property, names::conserved().to_string(), issue.is_none(), 0, 0, stage, detail);
             }
             "deterministic" | "thread-invariant" => {
                 let (label, name, threads) = if property == "deterministic" {
-                    ("again", "重复运行结果一致".to_string(), case.threads)
+                    ("again", names::deterministic().to_string(), case.threads)
                 } else {
                     let other = if case.threads == 1 { 4 } else { 1 };
-                    ("threads", format!("线程数 {} 与 {} 结果一致", case.threads, other), other)
+                    ("threads", names::thread_invariant(case.threads, other), other)
                 };
                 let other = runner.run_case(case, label, &input, threads)?;
                 if other.run.ok && property == "deterministic" {
@@ -532,7 +626,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
         let variant_input = runner.work.join(&case.id).join(&label).join("input");
         stage_tree(&input, &variant_input, Some(Path::new(&spec.file)))?;
         transform::apply(spec, &input.join(&spec.file), &variant_input.join(&spec.file))
-            .with_context(|| format!("用例 {}：变换 {} 失败", case.id, spec.transform))?;
+            .with_context(|| tf!("Case {}: transform {} failed", "用例 {}：变换 {} 失败", case.id, spec.transform))?;
         let variant = runner.run_case(case, &label, &variant_input, case.threads)?;
 
         let mut stage = String::new();
@@ -552,7 +646,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
         };
         push(
             Layer::Metamorphic,
-            format!("{}（{}）", spec.transform, spec.file),
+            names::metamorphic(&spec.transform, &spec.file),
             result.passed(),
             result.matched,
             result.total,
@@ -612,15 +706,15 @@ impl Tally {
 
 pub fn run(options: &EvalOptions) -> Result<EvalOutcome> {
     let evidence = fs::canonicalize(&options.evidence)
-        .with_context(|| format!("证据目录不存在：{}", options.evidence.display()))?;
+        .with_context(|| tf!("Evidence directory does not exist: {}", "证据目录不存在：{}", options.evidence.display()))?;
     let candidate = fs::canonicalize(&options.candidate)
-        .with_context(|| format!("实现目录不存在：{}", options.candidate.display()))?;
+        .with_context(|| tf!("Implementation directory does not exist: {}", "实现目录不存在：{}", options.candidate.display()))?;
     let checks = checks::load(&evidence)?;
     if checks.cases.is_empty() {
-        bail!("还没有验证用例：先由验证 Agent 在 {} 下编写", checks::CASES_DIR);
+        bail!("{}", tf!("No acceptance cases yet: the validator writes them under {} first", "还没有验证用例：先由验证 Agent 在 {} 下编写", checks::CASES_DIR));
     }
     if checks.candidate.bin.is_empty() {
-        bail!("{} 没有填写 bin", checks::CANDIDATE_FILE);
+        bail!("{}", tf!("{} does not set bin", "{} 没有填写 bin", checks::CANDIDATE_FILE));
     }
 
     let stamp = std::time::SystemTime::now()
@@ -667,21 +761,21 @@ fn evaluate(runner: &Runner, options: &EvalOptions) -> Result<EvalOutcome> {
     if !checks.candidate.build.is_empty() {
         let build = runner.exec(&checks.candidate.build, true, &[], &runner.work.join("_build"))?;
         if !build.ok {
-            outcome.results.push(step("构建", false, build.failure()));
+            outcome.results.push(step(names::build(), false, build.failure()));
             return Ok(outcome);
         }
     }
     outcome.build_ok = true;
     if !runner.candidate.join(&checks.candidate.bin).is_file() {
         outcome.build_ok = false;
-        outcome.results.push(step("构建", false, format!("构建后没有找到 {}", checks.candidate.bin)));
+        outcome.results.push(step(names::build(), false, tf!("{} not found after the build", "构建后没有找到 {}", checks.candidate.bin)));
         return Ok(outcome);
     }
 
     if !checks.candidate.unit.is_empty() {
         let unit = runner.exec(&checks.candidate.unit, true, &[], &runner.work.join("_unit"))?;
         let detail = if unit.ok { String::new() } else { unit.failure() };
-        outcome.results.push(step("单元测试", unit.ok, detail));
+        outcome.results.push(step(names::unit_tests(), unit.ok, detail));
     }
 
     let mut tally = Tally::default();
@@ -696,4 +790,53 @@ fn evaluate(runner: &Runner, options: &EvalOptions) -> Result<EvalOutcome> {
     }
     outcome.metrics = tally.metrics();
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::{with, Lang};
+
+    fn key(lang: Lang, layer: Layer, holdout: bool, name: &dyn Fn() -> String) -> String {
+        with(lang, || CheckResult {
+            case: "c1".to_string(),
+            milestone: String::new(),
+            layer: if holdout { Layer::Holdout } else { layer },
+            name: if holdout { names::holdout(layer, &name()) } else { name() },
+            passed: false,
+            matched: 0,
+            total: 0,
+            stage: String::new(),
+            detail: String::new(),
+        }
+        .key())
+    }
+
+    #[test]
+    fn check_key_is_the_same_in_every_language() {
+        let checks: Vec<(Layer, Box<dyn Fn() -> String>)> = vec![
+            (Layer::Unit, Box::new(|| names::build().to_string())),
+            (Layer::Unit, Box::new(|| names::unit_tests().to_string())),
+            (Layer::Differential, Box::new(|| "out/calls (final).tsv".to_string())),
+            (Layer::Differential, Box::new(|| names::stage_counts().to_string())),
+            (Layer::Property, Box::new(|| names::conserved().to_string())),
+            (Layer::Property, Box::new(|| names::deterministic().to_string())),
+            (Layer::Property, Box::new(|| names::thread_invariant(1, 4))),
+            (Layer::Metamorphic, Box::new(|| names::metamorphic("shuffle-records", "reads (1).fq"))),
+        ];
+        for (layer, name) in &checks {
+            for holdout in [false, *layer != Layer::Unit] {
+                let zh = key(Lang::Zh, *layer, holdout, name);
+                assert_eq!(key(Lang::En, *layer, holdout, name), zh);
+                // 中文名就是以前写进发现记录的名字，标识里原样保留。
+                let written = with(Lang::Zh, || if holdout { names::holdout(*layer, &name()) } else { name() });
+                assert!(zh.ends_with(&written), "{zh}");
+            }
+        }
+        assert_eq!(key(Lang::En, Layer::Property, false, &|| names::thread_invariant(8, 1)), "c1/property/线程数 8 与 1 结果一致");
+        assert_eq!(
+            key(Lang::En, Layer::Metamorphic, true, &|| names::metamorphic("scale", "counts.tsv")),
+            "c1/holdout/变形 scale（counts.tsv）"
+        );
+    }
 }

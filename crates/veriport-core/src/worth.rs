@@ -41,15 +41,21 @@ impl Maintenance {
             "active" => Self::Active,
             "stale" => Self::Stale,
             "abandoned" => Self::Abandoned,
-            other => bail!("维护状况只能是 active | stale | abandoned，收到的是 {other}"),
+            other => bail!(
+                "{}",
+                tf!(
+                    "maintenance must be one of active | stale | abandoned, got {other}",
+                    "维护状况只能是 active | stale | abandoned，收到的是 {other}"
+                )
+            ),
         })
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Active => "持续维护",
-            Self::Stale => "很少更新",
-            Self::Abandoned => "无人维护",
+            Self::Active => t!("actively maintained", "持续维护"),
+            Self::Stale => t!("rarely updated", "很少更新"),
+            Self::Abandoned => t!("unmaintained", "无人维护"),
         }
     }
 }
@@ -71,15 +77,18 @@ impl Efficiency {
             "low" => Self::Low,
             "adequate" => Self::Adequate,
             "high" => Self::High,
-            other => bail!("效率只能是 low | adequate | high，收到的是 {other}"),
+            other => bail!(
+                "{}",
+                tf!("efficiency must be one of low | adequate | high, got {other}", "效率只能是 low | adequate | high，收到的是 {other}")
+            ),
         })
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Low => "效率低",
-            Self::Adequate => "够用",
-            Self::High => "已经很高",
+            Self::Low => t!("low", "效率低"),
+            Self::Adequate => t!("adequate", "够用"),
+            Self::High => t!("already high", "已经很高"),
         }
     }
 }
@@ -105,9 +114,9 @@ impl Value {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Strong => "值得重写",
-            Self::Moderate => "可以重写",
-            Self::Weak => "不建议重写",
+            Self::Strong => t!("worth rewriting", "值得重写"),
+            Self::Moderate => t!("may be rewritten", "可以重写"),
+            Self::Weak => t!("not recommended", "不建议重写"),
         }
     }
 }
@@ -153,15 +162,36 @@ impl Worth {
     /// 一句话说明结论是怎么来的。
     pub fn because(&self) -> String {
         if !self.alternatives.is_empty() {
-            return format!("已经有在维护的更快实现（{}），没有必要再写一份", self.alternatives.join("；"));
+            return tf!(
+                "a maintained, faster implementation already exists ({}), so there is no need to write another",
+                "已经有在维护的更快实现（{}），没有必要再写一份",
+                self.alternatives.join(t!("; ", "；"))
+            );
         }
         let (maintenance, efficiency) = (self.maintenance.label(), self.efficiency.label());
         match (self.maintenance == Maintenance::Active, self.efficiency) {
-            (true, Efficiency::High) => "参考软件在持续维护，性能也已经很高，重写的收益有限".to_string(),
-            (true, Efficiency::Adequate) => "参考软件在持续维护，效率也够用，重写的收益有限".to_string(),
-            (true, Efficiency::Low) => format!("参考软件{efficiency}，虽然还在{maintenance}"),
-            (false, Efficiency::Low) => format!("参考软件{efficiency}，而且{maintenance}"),
-            (false, _) => format!("参考软件{maintenance}，虽然效率{efficiency}"),
+            (true, Efficiency::High) => t!(
+                "the reference software is actively maintained and its performance is already high, so a rewrite would gain little",
+                "参考软件在持续维护，性能也已经很高，重写的收益有限"
+            )
+            .to_string(),
+            (true, Efficiency::Adequate) => t!(
+                "the reference software is actively maintained and its efficiency is adequate, so a rewrite would gain little",
+                "参考软件在持续维护，效率也够用，重写的收益有限"
+            )
+            .to_string(),
+            (true, Efficiency::Low) => tf!(
+                "the efficiency of the reference software is {efficiency}, although it is still {maintenance}",
+                "参考软件{efficiency}，虽然还在{maintenance}"
+            ),
+            (false, Efficiency::Low) => tf!(
+                "the efficiency of the reference software is {efficiency}, and it is {maintenance}",
+                "参考软件{efficiency}，而且{maintenance}"
+            ),
+            (false, _) => tf!(
+                "the reference software is {maintenance}, although its efficiency is {efficiency}",
+                "参考软件{maintenance}，虽然效率{efficiency}"
+            ),
         }
     }
 }
@@ -189,11 +219,13 @@ impl Gate {
 
     pub fn label(&self) -> String {
         match self {
-            Gate::NotAssessed => "还没有评估".to_string(),
-            Gate::Go => "继续".to_string(),
-            Gate::Hold => "停下，等研究者决定是否继续".to_string(),
-            Gate::Proceed(ruling) => format!("研究者 {} 决定仍然重写", ruling.by),
-            Gate::Stopped(ruling) => format!("研究者 {} 决定不重写", ruling.by),
+            Gate::NotAssessed => t!("not yet assessed", "还没有评估").to_string(),
+            Gate::Go => t!("continue", "继续").to_string(),
+            Gate::Hold => {
+                t!("stop, awaiting the researcher's decision on whether to continue", "停下，等研究者决定是否继续").to_string()
+            }
+            Gate::Proceed(ruling) => tf!("researcher {} decided to rewrite anyway", "研究者 {} 决定仍然重写", ruling.by),
+            Gate::Stopped(ruling) => tf!("researcher {} decided not to rewrite", "研究者 {} 决定不重写", ruling.by),
         }
     }
 }
@@ -203,24 +235,39 @@ pub fn load(project: &Project) -> Result<Option<Worth>> {
     if !path.is_file() {
         return Ok(None);
     }
-    let text = fs::read_to_string(&path).with_context(|| format!("无法读取 {FILE}"))?;
-    serde_json::from_str(&text).map(Some).with_context(|| format!("{FILE} 无法解析"))
+    let text = fs::read_to_string(&path).with_context(|| tf!("cannot read {FILE}", "无法读取 {FILE}"))?;
+    serde_json::from_str(&text).map(Some).with_context(|| tf!("{FILE} cannot be parsed", "{FILE} 无法解析"))
 }
 
 /// 记下评估。契约批准之后不能再改：那时它已经随契约锁定。
 pub fn set(project: &Project, mut worth: Worth) -> Result<Worth> {
     if lock::is_locked(project) {
-        bail!("契约已批准，重写价值的评估随契约锁定，不能再改");
+        bail!(
+            "{}",
+            t!(
+                "the contract is approved; the assessment of whether the rewrite is worth doing is locked with it and can no longer be changed",
+                "契约已批准，重写价值的评估随契约锁定，不能再改"
+            )
+        );
     }
-    for (name, text) in [("维护状况", &worth.maintenance_evidence), ("效率", &worth.efficiency_evidence)] {
+    for (name, text) in [
+        (t!("maintenance", "维护状况"), &worth.maintenance_evidence),
+        (t!("efficiency", "效率"), &worth.efficiency_evidence),
+    ] {
         if text.trim().is_empty() {
-            bail!("{name}需要出处：写明是从哪里看到的、怎么量的，不凭印象");
+            bail!(
+                "{}",
+                tf!(
+                    "{name} needs a source: state where it was seen or how it was measured, not an impression",
+                    "{name}需要出处：写明是从哪里看到的、怎么量的，不凭印象"
+                )
+            );
         }
     }
     worth.alternatives.retain(|item| !item.trim().is_empty());
     worth.at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     let path = project.path(FILE);
-    fs::write(&path, serde_json::to_string_pretty(&worth)? + "\n").with_context(|| format!("无法写入 {FILE}"))?;
+    fs::write(&path, serde_json::to_string_pretty(&worth)? + "\n").with_context(|| tf!("cannot write {FILE}", "无法写入 {FILE}"))?;
     Ok(worth)
 }
 
@@ -248,7 +295,8 @@ pub fn gate(project: &Project) -> Result<Gate> {
 
 /// 研究者怎样做决定，给报告和命令行的提示用。
 pub fn how_to_decide() -> String {
-    format!(
+    tf!(
+        "To continue, the researcher personally runs `veriport decide {RULING_ID} --decision proceed --by <name>` in a terminal (--note can give the reason); to decide against the rewrite, `--decision stop`",
         "要继续，由研究者本人在终端运行 `veriport decide {RULING_ID} --decision proceed --by 姓名`（可以用 --note 写明理由）；决定不做则 `--decision stop`"
     )
 }

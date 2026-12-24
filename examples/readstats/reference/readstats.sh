@@ -1,8 +1,8 @@
 #!/bin/bash
-# readstats 参考实现：统计 FASTQ 里通过过滤的 reads。
-# 用法：readstats.sh [--min-len N] [--threads N] <输入目录> <输出目录>
-# 读取 <输入目录>/reads.fq.gz，写出 <输出目录>/stats.tsv。
-# 设置了 VERIPORT_TRACE 时，把各阶段的记录数写到它指向的文件。
+# readstats reference implementation: statistics of the reads in a FASTQ file that pass the filters.
+# Usage: readstats.sh [--min-len N] [--threads N] <input directory> <output directory>
+# Reads <input directory>/reads.fq.gz and writes <output directory>/stats.tsv.
+# When VERIPORT_TRACE is set, the per-stage record counts are written to the file it names.
 set -euo pipefail
 min_len=20
 while [[ $# -gt 2 ]]; do

@@ -83,6 +83,8 @@ fn check(project: &Project, peer: Option<PathBuf>) -> Record {
 
 #[test]
 fn finds_and_shrinks_a_bug_the_checklist_cannot_see() {
+    // 这些断言核对的是中文输出；英文输出另有测试。
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let project = project("fuzz", DROPS_BLANK, PROBES);
     let record = check(&project, None);
     let tally = &record.probes[0];
@@ -116,6 +118,7 @@ fn finds_and_shrinks_a_bug_the_checklist_cannot_see() {
 
 #[test]
 fn peer_disagreement_is_settled_by_the_reference() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     // 实现是对的，对照实现丢空行：参考软件裁决后不算本项目的发现。
     let project = project("peer-wrong", GOOD, PROBES);
     let peer = project.root.parent().unwrap().join("peer");
@@ -151,6 +154,7 @@ fn peer_disagreement_is_settled_by_the_reference() {
 
 #[test]
 fn without_a_reference_disagreements_stay_unresolved() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let probes = PROBES.replace("    reference: \"tr a-z A-Z < {input}/in.txt > {out}/out.txt\"\n", "");
     let project = project("unresolved", DROPS_BLANK, &probes);
     // 没有参考命令又没有对照实现，无从比起。
@@ -183,6 +187,7 @@ fn without_a_reference_disagreements_stay_unresolved() {
 
 #[test]
 fn contract_can_require_a_crosscheck_of_the_current_code() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let project = project("gate", GOOD, PROBES);
     let blocked = |project: &Project| {
         report::summarize(project).unwrap().blockers.iter().any(|blocker| blocker.contains("交叉检验"))
@@ -210,6 +215,7 @@ fn contract_can_require_a_crosscheck_of_the_current_code() {
 
 #[test]
 fn inputs_found_in_one_port_catch_the_same_bug_in_another() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let base = scratch("corpus");
     let library = base.join("library");
 

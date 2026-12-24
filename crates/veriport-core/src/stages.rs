@@ -27,9 +27,9 @@ struct StageFile {
 }
 
 pub fn load(path: &Path) -> Result<Vec<StageCount>> {
-    let text = fs::read_to_string(path).with_context(|| format!("无法读取阶段计数 {}", path.display()))?;
+    let text = fs::read_to_string(path).with_context(|| tf!("Cannot read stage counts {}", "无法读取阶段计数 {}", path.display()))?;
     let file: StageFile =
-        serde_json::from_str(&text).with_context(|| format!("阶段计数 {} 格式错误", path.display()))?;
+        serde_json::from_str(&text).with_context(|| tf!("Stage counts {} are malformed", "阶段计数 {} 格式错误", path.display()))?;
     Ok(file.stages)
 }
 
@@ -49,7 +49,8 @@ pub fn conservation(stages: &[StageCount]) -> Option<StageIssue> {
             if stage.input != stage.output + dropped {
                 return Some(StageIssue {
                     stage: stage.name.clone(),
-                    detail: format!(
+                    detail: tf!(
+                        "{} records in, {} out, {} dropped, {} unaccounted for",
                         "进入 {} 条，输出 {} 条，丢弃 {} 条，有 {} 条去向不明",
                         stage.input,
                         stage.output,
@@ -63,7 +64,8 @@ pub fn conservation(stages: &[StageCount]) -> Option<StageIssue> {
             if stage.output != next.input {
                 return Some(StageIssue {
                     stage: next.name.clone(),
-                    detail: format!(
+                    detail: tf!(
+                        "The previous stage {} output {} records, this stage received only {}",
                         "上一阶段 {} 输出 {} 条，这一阶段只收到 {} 条",
                         stage.name, stage.output, next.input
                     ),
@@ -81,13 +83,13 @@ pub fn first_divergence(expected: &[StageCount], actual: &[StageCount]) -> Optio
         let Some(got) = actual.iter().find(|stage| stage.name == want.name) else {
             return Some(StageIssue {
                 stage: want.name.clone(),
-                detail: "实现没有报告这个阶段的计数".to_string(),
+                detail: t!("The implementation did not report counts for this stage", "实现没有报告这个阶段的计数").to_string(),
             });
         };
         if got.input != want.input {
             return Some(StageIssue {
                 stage: want.name.clone(),
-                detail: format!("进入的记录数：参考 {}，实现 {}", want.input, got.input),
+                detail: tf!("Records in: reference {}, implementation {}", "进入的记录数：参考 {}，实现 {}", want.input, got.input),
             });
         }
         let nonzero = |counts: &BTreeMap<String, u64>| -> BTreeMap<String, u64> {
@@ -104,7 +106,8 @@ pub fn first_divergence(expected: &[StageCount], actual: &[StageCount]) -> Optio
                     want.dropped.get(*reason).copied().unwrap_or(0) != got.dropped.get(*reason).copied().unwrap_or(0)
                 })
                 .map(|reason| {
-                    format!(
+                    tf!(
+                        "{reason}: reference {}, implementation {}",
                         "{reason}：参考 {}，实现 {}",
                         want.dropped.get(reason).copied().unwrap_or(0),
                         got.dropped.get(reason).copied().unwrap_or(0)
@@ -113,13 +116,13 @@ pub fn first_divergence(expected: &[StageCount], actual: &[StageCount]) -> Optio
                 .collect();
             return Some(StageIssue {
                 stage: want.name.clone(),
-                detail: format!("丢弃的记录数不同（{}）", reasons.join("；")),
+                detail: tf!("Dropped record counts differ ({})", "丢弃的记录数不同（{}）", reasons.join(t!("; ", "；"))),
             });
         }
         if got.output != want.output {
             return Some(StageIssue {
                 stage: want.name.clone(),
-                detail: format!("输出的记录数：参考 {}，实现 {}", want.output, got.output),
+                detail: tf!("Records out: reference {}, implementation {}", "输出的记录数：参考 {}，实现 {}", want.output, got.output),
             });
         }
     }
@@ -155,6 +158,7 @@ mod tests {
 
     #[test]
     fn divergence_points_at_the_earliest_stage() {
+        crate::lang::set_for_thread(crate::lang::Lang::Zh);
         let reference = [stage("read", 100, 100, &[]), stage("filter", 100, 90, &[("short", 10)])];
         // 少读了数据：后面每个阶段都会不同，但应当指向最早的 read。
         let truncated = [stage("read", 34, 34, &[]), stage("filter", 34, 30, &[("short", 4)])];

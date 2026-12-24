@@ -69,16 +69,28 @@ impl Detection {
     pub fn problems(&self, via_gateway: bool) -> Vec<String> {
         let mut problems = Vec::new();
         if self.claude.path.is_none() {
-            problems.push("没有找到 claude 命令：先安装 Claude Code".to_string());
+            problems.push(t!("claude command not found: install Claude Code first", "没有找到 claude 命令：先安装 Claude Code").to_string());
         }
         if self.veriport.path.is_none() {
-            problems.push("没有找到 veriport 命令：插件的 hook 要调用它（cargo install --path crates/veriport-cli）".to_string());
+            problems.push(
+                t!(
+                    "veriport command not found: the plugin's hooks call it (cargo install --path crates/veriport-cli)",
+                    "没有找到 veriport 命令：插件的 hook 要调用它（cargo install --path crates/veriport-cli）"
+                )
+                .to_string(),
+            );
         }
         if self.plugin.is_none() {
-            problems.push("没有找到 VeriPort 插件目录：用环境变量 VERIPORT_PLUGIN_DIR 指向源码目录".to_string());
+            problems.push(
+                t!(
+                    "VeriPort plugin directory not found: point the environment variable VERIPORT_PLUGIN_DIR at the source directory",
+                    "没有找到 VeriPort 插件目录：用环境变量 VERIPORT_PLUGIN_DIR 指向源码目录"
+                )
+                .to_string(),
+            );
         }
         if via_gateway && !self.gateway.reachable {
-            problems.push(format!("模型网关 {} 连不上：{}", self.gateway.url, self.gateway.problem));
+            problems.push(tf!("cannot reach the model gateway {}: {}", "模型网关 {} 连不上：{}", self.gateway.url, self.gateway.problem));
         }
         problems
     }
@@ -119,7 +131,7 @@ fn version_of(path: &Path) -> String {
     let output = Command::new(path).arg("--version").stdin(Stdio::null()).output();
     match output {
         Ok(output) => String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or_default().trim().to_string(),
-        Err(error) => format!("无法运行：{error}"),
+        Err(error) => tf!("cannot run: {error}", "无法运行：{error}"),
     }
 }
 
@@ -171,9 +183,9 @@ pub fn is_blocked(model: &str, blocked: &[String]) -> bool {
 
 /// 网关的模型列表（兼容 OpenAI 的 `/v1/models`）。用 curl，不为这一处引入 HTTP 库。
 pub fn parse_models(text: &str, blocked: &[String]) -> Result<Vec<Model>> {
-    let value: serde_json::Value = serde_json::from_str(text).context("网关返回的不是 JSON")?;
+    let value: serde_json::Value = serde_json::from_str(text).context(t!("the gateway did not return JSON", "网关返回的不是 JSON"))?;
     let Some(items) = value.get("data").and_then(|data| data.as_array()) else {
-        bail!("网关的返回里没有模型列表");
+        bail!("{}", t!("the gateway's response has no model list", "网关的返回里没有模型列表"));
     };
     let mut models: Vec<Model> = items
         .iter()
@@ -192,7 +204,7 @@ pub fn probe_gateway(url: &str, blocked: &[String]) -> Gateway {
     let url = url.trim_end_matches('/').to_string();
     let mut gateway = Gateway { url: url.clone(), ..Default::default() };
     let Some(curl) = which("curl") else {
-        gateway.problem = "没有 curl，无法查询网关".to_string();
+        gateway.problem = t!("curl not found, cannot query the gateway", "没有 curl，无法查询网关").to_string();
         return gateway;
     };
     let output = Command::new(curl)
@@ -264,18 +276,24 @@ impl Config {
     pub fn problems(&self, detection: &Detection) -> Vec<String> {
         let mut problems = detection.problems(self.via_gateway());
         if self.request.trim().is_empty() {
-            problems.push("还没有写要做什么（一句话，例如：用 Rust 重写 STAR）".to_string());
+            problems.push(
+                t!(
+                    "the request is empty: say what to do (one sentence, e.g. rewrite STAR in Rust)",
+                    "还没有写要做什么（一句话，例如：用 Rust 重写 STAR）"
+                )
+                .to_string(),
+            );
         }
         if self.via_gateway() && self.model.trim().is_empty() {
-            problems.push("经网关运行需要选一个模型".to_string());
+            problems.push(t!("running through the gateway requires choosing a model", "经网关运行需要选一个模型").to_string());
         }
         for model in [&self.model, &self.subagent_model] {
             if !model.is_empty() && is_blocked(model, &detection.blocked) {
-                problems.push(format!("模型 {model} 已被排除（blocked_models）"));
+                problems.push(tf!("model {model} is excluded (blocked_models)", "模型 {model} 已被排除（blocked_models）"));
             }
         }
         if !PERMISSION_MODES.contains(&self.permission_mode.as_str()) {
-            problems.push(format!("权限模式只能是 {}", PERMISSION_MODES.join(" | ")));
+            problems.push(tf!("the permission mode must be {}", "权限模式只能是 {}", PERMISSION_MODES.join(" | ")));
         }
         problems
     }
@@ -326,11 +344,11 @@ pub enum State {
 impl State {
     pub fn label(self) -> String {
         match self {
-            State::Running => "运行中".to_string(),
-            State::Finished => "已结束".to_string(),
-            State::Failed(143) | State::Failed(137) => "已停止".to_string(),
-            State::Failed(code) => format!("出错退出（状态码 {code}）"),
-            State::Lost => "进程已不在，没有留下结果".to_string(),
+            State::Running => t!("running", "运行中").to_string(),
+            State::Finished => t!("finished", "已结束").to_string(),
+            State::Failed(143) | State::Failed(137) => t!("stopped", "已停止").to_string(),
+            State::Failed(code) => tf!("exited with an error (status {code})", "出错退出（状态码 {code}）"),
+            State::Lost => t!("the process is gone and left no result", "进程已不在，没有留下结果").to_string(),
         }
     }
 }
@@ -344,12 +362,12 @@ fn slug(text: &str) -> String {
 pub fn start(workdir: &Path, config: &Config, detection: &Detection) -> Result<Run> {
     let problems = config.problems(detection);
     if !problems.is_empty() {
-        bail!("{}", problems.join("；"));
+        bail!("{}", problems.join(t!("; ", "；")));
     }
     let (Some(claude), Some(veriport), Some(plugin)) = (&detection.claude.path, &detection.veriport.path, &detection.plugin) else {
-        bail!("检测结果不完整");
+        bail!("{}", t!("the detection result is incomplete", "检测结果不完整"));
     };
-    fs::create_dir_all(workdir).with_context(|| format!("无法创建 {}", workdir.display()))?;
+    fs::create_dir_all(workdir).with_context(|| tf!("cannot create {}", "无法创建 {}", workdir.display()))?;
     let workdir = workdir.canonicalize()?;
     let runs = workdir.join(RUNS_DIR);
     fs::create_dir_all(&runs)?;
@@ -382,6 +400,8 @@ trap '' TERM
 kill -s TERM -- "-$$" 2>/dev/null
 exit "$status"
 "#;
+    // 脚本写进出错记录的那句话跟随输出语言；脚本本身不变。
+    let script = script.replace("到达时间上限，已停止", t!("time limit reached, stopped", "到达时间上限，已停止"));
     let mut command = Command::new("sh");
     command.arg("-c").arg(script).arg("veriport-run").arg(claude);
     command.arg("-p").arg(format!("/veriport:port {}", config.request.trim()));
@@ -398,6 +418,9 @@ exit "$status"
     path.extend(std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default());
     path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     command.env("PATH", std::env::join_paths(path)?);
+    // Agent 的提示词引用的是英文输出：不管启动它的人在终端里用什么语言，这次会话里 veriport 都说英文。
+    // 报告的语言是项目自己的设置，不受影响。
+    command.env(crate::lang::ENV, "en");
     command.env("VERIPORT_RUN_SECONDS", format!("{}", (config.max_hours.max(0.0) * 3600.0) as u64));
     command.env("VERIPORT_RUN_EXIT", &exit);
     command.env("VERIPORT_RUN_LOG", &log);
@@ -426,7 +449,7 @@ exit "$status"
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let child = command.spawn().context("无法启动 Claude Code")?;
+    let child = command.spawn().context(t!("cannot start Claude Code", "无法启动 Claude Code"))?;
     let run = Run {
         id: id.clone(),
         config: config.clone(),
@@ -494,8 +517,8 @@ impl Run {
     /// 运行了多久，给人看的写法。
     pub fn elapsed_text(&self) -> String {
         match self.elapsed() {
-            Some(elapsed) if elapsed.num_minutes() >= 60 => format!("{} 小时 {} 分", elapsed.num_hours(), elapsed.num_minutes() % 60),
-            Some(elapsed) => format!("{} 分 {} 秒", elapsed.num_minutes(), elapsed.num_seconds() % 60),
+            Some(elapsed) if elapsed.num_minutes() >= 60 => tf!("{} h {} min", "{} 小时 {} 分", elapsed.num_hours(), elapsed.num_minutes() % 60),
+            Some(elapsed) => tf!("{} min {} s", "{} 分 {} 秒", elapsed.num_minutes(), elapsed.num_seconds() % 60),
             None => String::new(),
         }
     }
@@ -503,7 +526,7 @@ impl Run {
     /// 停止这次运行：向它的进程组发终止信号。只对从这里启动、仍在运行的进程有效。
     pub fn stop(&self) -> Result<()> {
         if self.state() != State::Running {
-            bail!("这次运行已经不在运行");
+            bail!("{}", t!("this run is no longer running", "这次运行已经不在运行"));
         }
         #[cfg(unix)]
         // SAFETY: 进程组是 start 里为这次运行新建的，组号等于记录下来的 pid。
@@ -627,7 +650,7 @@ pub fn describe_as(line: &str, roles: &BTreeMap<String, String>) -> Option<(Stri
                 Some(parent) => roles.get(parent).map(String::as_str).unwrap_or("agent"),
             };
             let who = match key {
-                "agent" => "角色 Agent".to_string(),
+                "agent" => t!("role agent", "角色 Agent").to_string(),
                 key => crate::events::actor_label(key),
             };
             let mut parts = Vec::new();
@@ -635,13 +658,13 @@ pub fn describe_as(line: &str, roles: &BTreeMap<String, String>) -> Option<(Stri
                 match block.get("type").and_then(|kind| kind.as_str()) {
                     Some("text") => parts.push(clip(block.get("text")?.as_str()?, 120)),
                     Some("tool_use") => {
-                        let name = block.get("name").and_then(|name| name.as_str()).unwrap_or("工具");
+                        let name = block.get("name").and_then(|name| name.as_str()).unwrap_or(t!("tool", "工具"));
                         let input = block.get("input");
                         let detail = ["command", "file_path", "description", "pattern", "prompt"]
                             .iter()
                             .find_map(|key| input?.get(key)?.as_str())
                             .unwrap_or_default();
-                        parts.push(format!("{name}：{}", clip(detail, 100)));
+                        parts.push(tf!("{name}: {}", "{name}：{}", clip(detail, 100)));
                     }
                     _ => {}
                 }
@@ -650,22 +673,23 @@ pub fn describe_as(line: &str, roles: &BTreeMap<String, String>) -> Option<(Stri
             if parts.is_empty() {
                 return None;
             }
-            return Some((key.to_string(), format!("{who}　{}", parts.join("　｜　"))));
+            return Some((key.to_string(), tf!("{who}  {}", "{who}　{}", parts.join(t!("  |  ", "　｜　")))));
         }
         // 试运行模式下命令得不到许可：让用户看到流程为什么不往下走。
         "system" if value.get("subtype").and_then(|kind| kind.as_str()) == Some("permission_denied") => {
-            let tool = value.get("tool_name").and_then(|name| name.as_str()).unwrap_or("工具");
+            let tool = value.get("tool_name").and_then(|name| name.as_str()).unwrap_or(t!("tool", "工具"));
             let message = value.get("message").and_then(|text| text.as_str()).unwrap_or_default();
-            format!("未获许可　{tool}：{}", clip(message, 110))
+            tf!("not permitted  {tool}: {}", "未获许可　{tool}：{}", clip(message, 110))
         }
         "result" => {
             let turns = value.get("num_turns").and_then(|turns| turns.as_u64()).unwrap_or(0);
             let minutes = value.get("duration_ms").and_then(|ms| ms.as_f64()).unwrap_or(0.0) / 60000.0;
             let failed = value.get("is_error").and_then(|flag| flag.as_bool()).unwrap_or(false);
             let text = value.get("result").and_then(|text| text.as_str()).unwrap_or_default();
-            format!(
+            tf!(
+                "{}, {turns} turns, {minutes:.1} min: {}",
                 "{}，{turns} 个回合，{minutes:.1} 分钟：{}",
-                if failed { "出错结束" } else { "结束" },
+                if failed { t!("ended with an error", "出错结束") } else { t!("finished", "结束") },
                 clip(text, 160)
             )
         }
@@ -726,6 +750,7 @@ mod tests {
 
     #[test]
     fn a_blocked_or_missing_model_cannot_be_launched() {
+        crate::lang::set_for_thread(crate::lang::Lang::Zh);
         let detection = Detection {
             claude: Tool { path: Some("/bin/sh".into()), version: "1".into() },
             veriport: Tool { path: Some("/bin/sh".into()), version: "1".into() },
@@ -749,6 +774,7 @@ mod tests {
 
     #[test]
     fn stream_lines_become_readable_activity() {
+        crate::lang::set_for_thread(crate::lang::Lang::Zh);
         let tool = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"先看  画像"},{"type":"tool_use","name":"Bash","input":{"command":"veriport worth"}}]}}"#;
         assert_eq!(describe(tool).unwrap(), "监督者　先看 画像　｜　Bash：veriport worth");
         let sub = r#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"specs/01.md"}}]}}"#;

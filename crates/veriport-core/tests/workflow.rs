@@ -55,6 +55,8 @@ fn file(path: &str) -> serde_json::Value {
 
 #[test]
 fn approval_happens_once_and_tampering_is_detected() {
+    // 这些断言核对的是中文输出；英文输出另有测试。
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let p = project("lock");
     assert_eq!(report::summarize(&p).unwrap().verdict, Verdict::NotApproved);
 
@@ -83,6 +85,7 @@ fn approval_happens_once_and_tampering_is_detected() {
 
 #[test]
 fn only_a_ruling_makes_a_difference_acceptable() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let p = project("findings");
     lock::approve(&p, "auto").unwrap();
 
@@ -155,6 +158,7 @@ fn only_a_ruling_makes_a_difference_acceptable() {
 
 #[test]
 fn a_thin_checklist_does_not_meet_a_contract_that_sets_a_floor() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let p = project("thickness");
     let contract = fs::read_to_string(p.path("veriport/contract.yaml")).unwrap();
     assert!(contract.contains("min_cases: 0"), "模板契约应当带厚度下限一节");
@@ -176,6 +180,7 @@ fn a_thin_checklist_does_not_meet_a_contract_that_sets_a_floor() {
 
 #[test]
 fn guard_separates_roles() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let p = project("guard");
     let implementer = Some("veriport:implementer");
     let validator = Some("veriport:validator");
@@ -236,6 +241,7 @@ fn guard_separates_roles() {
 
 #[test]
 fn events_record_who_did_what() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let p = project("events");
 
     // hook 的判断带着写日志需要的上下文：哪个项目、哪个角色、想做什么。
@@ -275,6 +281,7 @@ fn events_record_who_did_what() {
 
 #[test]
 fn a_local_evaluator_directory_is_off_limits_to_every_role() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let project = project("evaluator-dir");
     let base = project.root.parent().unwrap().join(format!("veriport-test-{}-eval side", std::process::id()));
     let _ = fs::remove_dir_all(&base);
@@ -307,6 +314,7 @@ fn a_local_evaluator_directory_is_off_limits_to_every_role() {
 
 #[test]
 fn a_maintained_fast_tool_stops_at_the_first_gate() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     use veriport_core::worth::{self, Efficiency, Gate, Maintenance, Value, Worth};
 
     let p = project("worth");
@@ -366,6 +374,7 @@ fn a_maintained_fast_tool_stops_at_the_first_gate() {
 
 #[test]
 fn the_worth_assessment_is_locked_with_the_contract() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     use veriport_core::worth::{self, Efficiency, Gate, Maintenance, Value, Worth};
 
     let p = project("worth-lock");

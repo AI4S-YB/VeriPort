@@ -83,6 +83,8 @@ fn current(project: &Project) -> String {
 
 #[test]
 fn bench_measures_verifies_and_compares_with_the_previous_version() {
+    // 这些断言核对的是中文输出；英文输出另有测试。
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let project = project("bench", GOOD);
     let record = run(&project);
     let whole = &record.benches[0];
@@ -135,6 +137,7 @@ fn bench_measures_verifies_and_compares_with_the_previous_version() {
 
 #[test]
 fn reference_issues_and_advice_reach_the_report_without_changing_the_verdict() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let project = project("issues", GOOD);
     let before = report::summarize(&project).unwrap();
     assert!(before.reference_issues.is_empty());

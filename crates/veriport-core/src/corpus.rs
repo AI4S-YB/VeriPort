@@ -85,9 +85,9 @@ pub struct Entry {
 
 impl Entry {
     pub fn describe(&self) -> String {
-        let what = if self.kind == "repro" { "分歧输入" } else { "探测" };
-        let note = if self.note.is_empty() { String::new() } else { format!("：{}", self.note) };
-        format!("{}（{} 的{what} {}{note}）", self.key, self.origin, self.origin_id)
+        let what = if self.kind == "repro" { t!("diverging input", "分歧输入") } else { t!("probe", "探测") };
+        let note = if self.note.is_empty() { String::new() } else { tf!(": {}", "：{}", self.note) };
+        tf!("{0} ({what} {2} from {1}{note})", "{0}（{1} 的{what} {2}{note}）", self.key, self.origin, self.origin_id)
     }
 
     /// 导入后生成的探测编号。带变异的条目另有一个不带变异的 `-base`。
@@ -109,7 +109,13 @@ fn reference_of(project: &Project, shelf: Option<&str>) -> Result<(String, Strin
     let contract = project.contract()?;
     let name = slug(shelf.unwrap_or(&contract.reference.name));
     if name.is_empty() {
-        bail!("契约还没有填参考软件的名字（reference.name），探测库按它归档；也可以用 --shelf 指定");
+        bail!(
+            "{}",
+            t!(
+                "The contract does not name the reference software yet (reference.name), and the probe library is filed by it; --shelf can name it instead",
+                "契约还没有填参考软件的名字（reference.name），探测库按它归档；也可以用 --shelf 指定"
+            )
+        );
     }
     Ok((name, contract.reference.version))
 }
@@ -135,14 +141,14 @@ fn read_index(shelf: &Path) -> Result<Index> {
     if !path.is_file() {
         return Ok(Index::default());
     }
-    let text = fs::read_to_string(&path).with_context(|| format!("无法读取 {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("{} 无法解析", path.display()))
+    let text = fs::read_to_string(&path).with_context(|| tf!("Cannot read {}", "无法读取 {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| tf!("Cannot parse {}", "{} 无法解析", path.display()))
 }
 
 /// 目录里的普通文件（相对路径，正斜杠，已排序）。符号链接和特殊文件不算。
 fn files_of(dir: &Path) -> Result<Vec<String>> {
     fn visit(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
-        for entry in fs::read_dir(dir).with_context(|| format!("无法读取 {}", dir.display()))? {
+        for entry in fs::read_dir(dir).with_context(|| tf!("Cannot read {}", "无法读取 {}", dir.display()))? {
             let entry = entry?;
             let kind = entry.file_type()?;
             let path = entry.path();
@@ -247,7 +253,7 @@ fn copy_tree(source: &Path, target: &Path, files: &[String]) -> Result<()> {
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::copy(source.join(rel), &to).with_context(|| format!("无法复制 {rel}"))?;
+        fs::copy(source.join(rel), &to).with_context(|| tf!("Cannot copy {rel}", "无法复制 {rel}"))?;
     }
     Ok(())
 }
@@ -272,19 +278,24 @@ pub fn export(project: &Project, library: &Path, shelf: Option<&str>, max_bytes:
     let mut report = Exported { reference, ..Default::default() };
 
     for Draft { mut entry, source } in drafts(project)? {
-        let label = format!("{} {}", if entry.kind == "repro" { "分歧输入" } else { "探测" }, entry.origin_id);
+        let label = format!("{} {}", if entry.kind == "repro" { t!("diverging input", "分歧输入") } else { t!("probe", "探测") }, entry.origin_id);
         if index.entries.iter().any(|known| known.key == entry.key) {
             report.known += 1;
             continue;
         }
         if entry.files.is_empty() {
-            report.skipped.push((label, "输入目录是空的".to_string()));
+            report.skipped.push((label, t!("the input directory is empty", "输入目录是空的").to_string()));
             continue;
         }
         if entry.bytes > max_bytes {
             report.skipped.push((
                 label,
-                format!("输入有 {:.1} MB，超过上限 {:.1} MB", entry.bytes as f64 / 1_048_576.0, max_bytes as f64 / 1_048_576.0),
+                tf!(
+                    "the input is {:.1} MB, over the limit of {:.1} MB",
+                    "输入有 {:.1} MB，超过上限 {:.1} MB",
+                    entry.bytes as f64 / 1_048_576.0,
+                    max_bytes as f64 / 1_048_576.0
+                ),
             ));
             continue;
         }
@@ -385,9 +396,15 @@ pub fn status(project: &Project, library: &Path, options: &Options) -> Result<St
     let probes = crosscheck::load(&project.root)?;
     if let Some(id) = &options.like {
         match probes.iter().find(|probe| &probe.id == id) {
-            None => bail!("没有探测 {id}"),
+            None => bail!("{}", tf!("No probe {id}", "没有探测 {id}")),
             Some(probe) if probe.reference.is_empty() || probe.mutate.is_none() => {
-                bail!("探测 {id} 不能当模板：模板要有参考命令和 mutate（这样才知道哪个文件是数据）")
+                bail!(
+                    "{}",
+                    tf!(
+                        "Probe {id} cannot serve as a template: a template needs a reference command and mutate (that is how the data file is known)",
+                        "探测 {id} 不能当模板：模板要有参考命令和 mutate（这样才知道哪个文件是数据）"
+                    )
+                )
             }
             Some(_) => {}
         }
@@ -498,14 +515,20 @@ pub fn import(project: &Project, library: &Path, options: &Options) -> Result<Im
         let input = format!("{FIXTURES_DIR}/{}", entry.key);
         let target = project.path(&input);
         if target.exists() {
-            bail!("{input} 已经存在，但项目里没有对应的探测：先处理这个目录再导入");
+            bail!(
+                "{}",
+                tf!(
+                    "{input} already exists but the project has no matching probe: deal with this directory before importing",
+                    "{input} 已经存在，但项目里没有对应的探测：先处理这个目录再导入"
+                )
+            );
         }
         let scene = project.path(&template.input);
         copy_tree(&scene, &target, &files_of(&scene)?)?;
         staged.push(target.clone());
         for (from, to) in take {
             fs::copy(shelf.join("entries").join(&entry.key).join("input").join(from), target.join(to))
-                .with_context(|| format!("探测库里的条目 {} 不完整：缺 {from}", entry.key))?;
+                .with_context(|| tf!("Entry {} in the probe library is incomplete: {from} is missing", "探测库里的条目 {} 不完整：缺 {from}", entry.key))?;
         }
         let ids = entry.probe_ids();
         for id in &ids {
@@ -542,11 +565,12 @@ pub fn import(project: &Project, library: &Path, options: &Options) -> Result<Im
         }
         let files: Vec<String> =
             take.iter().map(|(from, to)| if from == to { from.clone() } else { format!("{from} → {to}") }).collect();
-        notes += &format!(
+        notes += &tf!(
+            "# {} ← {}; template {template_id}; takes {}\n",
             "# {} ← {}；模板 {template_id}；取用 {}\n",
-            ids.join("、"),
+            ids.join(t!(", ", "、")),
             entry.describe().replace('\n', " "),
-            files.join("、")
+            files.join(t!(", ", "、"))
         );
         report.probes.push(ids);
     }
@@ -558,7 +582,10 @@ pub fn import(project: &Project, library: &Path, options: &Options) -> Result<Im
         suffix += 1;
         rel = format!("{PROBES_DIR}/{PROBE_PREFIX}{stamp}-{suffix}.yaml");
     }
-    let text = format!(
+    let text = tf!(
+        "# Generated by veriport corpus import: probe inputs that other ports accumulated on the same reference software.\n\
+         # Each input is under tests/fixtures/corpus/: a copy of the template probe's input directory, with the files of the same name replaced by those from the probe library.\n\
+         # They run exactly as the template does; every input is adjudicated on the spot by this project's reference software.\n{notes}{}",
         "# 由 veriport corpus import 生成：别的移植在同一个参考软件上积累的探测输入。\n\
          # 每条输入在 tests/fixtures/corpus/ 下：模板探测的输入目录的副本，其中同名的文件换成探测库里的。\n\
          # 运行方式照抄模板；每份输入都由本项目的参考软件现场裁决。\n{notes}{}",
@@ -575,7 +602,7 @@ pub fn import(project: &Project, library: &Path, options: &Options) -> Result<Im
         for dir in staged {
             let _ = fs::remove_dir_all(dir);
         }
-        return Err(error.context("导入生成的探测无法读回，已撤销"));
+        return Err(error.context(t!("The probes generated by the import cannot be read back; the import was undone", "导入生成的探测无法读回，已撤销")));
     }
     report.file = Some(rel);
     report.status = status;

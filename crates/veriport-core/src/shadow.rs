@@ -46,7 +46,7 @@ fn private(rel: &str) -> bool {
 
 fn files(root: &Path) -> Result<Vec<String>> {
     fn visit(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
-        for entry in fs::read_dir(dir).with_context(|| format!("无法读取 {}", dir.display()))? {
+        for entry in fs::read_dir(dir).with_context(|| tf!("Cannot read {}", "无法读取 {}", dir.display()))? {
             let path = entry?.path();
             let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
             if path.is_dir() {
@@ -73,7 +73,7 @@ fn copy(from: &Path, to: &Path, rel: &str) -> Result<bool> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::copy(&source, &target).with_context(|| format!("无法复制 {rel}"))?;
+    fs::copy(&source, &target).with_context(|| tf!("Cannot copy {rel}", "无法复制 {rel}"))?;
     Ok(true)
 }
 
@@ -87,9 +87,9 @@ pub fn prepare(project: &Project, target: &Path) -> Result<Outcome> {
         let mark: Mark = fs::read_to_string(&mark_path)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .with_context(|| format!("{} 已存在，但不是由 veriport shadow 建立的副本", target.display()))?;
+            .with_context(|| tf!("{} already exists but is not a copy made by veriport shadow", "{} 已存在，但不是由 veriport shadow 建立的副本", target.display()))?;
         if Path::new(&mark.of) != root.as_path() {
-            bail!("{} 是另一个项目（{}）的副本", target.display(), mark.of);
+            bail!("{}", tf!("{} is a copy of another project ({})", "{} 是另一个项目（{}）的副本", target.display(), mark.of));
         }
         let locked = lock::load(project)?;
         let mut wanted: Vec<String> = locked.evidence.keys().cloned().collect();
@@ -110,11 +110,11 @@ pub fn prepare(project: &Project, target: &Path) -> Result<Outcome> {
         .filter(|rel| !rel.starts_with("vendor/"))
         .collect();
     let mut outcome = Outcome { created: true, ..Default::default() };
-    fs::create_dir_all(target).with_context(|| format!("无法创建 {}", target.display()))?;
+    fs::create_dir_all(target).with_context(|| tf!("Cannot create {}", "无法创建 {}", target.display()))?;
     let target: PathBuf = fs::canonicalize(target)?;
     if target.starts_with(root) {
         let _ = fs::remove_dir(&target);
-        bail!("副本不能放在项目目录里面");
+        bail!("{}", t!("The copy cannot be placed inside the project directory", "副本不能放在项目目录里面"));
     }
     for rel in files(root)? {
         if own.contains(&rel) {

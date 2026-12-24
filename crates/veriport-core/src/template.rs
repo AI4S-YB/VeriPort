@@ -38,11 +38,11 @@ pub fn init(dir: &Path, request: &str) -> Result<Vec<String>> {
             continue;
         }
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("无法创建 {}", parent.display()))?;
+            fs::create_dir_all(parent).with_context(|| tf!("cannot create {}", "无法创建 {}", parent.display()))?;
         }
         let rel_text = rel.to_string_lossy().replace('\\', "/");
         if rel_text == crate::project::CONTRACT && !request.trim().is_empty() {
-            let text = file.contents_utf8().context("契约模板不是 UTF-8")?.replacen(
+            let text = file.contents_utf8().context(t!("the contract template is not UTF-8", "契约模板不是 UTF-8"))?.replacen(
                 "request: \"\"",
                 &format!("request: {}", serde_json::to_string(request.trim())?),
                 1,

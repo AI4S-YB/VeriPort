@@ -34,7 +34,7 @@ pub struct EvaluatorConfig {
 
 pub fn evaluator_config(project: &Project) -> Result<EvaluatorConfig> {
     match fs::read_to_string(project.path(EVALUATOR)) {
-        Ok(text) => serde_yaml_ng::from_str(&text).with_context(|| format!("{EVALUATOR} 格式错误")),
+        Ok(text) => serde_yaml_ng::from_str(&text).with_context(|| tf!("{EVALUATOR} is malformed", "{EVALUATOR} 格式错误")),
         Err(_) => Ok(EvaluatorConfig::default()),
     }
 }
@@ -90,18 +90,18 @@ fn to_hex(bytes: &[u8]) -> String {
 fn from_hex<const N: usize>(text: &str) -> Result<[u8; N]> {
     let text = text.trim();
     if text.len() != N * 2 || !text.is_ascii() {
-        bail!("长度应为 {} 个十六进制字符", N * 2);
+        bail!("{}", tf!("expected {} hexadecimal characters", "长度应为 {} 个十六进制字符", N * 2));
     }
     let mut out = [0u8; N];
     for (index, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).context("不是十六进制")?;
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).context(t!("not hexadecimal", "不是十六进制"))?;
     }
     Ok(out)
 }
 
 impl Attestation {
     pub fn body(&self) -> Result<Body> {
-        serde_json::from_str(&self.payload).context("评估证明的内容无法解析")
+        serde_json::from_str(&self.payload).context(t!("the attestation's content cannot be parsed", "评估证明的内容无法解析"))
     }
 
     /// 校验签名。签名存在但不匹配时返回错误，这样的证明应当整份丢弃。
@@ -109,10 +109,10 @@ impl Attestation {
         if self.signature.is_empty() {
             return Ok(Trust::Local);
         }
-        let key = VerifyingKey::from_bytes(&from_hex::<32>(&self.public_key).context("公钥格式错误")?)
-            .context("公钥无效")?;
-        let signature = Signature::from_bytes(&from_hex::<64>(&self.signature).context("签名格式错误")?);
-        key.verify(self.payload.as_bytes(), &signature).context("签名与内容不符")?;
+        let key = VerifyingKey::from_bytes(&from_hex::<32>(&self.public_key).context(t!("malformed public key", "公钥格式错误"))?)
+            .context(t!("invalid public key", "公钥无效"))?;
+        let signature = Signature::from_bytes(&from_hex::<64>(&self.signature).context(t!("malformed signature", "签名格式错误"))?);
+        key.verify(self.payload.as_bytes(), &signature).context(t!("the signature does not match the content", "签名与内容不符"))?;
         let trusted = trusted_keys.iter().any(|k| k.trim().eq_ignore_ascii_case(self.public_key.trim()));
         Ok(if trusted { Trust::Independent } else { Trust::Local })
     }
@@ -157,16 +157,16 @@ pub fn pack_submission(project: &Project, sources: &[String]) -> Result<Vec<u8>>
     let root = &project.root;
     let files = candidate_files(root, sources)?;
     if files.is_empty() {
-        bail!("没有找到任何实现文件（{}）", sources.join("、"));
+        bail!("{}", tf!("no implementation files found ({})", "没有找到任何实现文件（{}）", sources.join(t!(", ", "、"))));
     }
     let mut builder = tar::Builder::new(Vec::new());
     for rel in files {
         builder
             .append_path_with_name(root.join(&rel), format!("candidate/{rel}"))
-            .with_context(|| format!("无法打包 {rel}"))?;
+            .with_context(|| tf!("cannot pack {rel}", "无法打包 {rel}"))?;
     }
     let lock = lock::load(project)?;
-    let contract = lock.contract.context("契约尚未批准，不能提交评估")?;
+    let contract = lock.contract.context(t!("the contract is not approved yet, so nothing can be submitted for evaluation", "契约尚未批准，不能提交评估"))?;
     let evidence = contract
         .files
         .keys()
@@ -177,7 +177,7 @@ pub fn pack_submission(project: &Project, sources: &[String]) -> Result<Vec<u8>>
     for rel in evidence {
         builder
             .append_path_with_name(root.join(rel), format!("evidence/{rel}"))
-            .with_context(|| format!("无法打包 {rel}"))?;
+            .with_context(|| tf!("cannot pack {rel}", "无法打包 {rel}"))?;
     }
     Ok(builder.into_inner()?)
 }
@@ -186,14 +186,14 @@ pub fn pack_submission(project: &Project, sources: &[String]) -> Result<Vec<u8>>
 pub fn unpack(bytes: &[u8], dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     let mut archive = tar::Archive::new(Cursor::new(bytes));
-    for entry in archive.entries().context("提交的内容不是 tar 包")? {
+    for entry in archive.entries().context(t!("the submission is not a tar archive", "提交的内容不是 tar 包"))? {
         let mut entry = entry?;
         let kind = entry.header().entry_type();
         if !(kind.is_file() || kind.is_dir()) {
-            bail!("提交的包里有不允许的条目类型：{}", entry.path()?.display());
+            bail!("{}", tf!("the submitted archive has an entry of a type that is not allowed: {}", "提交的包里有不允许的条目类型：{}", entry.path()?.display()));
         }
         if !entry.unpack_in(dir)? {
-            bail!("提交的包里有越出目录的路径：{}", entry.path()?.display());
+            bail!("{}", tf!("the submitted archive has a path that escapes the directory: {}", "提交的包里有越出目录的路径：{}", entry.path()?.display()));
         }
     }
     Ok(())
@@ -209,20 +209,33 @@ pub fn unpack(bytes: &[u8], dir: &Path) -> Result<()> {
 pub fn merge_evidence(home: &Path, staged: &Path) -> Result<Vec<String>> {
     let files = if staged.is_dir() { lock::walk(staged)? } else { Vec::new() };
     if let Some(rel) = files.iter().find(|rel| rel.starts_with("holdout/")) {
-        bail!("提交里包含留出数据 {rel}：留出数据只能由研究者直接放到评估方");
+        bail!(
+            "{}",
+            tf!(
+                "the submission contains holdout data {rel}: holdout data can only be placed on the evaluator by the researcher directly",
+                "提交里包含留出数据 {rel}：留出数据只能由研究者直接放到评估方"
+            )
+        );
     }
     let copy = |rel: &String| -> Result<()> {
         let target = home.join(rel);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::copy(staged.join(rel), &target).with_context(|| format!("无法写入 {}", target.display()))?;
+        fs::copy(staged.join(rel), &target).with_context(|| tf!("cannot write {}", "无法写入 {}", target.display()))?;
         Ok(())
     };
 
     if !home.join(project::GUARD).is_file() {
         if !files.iter().any(|rel| rel == project::LOCK) {
-            bail!("评估方 {} 还没有这个项目，提交里也没有已批准的契约", home.display());
+            bail!(
+                "{}",
+                tf!(
+                    "the evaluator {} does not have this project yet, and the submission has no approved contract either",
+                    "评估方 {} 还没有这个项目，提交里也没有已批准的契约",
+                    home.display()
+                )
+            );
         }
         for rel in &files {
             copy(rel)?;
@@ -247,10 +260,22 @@ pub fn merge_evidence(home: &Path, staged: &Path) -> Result<Vec<String>> {
         let target = home.join(rel);
         if target.is_file() {
             if lock::hash_file(&target)? != lock::hash_file(&staged.join(rel))? {
-                bail!("提交的 {rel} 与评估方已有的版本不同：契约和已封存的证据不能修改");
+                bail!(
+                    "{}",
+                    tf!(
+                        "the submitted {rel} differs from the version the evaluator already has: the contract and sealed evidence cannot be modified",
+                        "提交的 {rel} 与评估方已有的版本不同：契约和已封存的证据不能修改"
+                    )
+                );
             }
         } else if contract.is_match(rel) {
-            bail!("提交的契约文件 {rel} 在评估方不存在：契约不一致");
+            bail!(
+                "{}",
+                tf!(
+                    "the submitted contract file {rel} does not exist on the evaluator: the contracts differ",
+                    "提交的契约文件 {rel} 在评估方不存在：契约不一致"
+                )
+            );
         } else if evidence.is_match(rel) {
             copy(rel)?;
             added.push(rel.clone());
@@ -262,9 +287,12 @@ pub fn merge_evidence(home: &Path, staged: &Path) -> Result<Vec<String>> {
 /// 评估方的入口：接收一次提交，合并证据，在沙箱里评估，返回签名的证明。
 pub fn evaluate_submission(home: &Path, submission: &[u8], key: &Path, sandbox: &str) -> Result<Attestation> {
     if !key.is_file() {
-        bail!("没有找到签名密钥 {}：先在评估方运行 veriport keygen", key.display());
+        bail!(
+            "{}",
+            tf!("signing key {} not found: run veriport keygen on the evaluator first", "没有找到签名密钥 {}：先在评估方运行 veriport keygen", key.display())
+        );
     }
-    fs::create_dir_all(home).with_context(|| format!("无法创建 {}", home.display()))?;
+    fs::create_dir_all(home).with_context(|| tf!("cannot create {}", "无法创建 {}", home.display()))?;
     let home = fs::canonicalize(home)?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -278,11 +306,18 @@ pub fn evaluate_submission(home: &Path, submission: &[u8], key: &Path, sandbox: 
         lock::seal(&project)?;
         let check = lock::check(&project)?;
         if check.approved.is_none() {
-            bail!("评估方的契约尚未批准");
+            bail!("{}", t!("the evaluator's contract is not approved yet", "评估方的契约尚未批准"));
         }
         if !check.intact() {
             let changed: Vec<&str> = check.modified.iter().chain(&check.missing).map(String::as_str).collect();
-            bail!("评估方的验收证据被改动，拒绝评估：{}", changed.join("、"));
+            bail!(
+                "{}",
+                tf!(
+                    "the evaluator's acceptance evidence has been modified, refusing to evaluate: {}",
+                    "评估方的验收证据被改动，拒绝评估：{}",
+                    changed.join(t!(", ", "、"))
+                )
+            );
         }
         let candidate = stage.join("candidate");
         let sources = checks::load(&home)?.candidate.sources;
@@ -365,12 +400,19 @@ pub fn default_key_path() -> PathBuf {
 /// 生成评估方的签名密钥，写到 `path`（仅所有者可读），返回公钥。
 pub fn keygen(path: &Path) -> Result<String> {
     if path.exists() {
-        bail!("{} 已存在。删除它会让以前的评估证明全部失效，请确认后手工处理", path.display());
+        bail!(
+            "{}",
+            tf!(
+                "{} already exists. Deleting it invalidates every earlier attestation; confirm, then handle it by hand",
+                "{} 已存在。删除它会让以前的评估证明全部失效，请确认后手工处理",
+                path.display()
+            )
+        );
     }
     let mut seed = [0u8; 32];
     fs::File::open("/dev/urandom")
         .and_then(|mut source| source.read_exact(&mut seed))
-        .context("无法读取系统随机数")?;
+        .context(t!("cannot read system randomness", "无法读取系统随机数"))?;
     let key = SigningKey::from_bytes(&seed);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -385,8 +427,8 @@ pub fn keygen(path: &Path) -> Result<String> {
 }
 
 pub fn public_key(path: &Path) -> Result<String> {
-    let text = fs::read_to_string(path).with_context(|| format!("无法读取密钥 {}", path.display()))?;
-    let key = SigningKey::from_bytes(&from_hex::<32>(&text).context("密钥格式错误")?);
+    let text = fs::read_to_string(path).with_context(|| tf!("cannot read key {}", "无法读取密钥 {}", path.display()))?;
+    let key = SigningKey::from_bytes(&from_hex::<32>(&text).context(t!("malformed key", "密钥格式错误"))?);
     Ok(to_hex(key.verifying_key().as_bytes()))
 }
 
@@ -396,8 +438,8 @@ pub fn sign(body: &Body, key: Option<&Path>) -> Result<Attestation> {
     let Some(path) = key else {
         return Ok(Attestation { payload, ..Default::default() });
     };
-    let text = fs::read_to_string(path).with_context(|| format!("无法读取密钥 {}", path.display()))?;
-    let key = SigningKey::from_bytes(&from_hex::<32>(&text).context("密钥格式错误")?);
+    let text = fs::read_to_string(path).with_context(|| tf!("cannot read key {}", "无法读取密钥 {}", path.display()))?;
+    let key = SigningKey::from_bytes(&from_hex::<32>(&text).context(t!("malformed key", "密钥格式错误"))?);
     let signature = key.sign(payload.as_bytes());
     Ok(Attestation {
         payload,
@@ -429,7 +471,7 @@ pub fn save(project: &Project, attestation: &Attestation) -> Result<PathBuf> {
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{stamp}-{short}-{kind}.json"));
     fs::write(&path, serde_json::to_string_pretty(attestation)? + "\n")
-        .with_context(|| format!("无法写入 {}", path.display()))?;
+        .with_context(|| tf!("cannot write {}", "无法写入 {}", path.display()))?;
     Ok(path)
 }
 
@@ -462,7 +504,7 @@ pub fn load_all(project: &Project) -> Result<(Vec<Verified>, Vec<String>)> {
             });
         match parsed {
             Ok(item) => verified.push(item),
-            Err(error) => rejected.push(format!("{name}：{error:#}")),
+            Err(error) => rejected.push(tf!("{name}: {error:#}", "{name}：{error:#}")),
         }
     }
     Ok((verified, rejected))

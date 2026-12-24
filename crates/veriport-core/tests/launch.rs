@@ -52,6 +52,8 @@ fn wait_for(run: &Run, done: impl Fn(State) -> bool) -> State {
 
 #[test]
 fn a_run_starts_detached_reports_progress_and_finishes() {
+    // 这些断言核对的是中文输出；英文输出另有测试。
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let dir = scratch("finish");
     let detection = fake_claude(
         &dir,
@@ -98,6 +100,7 @@ fn a_run_starts_detached_reports_progress_and_finishes() {
 
 #[test]
 fn a_running_run_can_be_stopped_and_a_time_cap_ends_it() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let dir = scratch("stop");
     let detection = fake_claude(&dir, "sleep 300");
     let config = Config { request: "x".into(), model: "kimi/k3".into(), max_hours: 0.0, ..Default::default() };
@@ -122,6 +125,7 @@ fn a_running_run_can_be_stopped_and_a_time_cap_ends_it() {
 
 #[test]
 fn nothing_starts_when_the_setup_is_incomplete_or_the_model_is_excluded() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     let dir = scratch("refuse");
     let detection = fake_claude(&dir, "true");
     let work = dir.join("work");

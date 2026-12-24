@@ -1,16 +1,16 @@
 #!/bin/sh
-# 工具调用前的防护入口。判断逻辑全部在 `veriport guard` 里，这里只处理命令缺失的情况。
+# Entry point of the guard that runs before a tool call. All the decision logic is in `veriport guard`; this script only handles the case where the command is missing.
 
 if command -v veriport >/dev/null 2>&1; then
     exec veriport guard
 fi
 
-# 没有安装 veriport：不在 veriport 项目里就放行，在项目里则拒绝，
-# 否则防护会在没人察觉的情况下失效。
+# veriport is not installed: allow outside a veriport project, refuse inside one;
+# otherwise the guard would stop working without anyone noticing.
 dir=$PWD
 while [ -n "$dir" ] && [ "$dir" != "/" ]; do
     if [ -f "$dir/veriport/guard.json" ]; then
-        echo "veriport：未找到 veriport 命令，无法校验读写权限。请先在 veriport 源码目录运行 cargo install --path crates/veriport-cli" >&2
+        echo "veriport: the veriport command was not found, so read/write permissions cannot be checked. Run cargo install --path crates/veriport-cli in the veriport source directory first" >&2
         exit 2
     fi
     dir=$(dirname "$dir")

@@ -120,17 +120,17 @@ pub fn load(root: &Path) -> Result<Vec<Bench>> {
     for path in files {
         let text = fs::read_to_string(&path)?;
         let file: BenchFile =
-            serde_yaml_ng::from_str(&text).with_context(|| format!("{} 格式错误", path.display()))?;
+            serde_yaml_ng::from_str(&text).with_context(|| tf!("{} is malformed", "{} 格式错误", path.display()))?;
         for bench in file.benches {
             let ok = !bench.id.is_empty() && bench.id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
             if !ok {
-                bail!("{}：基准编号 “{}” 只能用字母、数字、-、_、.", path.display(), bench.id);
+                bail!("{}", tf!("{}: benchmark id \"{}\" may only use letters, digits, -, _ and .", "{}：基准编号 “{}” 只能用字母、数字、-、_、.", path.display(), bench.id));
             }
             if benches.iter().any(|other| other.id == bench.id) {
-                bail!("基准编号 {} 重复", bench.id);
+                bail!("{}", tf!("Duplicate benchmark id {}", "基准编号 {} 重复", bench.id));
             }
             if bench.repeat == 0 {
-                bail!("基准 {}：repeat 至少为 1", bench.id);
+                bail!("{}", tf!("Benchmark {}: repeat must be at least 1", "基准 {}：repeat 至少为 1", bench.id));
             }
             benches.push(bench);
         }
@@ -246,8 +246,8 @@ pub struct Machine {
 
 impl Machine {
     pub fn label(&self) -> String {
-        let features = if self.features.is_empty() { String::new() } else { format!("，{}", self.features.join(" ")) };
-        format!("{}（{} {}{features}，{} 核）", self.cpu, self.os, self.arch, self.cores)
+        let features = if self.features.is_empty() { String::new() } else { tf!(", {}", "，{}", self.features.join(" ")) };
+        tf!("{} ({} {}{features}, {} cores)", "{}（{} {}{features}，{} 核）", self.cpu, self.os, self.arch, self.cores)
     }
 }
 
@@ -320,7 +320,10 @@ impl CounterSource {
     fn label(self) -> &'static str {
         match self {
             CounterSource::None => "",
-            CounterSource::TimeL => "/usr/bin/time -l（指令数、周期数；没有缓存和分支计数）",
+            CounterSource::TimeL => t!(
+                "/usr/bin/time -l (instruction and cycle counts; no cache or branch counters)",
+                "/usr/bin/time -l（指令数、周期数；没有缓存和分支计数）"
+            ),
             CounterSource::PerfStat => "perf stat",
         }
     }
@@ -363,7 +366,7 @@ pub fn machine() -> Machine {
         host: shell_output("hostname", &[]).unwrap_or_default(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
-        cpu: cpu.unwrap_or_else(|| "未知 CPU".to_string()),
+        cpu: cpu.unwrap_or_else(|| t!("unknown CPU", "未知 CPU").to_string()),
         cores: std::thread::available_parallelism().map_or(0, |n| n.get()),
         features,
         counters: source.label().to_string(),
@@ -387,7 +390,7 @@ fn run_timed(mut command: Command, stdout: &Path, stderr: &Path, timeout: f64) -
     command.stdin(Stdio::null()).stdout(File::create(stdout)?).stderr(File::create(stderr)?);
     command.process_group(0);
     let started = Instant::now();
-    let child = command.spawn().context("无法启动基准命令")?;
+    let child = command.spawn().context(t!("Cannot start the benchmark command", "无法启动基准命令"))?;
     let pid = child.id() as libc::pid_t;
     let (done, wait) = mpsc::channel::<()>();
     let killed = Arc::new(AtomicBool::new(false));
@@ -409,7 +412,7 @@ fn run_timed(mut command: Command, stdout: &Path, stderr: &Path, timeout: f64) -
     let _ = done.send(());
     let _ = watchdog.join();
     if reaped < 0 {
-        bail!("等待基准命令失败：{}", std::io::Error::last_os_error());
+        bail!("{}", tf!("Waiting for the benchmark command failed: {}", "等待基准命令失败：{}", std::io::Error::last_os_error()));
     }
     let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
     Ok(Timed {
@@ -424,7 +427,7 @@ fn run_timed(mut command: Command, stdout: &Path, stderr: &Path, timeout: f64) -
 fn run_timed(mut command: Command, stdout: &Path, stderr: &Path, _timeout: f64) -> Result<Timed> {
     command.stdin(Stdio::null()).stdout(File::create(stdout)?).stderr(File::create(stderr)?);
     let started = Instant::now();
-    let status = command.status().context("无法启动基准命令")?;
+    let status = command.status().context(t!("Cannot start the benchmark command", "无法启动基准命令"))?;
     Ok(Timed { code: status.code(), timed_out: false, seconds: started.elapsed().as_secs_f64(), peak_rss: 0 })
 }
 
@@ -530,10 +533,10 @@ impl Session<'_> {
         let stderr = dir.join("stderr.txt");
         let timed = run_timed(command, &out.join(eval::STDOUT_FILE), &stderr, bench.timeout)?;
         if timed.timed_out {
-            return Ok(Err(format!("超过 {} 秒的时限", bench.timeout)));
+            return Ok(Err(tf!("exceeded the time limit of {} seconds", "超过 {} 秒的时限", bench.timeout)));
         }
         if timed.code != Some(0) {
-            let code = timed.code.map_or("被信号终止".to_string(), |code| format!("退出码 {code}"));
+            let code = timed.code.map_or(t!("killed by a signal", "被信号终止").to_string(), |code| tf!("exit code {code}", "退出码 {code}"));
             // time -l 的统计占了末尾二十来行，程序自己的报错在它前面。
             let text = fs::read_to_string(&stderr).unwrap_or_default();
             let own: Vec<&str> = text
@@ -541,7 +544,7 @@ impl Session<'_> {
                 .filter(|line| self.source != CounterSource::TimeL || !line.starts_with("  "))
                 .collect();
             let tail = own.iter().rev().take(3).rev().copied().collect::<Vec<_>>().join(" / ");
-            return Ok(Err(format!("{code}{}", if tail.is_empty() { String::new() } else { format!("：{tail}") })));
+            return Ok(Err(format!("{code}{}", if tail.is_empty() { String::new() } else { tf!(": {tail}", "：{tail}") })));
         }
         let counters = match self.source {
             CounterSource::TimeL => parse_time_l(&fs::read_to_string(&stderr).unwrap_or_default()),
@@ -587,7 +590,7 @@ impl Session<'_> {
         series.seconds_min = times[0];
         series.seconds_median = times[times.len() / 2];
         series.peak_rss_bytes = samples.iter().map(|sample| sample.peak_rss).max().unwrap_or(0);
-        let best = samples.into_iter().min_by(|a, b| a.seconds.total_cmp(&b.seconds)).expect("至少运行一次");
+        let best = samples.into_iter().min_by(|a, b| a.seconds.total_cmp(&b.seconds)).expect(t!("at least one run", "至少运行一次"));
         series.counters = best.counters;
         series.stages = best.stages;
         Ok((series, Some(best.out)))
@@ -601,23 +604,36 @@ fn verify(root: &Path, bench: &Bench, out: &Path, reference_out: Option<&Path>) 
     for expect in &bench.expect {
         let (oracle, label) = if expect.oracle.is_empty() {
             match reference_out {
-                Some(dir) => (dir.join(&expect.path), format!("参考软件这次运行的 {}", expect.path)),
-                None => return (Some(false), "expect 没有写 oracle，也没有跑成功的参考软件基线可比".to_string()),
+                Some(dir) => (dir.join(&expect.path), tf!("{} from this run of the reference software", "参考软件这次运行的 {}", expect.path)),
+                None => return (Some(false), t!(
+                    "expect names no oracle, and there is no successful reference software baseline to compare against",
+                    "expect 没有写 oracle，也没有跑成功的参考软件基线可比"
+                )
+                .to_string()),
             }
         } else {
             (root.join(&expect.oracle), expect.oracle.clone())
         };
         let want = match compare::read_lines(&oracle) {
             Ok(lines) => lines,
-            Err(_) => return (Some(false), format!("核对用的文件读不到：{label}")),
+            Err(_) => return (Some(false), tf!("cannot read the file to verify against: {label}", "核对用的文件读不到：{label}")),
         };
         let got = match compare::read_lines(&out.join(&expect.path)) {
             Ok(lines) => lines,
-            Err(_) => return (Some(false), format!("实现没有生成 {}", expect.path)),
+            Err(_) => return (Some(false), tf!("the implementation did not produce {}", "实现没有生成 {}", expect.path)),
         };
         let result = compare::compare(expect.compare, expect.tolerance, &want, &got);
         if !result.passed() {
-            return (Some(false), format!("{} 与{}不一致", expect.path, if expect.oracle.is_empty() { "参考软件这次运行的输出".to_string() } else { format!(" {label} ") }));
+            return (Some(false), tf!(
+                "{} differs from {}",
+                "{} 与{}不一致",
+                expect.path,
+                if expect.oracle.is_empty() {
+                    t!("the output of this run of the reference software", "参考软件这次运行的输出").to_string()
+                } else {
+                    tf!("{label}", " {label} ")
+                }
+            ));
         }
     }
     (Some(true), String::new())
@@ -641,14 +657,14 @@ pub fn run(options: Options) -> Result<Record> {
     let root = project.root.clone();
     let all = load(&root)?;
     if all.is_empty() {
-        bail!("还没有基准：在 {BENCH_DIR}/ 下声明（写法见 benchmarks/README.md）");
+        bail!("{}", tf!("No benchmarks yet: declare them under {BENCH_DIR}/ (see benchmarks/README.md for the format)", "还没有基准：在 {BENCH_DIR}/ 下声明（写法见 benchmarks/README.md）"));
     }
     if let Some(unknown) = options.only.iter().find(|id| !all.iter().any(|bench| &bench.id == *id)) {
-        bail!("没有基准 {unknown}");
+        bail!("{}", tf!("No benchmark {unknown}", "没有基准 {unknown}"));
     }
     let checks = checks::load(&root)?;
     if checks.candidate.bin.is_empty() {
-        bail!("tests/acceptance/candidate.yaml 还没有写明怎么构建和运行实现");
+        bail!("{}", t!("tests/acceptance/candidate.yaml does not yet say how to build and run the implementation", "tests/acceptance/candidate.yaml 还没有写明怎么构建和运行实现"));
     }
     if !checks.candidate.build.is_empty() {
         let status = Command::new("sh")
@@ -656,14 +672,14 @@ pub fn run(options: Options) -> Result<Record> {
             .current_dir(&root)
             .stdin(Stdio::null())
             .status()
-            .context("无法执行构建命令")?;
+            .context(t!("Cannot run the build command", "无法执行构建命令"))?;
         if !status.success() {
-            bail!("构建失败：{}", checks.candidate.build);
+            bail!("{}", tf!("Build failed: {}", "构建失败：{}", checks.candidate.build));
         }
     }
     let bin = root.join(&checks.candidate.bin);
     if !bin.is_file() {
-        bail!("构建之后没有找到 {}", checks.candidate.bin);
+        bail!("{}", tf!("{} not found after the build", "构建之后没有找到 {}", checks.candidate.bin));
     }
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S").to_string();
     let work = std::env::temp_dir().join(format!("veriport-bench-{}-{stamp}", std::process::id()));
@@ -680,10 +696,10 @@ pub fn run(options: Options) -> Result<Record> {
     let outcome = (|| -> Result<()> {
         for bench in all.iter().filter(|bench| options.only.is_empty() || options.only.contains(&bench.id)) {
             if !root.join(&bench.input).exists() {
-                bail!("基准 {}：输入 {} 不存在", bench.id, bench.input);
+                bail!("{}", tf!("Benchmark {}: input {} does not exist", "基准 {}：输入 {} 不存在", bench.id, bench.input));
             }
             let repeat = options.repeat.unwrap_or(bench.repeat).max(1);
-            let (candidate, out) = session.series(bench, "candidate", "实现", false, &bench.run, repeat, bench.warmup)?;
+            let (candidate, out) = session.series(bench, "candidate", t!("implementation", "实现"), false, &bench.run, repeat, bench.warmup)?;
             let mut baselines = Vec::new();
             let mut reference_out: Option<PathBuf> = None;
             if !options.skip_baselines {
@@ -827,22 +843,47 @@ pub fn hints(evidence: Option<&Evidence>, contract: &Contract, measured_time_rat
     let Some(evidence) = evidence else {
         if measured_time_ratio.is_some_and(|ratio| ratio > contract.acceptance.time_ratio) {
             hints.push(
-                "用时没有达到契约目标，而且还没有任何基准记录：先声明基准并运行 veriport bench，弄清时间花在哪个阶段，再动代码。".to_string(),
+                t!(
+                    "Run time misses the contract target and there is no benchmark record yet: declare benchmarks and run veriport bench to find out which stage the time goes to before touching the code.",
+                    "用时没有达到契约目标，而且还没有任何基准记录：先声明基准并运行 veriport bench，弄清时间花在哪个阶段，再动代码。"
+                )
+                .to_string(),
             );
         } else {
-            hints.push("还没有基准记录（veriport bench）。报告里的用时倍数只有一个整体数字，说不清时间花在哪。".to_string());
+            hints.push(
+                t!(
+                    "No benchmark record yet (veriport bench). The time ratio in the report is a single overall number and cannot say where the time goes.",
+                    "还没有基准记录（veriport bench）。报告里的用时倍数只有一个整体数字，说不清时间花在哪。"
+                )
+                .to_string(),
+            );
         }
         return hints;
     };
     if evidence.stale() {
-        hints.push("部分基准是在旧代码上测的，代码改动之后需要重新运行 veriport bench。".to_string());
+        hints.push(
+            t!(
+                "Some benchmarks were measured on old code; rerun veriport bench after the code changes.",
+                "部分基准是在旧代码上测的，代码改动之后需要重新运行 veriport bench。"
+            )
+            .to_string(),
+        );
     }
     if evidence.machine.counters.is_empty() {
-        hints.push("这台机器上拿不到硬件计数器，无法判断慢的原因是等内存还是算得多。请在装有 perf 的 Linux 机器上重测。".to_string());
+        hints.push(
+            t!(
+                "Hardware counters are not available on this machine, so it cannot tell whether the slowness comes from waiting on memory or from doing more work. Measure again on a Linux machine with perf.",
+                "这台机器上拿不到硬件计数器，无法判断慢的原因是等内存还是算得多。请在装有 perf 的 Linux 机器上重测。"
+            )
+            .to_string(),
+        );
     } else if !evidence.benches.iter().any(|(bench, _)| bench.candidate.counters.cache_misses.is_some()) {
         hints.push(
-            "这台机器只能拿到指令数和周期数，没有缓存未命中和分支预测的计数：IPC 偏低时无法确认是不是在等内存。请在装有 perf 的 Linux 机器上重测。"
-                .to_string(),
+            t!(
+                "This machine only provides instruction and cycle counts, with no cache-miss or branch-prediction counters: when IPC is low it cannot confirm whether the code is waiting on memory. Measure again on a Linux machine with perf.",
+                "这台机器只能拿到指令数和周期数，没有缓存未命中和分支预测的计数：IPC 偏低时无法确认是不是在等内存。请在装有 perf 的 Linux 机器上重测。"
+            )
+            .to_string(),
         );
     }
     let platform = &contract.performance.platform;
@@ -852,30 +893,43 @@ pub fn hints(evidence: Option<&Evidence>, contract: &Contract, measured_time_rat
         let x86 = ["x86", "amd64", "avx", "sse", "intel"].iter().any(|word| lowered.contains(word));
         let arm = ["arm", "aarch64", "neon", "apple"].iter().any(|word| lowered.contains(word));
         if (x86 && machine.arch != "x86_64") || (arm && !x86 && machine.arch != "aarch64") {
-            hints.push(format!(
+            hints.push(tf!(
+                "The contract's target platform is \"{platform}\" but the benchmarks were measured on {}: the instruction sets differ, so the conclusions here may not hold on the target platform.",
                 "契约的目标平台是“{platform}”，基准是在 {} 上测的：指令集不同，这里的结论到目标平台上可能不成立。",
                 machine.label()
             ));
         }
     }
     for (bench, _) in &evidence.benches {
-        let name = if bench.kernel.is_empty() { format!("基准 {}", bench.id) } else { format!("基准 {}（内核 {}）", bench.id, bench.kernel) };
+        let name = if bench.kernel.is_empty() {
+            tf!("Benchmark {}", "基准 {}", bench.id)
+        } else {
+            tf!("Benchmark {} (kernel {})", "基准 {}（内核 {}）", bench.id, bench.kernel)
+        };
         let candidate = &bench.candidate;
         if !candidate.ok() {
-            hints.push(format!("{name}：实现没有跑完（{}）。", candidate.failed));
+            hints.push(tf!("{name}: the implementation did not finish ({}).", "{name}：实现没有跑完（{}）。", candidate.failed));
             continue;
         }
         if bench.verified == Some(false) {
-            hints.push(format!("{name}：输出校验没有通过（{}），这条基准的用时不能采信。", bench.verify_detail));
+            hints.push(tf!(
+                "{name}: output verification failed ({}); the timing of this benchmark cannot be trusted.",
+                "{name}：输出校验没有通过（{}），这条基准的用时不能采信。",
+                bench.verify_detail
+            ));
             continue;
         }
         if bench.verified.is_none() {
-            hints.push(format!("{name}：没有声明输出校验（expect），变快也可能是因为算错了。"));
+            hints.push(tf!(
+                "{name}: no output verification (expect) is declared; a speedup could also come from wrong results.",
+                "{name}：没有声明输出校验（expect），变快也可能是因为算错了。"
+            ));
         }
         for baseline in bench.baselines.iter().filter(|series| series.ok()) {
             let ratio = candidate.seconds_min / baseline.seconds_min;
             if ratio > 1.05 {
-                hints.push(format!(
+                hints.push(tf!(
+                    "{name}: the implementation is slower than {}, taking {}x its time ({:.3} s vs {:.3} s).",
                     "{name}：实现比 {} 慢，用时是它的 {} 倍（{:.3} 秒对 {:.3} 秒）。",
                     baseline.name,
                     times(ratio),
@@ -885,13 +939,15 @@ pub fn hints(evidence: Option<&Evidence>, contract: &Contract, measured_time_rat
                 if let (Some(mine), Some(theirs)) = (candidate.counters.instructions, baseline.counters.instructions) {
                     let work = mine as f64 / theirs as f64;
                     match (candidate.counters.ipc(), baseline.counters.ipc()) {
-                        (Some(a), Some(b)) if work < 1.2 && a < b * 0.8 => hints.push(format!(
+                        (Some(a), Some(b)) if work < 1.2 && a < b * 0.8 => hints.push(tf!(
+                            "{name}: the instruction count is close to that of {} ({}x), but IPC is only {a:.2} (theirs {b:.2}). The same number of instructions runs slower, so it is waiting: check memory access (cache misses) first, then branch prediction.",
                             "{name}：指令数与 {} 相近（{} 倍），但 IPC 只有 {a:.2}（对方 {b:.2}）。同样多的指令跑得慢，是在等：先查内存访问（缓存未命中），再查分支预测。",
                             baseline.name,
                             times(work)
                         )),
-                        _ if work >= 1.2 => hints.push(format!(
-                            "{name}：执行的指令数是 {} 的 {} 倍。多做了工作：先看算法和数据结构是否与对方一致，再看 SIMD。",
+                        _ if work >= 1.2 => hints.push(tf!(
+                            "{name}: it executes {1}x the instructions of {0}. It does more work: check whether the algorithm and data structures match theirs first, then SIMD.",
+                            "{name}：执行的指令数是 {0} 的 {1} 倍。多做了工作：先看算法和数据结构是否与对方一致，再看 SIMD。",
                             baseline.name,
                             times(work)
                         )),
@@ -905,7 +961,8 @@ pub fn hints(evidence: Option<&Evidence>, contract: &Contract, measured_time_rat
             if let Some(top) = candidate.stages.iter().max_by(|a, b| a.seconds.total_cmp(&b.seconds)) {
                 let share = top.seconds / total;
                 if share >= 0.4 && candidate.stages.len() > 1 {
-                    hints.push(format!(
+                    hints.push(tf!(
+                        "{name}: stage {} takes {:.0}% of the summed stage time, so start optimizing here; if it has no kernel benchmark of its own yet, add one first.",
                         "{name}：阶段 {} 占各阶段用时之和的 {:.0}%，优化先从这里开始；它还没有单独的内核基准时先补一个。",
                         top.name,
                         share * 100.0
@@ -913,11 +970,15 @@ pub fn hints(evidence: Option<&Evidence>, contract: &Contract, measured_time_rat
                 }
             }
         } else if bench.kernel.is_empty() {
-            hints.push(format!("{name}：实现没有报告各阶段的用时（veriport-trace 的 Stage::time），只知道总用时。"));
+            hints.push(tf!(
+                "{name}: the implementation does not report per-stage time (Stage::time in veriport-trace); only the total time is known.",
+                "{name}：实现没有报告各阶段的用时（veriport-trace 的 Stage::time），只知道总用时。"
+            ));
         }
         if let Some(rate) = candidate.counters.cache_miss_rate() {
             if rate > 0.2 {
-                hints.push(format!(
+                hints.push(tf!(
+                    "{name}: cache miss rate {:.0}%, which means waiting on memory. The remedy is to change the data layout, interleave independent lookups and prefetch ahead.",
                     "{name}：缓存未命中率 {:.0}%，属于等内存。办法是改数据布局，并把独立的查询交错进行、提前预取。",
                     rate * 100.0
                 ));
@@ -925,14 +986,19 @@ pub fn hints(evidence: Option<&Evidence>, contract: &Contract, measured_time_rat
         }
         if let Some(rate) = candidate.counters.branch_miss_rate() {
             if rate > 0.05 {
-                hints.push(format!("{name}：分支预测失败率 {:.1}%，热循环里有难以预测的分支。", rate * 100.0));
+                hints.push(tf!(
+                    "{name}: branch misprediction rate {:.1}%; the hot loop has branches that are hard to predict.",
+                    "{name}：分支预测失败率 {:.1}%，热循环里有难以预测的分支。",
+                    rate * 100.0
+                ));
             }
         }
     }
     for change in &evidence.changes {
         let factor = change.factor();
         if factor > 1.1 {
-            hints.push(format!(
+            hints.push(tf!(
+                "Benchmark {}: slower than the previous version of the code, time went from {:.3} s to {:.3} s.",
                 "基准 {}：比上一版代码慢了，用时从 {:.3} 秒变为 {:.3} 秒。",
                 change.id, change.before, change.after
             ));

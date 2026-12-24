@@ -71,8 +71,8 @@ impl Rule {
     }
 
     fn deny(&self, rel: &str) -> Decision {
-        let reason = if self.reason.is_empty() { "防护规则禁止此操作" } else { &self.reason };
-        Decision::Deny(format!("veriport：{reason}（{rel}）"))
+        let reason = if self.reason.is_empty() { t!("the guard rules forbid this operation", "防护规则禁止此操作") } else { &self.reason };
+        Decision::Deny(tf!("veriport: {reason} ({rel})", "veriport：{reason}（{rel}）"))
     }
 }
 
@@ -174,7 +174,8 @@ impl GuardConfig {
         }
         for rule in self.rules.iter().filter(|rule| rule.applies(role, Op::Read, locked)) {
             if let Some(pattern) = rule.paths.iter().find(|p| literal_prefix(p).starts_with(&dir)) {
-                return Decision::Deny(format!(
+                return Decision::Deny(tf!(
+                    "veriport: the search scope includes {}, which the current role may not see; narrow the search to a specific directory (e.g. src/)",
                     "veriport：搜索范围包含对当前角色不可见的 {}，请把搜索限定到具体目录（如 src/）",
                     literal_prefix(pattern)
                 ));
@@ -189,38 +190,66 @@ impl GuardConfig {
         let runs = |name: &str| subcommands.iter().any(|sub| sub == name);
         if runs("relock") {
             return Decision::Deny(
-                "veriport：relock 会改写已锁定的验收标准，只能由研究者本人在终端运行".to_string(),
+                t!(
+                    "veriport: relock rewrites the locked acceptance criteria; only the researcher may run it, in person, in a terminal",
+                    "veriport：relock 会改写已锁定的验收标准，只能由研究者本人在终端运行"
+                )
+                .to_string(),
             );
         }
         if runs("decide") {
             return Decision::Deny(
-                "veriport：decide 记录的是研究者的决定（不建议重写时是否继续、参考软件的问题怎么处理、建议是否采纳），只能由研究者本人在终端运行".to_string(),
+                t!(
+                    "veriport: decide records the researcher's decisions (whether to continue when the rewrite is not recommended, how to handle issues in the reference software, whether to accept advice); only the researcher may run it, in person, in a terminal",
+                    "veriport：decide 记录的是研究者的决定（不建议重写时是否继续、参考软件的问题怎么处理、建议是否采纳），只能由研究者本人在终端运行"
+                )
+                .to_string(),
             );
         }
         if runs("worth") && mentions_path(command, "set") && role != "profiler" {
             return Decision::Deny(
-                "veriport：值不值得重写的评估只能由画像 Agent 按查到的事实记录（veriport worth set）；不建议重写时是否继续，由研究者运行 veriport decide W 决定".to_string(),
+                t!(
+                    "veriport: the assessment of whether the rewrite is worth doing may only be recorded by the profiler, from the facts it found (veriport worth set); whether to continue when the rewrite is not recommended is decided by the researcher running veriport decide W",
+                    "veriport：值不值得重写的评估只能由画像 Agent 按查到的事实记录（veriport worth set）；不建议重写时是否继续，由研究者运行 veriport decide W 决定"
+                )
+                .to_string(),
             );
         }
         if runs("launch") || runs("runs") {
             return Decision::Deny(
-                "veriport：launch 和 runs 启动、停止的是另一个 Claude Code 进程，会花用户的模型额度，只能由用户本人在终端或界面里操作".to_string(),
+                t!(
+                    "veriport: launch and runs start and stop another Claude Code process and spend the user's model quota; only the user may run them, in person, in a terminal or the app",
+                    "veriport：launch 和 runs 启动、停止的是另一个 Claude Code 进程，会花用户的模型额度，只能由用户本人在终端或界面里操作"
+                )
+                .to_string(),
             );
         }
         if runs("evaluate") || runs("keygen") {
             return Decision::Deny(
-                "veriport：evaluate 和 keygen 属于评估方，只能由研究者在评估环境里运行；提交评估请用 veriport submit".to_string(),
+                t!(
+                    "veriport: evaluate and keygen belong to the evaluator and may only be run by the researcher in the evaluation environment; to submit for evaluation use veriport submit",
+                    "veriport：evaluate 和 keygen 属于评估方，只能由研究者在评估环境里运行；提交评估请用 veriport submit"
+                )
+                .to_string(),
             );
         }
         if runs("submit") && (command.contains("--remote") || command.contains("--ssh")) {
             return Decision::Deny(
-                "veriport：评估方的地址由已锁定的 veriport/evaluator.yaml 决定，不能在命令行另行指定".to_string(),
+                t!(
+                    "veriport: the evaluator's address is set by the locked veriport/evaluator.yaml and cannot be given on the command line",
+                    "veriport：评估方的地址由已锁定的 veriport/evaluator.yaml 决定，不能在命令行另行指定"
+                )
+                .to_string(),
             );
         }
         // 从探测库导入会新增验收证据，和手写验收检查一样，不能由写实现的角色来做。
         if runs("corpus") && mentions_path(command, "import") && matches!(role, "implementer" | "perf") {
             return Decision::Deny(
-                "veriport：corpus import 会新增验收检查，写实现的 Agent 不能运行；交给验证 Agent".to_string(),
+                t!(
+                    "veriport: corpus import adds acceptance checks, so an agent that writes the implementation may not run it; hand it to the validator",
+                    "veriport：corpus import 会新增验收检查，写实现的 Agent 不能运行；交给验证 Agent"
+                )
+                .to_string(),
             );
         }
         if command.contains(KEY_FILE) {
@@ -229,7 +258,11 @@ impl GuardConfig {
         // 研究者的决定只能由 veriport decide 追加。编辑工具由规则拦，这里拦 shell 命令。
         if mentions_path(command, RULINGS_FILE) {
             return Decision::Deny(
-                "veriport：decisions/rulings.json 记录的是研究者的决定，命令里不能读写它；谁决定了什么，看 veriport finding list、veriport issue list、veriport advice list 和报告".to_string(),
+                t!(
+                    "veriport: decisions/rulings.json records the researcher's decisions and a command may not read or write it; to see who decided what, use veriport finding list, veriport issue list, veriport advice list and the report",
+                    "veriport：decisions/rulings.json 记录的是研究者的决定，命令里不能读写它；谁决定了什么，看 veriport finding list、veriport issue list、veriport advice list 和报告"
+                )
+                .to_string(),
             );
         }
         for rule in self.rules.iter().filter(|rule| rule.applies(role, Op::Read, locked)) {
@@ -321,12 +354,18 @@ const KEY_FILE: &str = "evaluator.key";
 const RULINGS_FILE: &str = "rulings.json";
 
 fn key_denied() -> Decision {
-    Decision::Deny("veriport：评估方的签名密钥不允许任何 Agent 读取或改动".to_string())
+    Decision::Deny(
+        t!("veriport: no agent may read or modify the evaluator's signing key", "veriport：评估方的签名密钥不允许任何 Agent 读取或改动").to_string(),
+    )
 }
 
 fn evaluator_denied() -> Decision {
     Decision::Deny(
-        "veriport：评估方的目录（留出数据、参考结果、密钥）不允许任何 Agent 读取或改动；留出层未通过时只看 veriport status 回传的数量和首个分歧阶段，需要重新采集就写进 validation/holdout-request.md 交给研究者".to_string(),
+        t!(
+            "veriport: no agent may read or modify the evaluator's directory (holdout data, reference results, key); when the holdout layer fails, look only at the counts and the first diverging stage that veriport status reports, and if a recapture is needed, write it in validation/holdout-request.md for the researcher",
+            "veriport：评估方的目录（留出数据、参考结果、密钥）不允许任何 Agent 读取或改动；留出层未通过时只看 veriport status 回传的数量和首个分歧阶段，需要重新采集就写进 validation/holdout-request.md 交给研究者"
+        )
+        .to_string(),
     )
 }
 
@@ -394,7 +433,7 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         root: root.clone(),
         role: role_from_agent_type(input.agent_type.as_deref()),
         what: match (tool, &target, &root) {
-            ("Bash", _, _) => format!("Bash：{}", clip(arg("command").unwrap_or(""), 120)),
+            ("Bash", _, _) => tf!("Bash: {}", "Bash：{}", clip(arg("command").unwrap_or(""), 120)),
             (_, Some(path), Some(root)) => {
                 format!("{tool} {}", relative(root, path).unwrap_or_else(|| path.to_string_lossy().into_owned()))
             }
@@ -432,7 +471,10 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
     let config = match project.guard() {
         Ok(config) => config,
         Err(error) => {
-            report.decision = Decision::Deny(format!("veriport：防护规则无法加载，已拒绝操作（{error:#}）"));
+            report.decision = Decision::Deny(tf!(
+                "veriport: the guard rules could not be loaded, so the operation was refused ({error:#})",
+                "veriport：防护规则无法加载，已拒绝操作（{error:#}）"
+            ));
             return report;
         }
     };

@@ -12,15 +12,15 @@ cases:
     reference_run: tests/oracle/dev-small/RUN.json
     properties: [deterministic, thread-invariant, conserved]
     metamorphic:
-      # 同样的内容拆成多个 gzip 压缩块，统计结果不应有任何变化
+      # The same content split into several gzip members: the statistics must not change at all
       - transform: gzip-multimember
         file: reads.fq.gz
         expect: same
-      # 统计量与 reads 的顺序无关
+      # The statistics do not depend on the order of the reads
       - transform: shuffle-fastq
         file: reads.fq.gz
         expect: same
-      # 输入重复一遍：计数翻倍，平均长度和 GC 比例不变
+      # The input repeated once: counts double, mean length and GC fraction stay the same
       - transform: duplicate
         file: reads.fq.gz
         expect: scaled

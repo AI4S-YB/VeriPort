@@ -42,8 +42,8 @@ fn read(project: &Project) -> Result<File> {
     if !path.is_file() {
         return Ok(File::default());
     }
-    let text = fs::read_to_string(&path).with_context(|| format!("无法读取 {RULINGS}"))?;
-    serde_json::from_str(&text).with_context(|| format!("{RULINGS} 无法解析"))
+    let text = fs::read_to_string(&path).with_context(|| tf!("cannot read {RULINGS}", "无法读取 {RULINGS}"))?;
+    serde_json::from_str(&text).with_context(|| tf!("{RULINGS} cannot be parsed", "{RULINGS} 无法解析"))
 }
 
 /// 每个编号最新的一条决定。没有研究者名字的不算。
@@ -116,19 +116,28 @@ pub fn questions(project: &Project) -> Vec<String> {
 /// 记下一条决定。编号是否存在由调用方检查。
 pub fn decide(project: &Project, id: &str, decision: &str, by: &str, note: &str) -> Result<Ruling> {
     if matches!(by.trim(), "" | "auto") {
-        bail!("决定需要研究者本人的姓名（--by）");
+        bail!("{}", t!("a decision needs the researcher's own name (--by)", "决定需要研究者本人的姓名（--by）"));
     }
     let Some(kind) = kind(id) else {
-        bail!("{id} 不是问题（R）、建议（A）、发现（F）、待裁决事项（Q）的编号，也不是重写价值这道关口（W）");
+        bail!(
+            "{}",
+            tf!(
+                "{id} is not the ID of an issue (R), a piece of advice (A), a finding (F) or an item pending decision (Q), nor the gate on whether the rewrite is worth doing (W)",
+                "{id} 不是问题（R）、建议（A）、发现（F）、待裁决事项（Q）的编号，也不是重写价值这道关口（W）"
+            )
+        );
     };
     let decision = decision.trim();
     let allowed = choices(id);
     if kind == Kind::Question {
         if decision.is_empty() {
-            bail!("{id} 的决定不能为空：写下选的是哪个选项");
+            bail!(
+                "{}",
+                tf!("the decision for {id} cannot be empty: write down which option was chosen", "{id} 的决定不能为空：写下选的是哪个选项")
+            );
         }
     } else if !allowed.contains(&decision) {
-        bail!("{id} 的决定只能是：{}", allowed.join(" | "));
+        bail!("{}", tf!("the decision for {id} must be one of: {}", "{id} 的决定只能是：{}", allowed.join(" | ")));
     }
     let mut file = read(project)?;
     let ruling = Ruling {

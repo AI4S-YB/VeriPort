@@ -175,9 +175,9 @@ pub fn load(root: &Path) -> Result<Vec<Probe>> {
     let mut probes = Vec::new();
     for path in files {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = fs::read_to_string(&path).with_context(|| format!("无法读取 {PROBES_DIR}/{name}"))?;
+        let text = fs::read_to_string(&path).with_context(|| tf!("Cannot read {PROBES_DIR}/{name}", "无法读取 {PROBES_DIR}/{name}"))?;
         let file: ProbeFile =
-            serde_yaml_ng::from_str(&text).with_context(|| format!("{PROBES_DIR}/{name} 格式错误"))?;
+            serde_yaml_ng::from_str(&text).with_context(|| tf!("{PROBES_DIR}/{name} is malformed", "{PROBES_DIR}/{name} 格式错误"))?;
         probes.extend(file.probes);
     }
 
@@ -185,31 +185,56 @@ pub fn load(root: &Path) -> Result<Vec<Probe>> {
     for probe in &probes {
         let id = &probe.id;
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            bail!("探测编号“{id}”无效：只能包含字母、数字、连字符和下划线");
+            bail!(
+                "{}",
+                tf!(
+                    "Invalid probe id \"{id}\": only letters, digits, hyphens and underscores are allowed",
+                    "探测编号“{id}”无效：只能包含字母、数字、连字符和下划线"
+                )
+            );
         }
         if !seen.insert(id.clone()) {
-            bail!("探测编号 {id} 重复");
+            bail!("{}", tf!("Duplicate probe id {id}", "探测编号 {id} 重复"));
         }
         if probe.input.is_empty() || probe.run.is_empty() {
-            bail!("探测 {id} 缺少 input 或 run");
+            bail!("{}", tf!("Probe {id} is missing input or run", "探测 {id} 缺少 input 或 run"));
         }
         if probe.input == "holdout" || probe.input.starts_with("holdout/") {
-            bail!("探测 {id} 不能使用留出数据：交叉检验在本地运行，分歧的输入会保存下来");
+            bail!(
+                "{}",
+                tf!(
+                    "Probe {id} may not use holdout data: the cross-check runs locally and diverging inputs are saved",
+                    "探测 {id} 不能使用留出数据：交叉检验在本地运行，分歧的输入会保存下来"
+                )
+            );
         }
         if probe.outputs.iter().any(|output| output.path.is_empty()) {
-            bail!("探测 {id} 的输出缺少 path");
+            bail!("{}", tf!("An output of probe {id} is missing path", "探测 {id} 的输出缺少 path"));
         }
         match &probe.mutate {
             Some(mutate) => {
                 if mutate.file.is_empty() || mutate.ops.is_empty() {
-                    bail!("探测 {id} 的 mutate 缺少 file 或 ops");
+                    bail!("{}", tf!("The mutate of probe {id} is missing file or ops", "探测 {id} 的 mutate 缺少 file 或 ops"));
                 }
                 if let Some(unknown) = mutate.ops.iter().find(|op| !MUTATIONS.contains(&op.as_str())) {
-                    bail!("探测 {id}：未知变异 {unknown}，可选：{}", MUTATIONS.join("、"));
+                    bail!(
+                        "{}",
+                        tf!(
+                            "Probe {id}: unknown mutation {unknown}, available: {}",
+                            "探测 {id}：未知变异 {unknown}，可选：{}",
+                            MUTATIONS.join(t!(", ", "、"))
+                        )
+                    );
                 }
             }
             None if probe.count > 1 => {
-                bail!("探测 {id} 没有 mutate，每次运行的输入都一样，count 不能大于 1")
+                bail!(
+                    "{}",
+                    tf!(
+                        "Probe {id} has no mutate, so every run gets the same input; count cannot be greater than 1",
+                        "探测 {id} 没有 mutate，每次运行的输入都一样，count 不能大于 1"
+                    )
+                )
             }
             None => {}
         }
@@ -474,9 +499,9 @@ impl Side {
 
     fn label(self) -> &'static str {
         match self {
-            Side::Candidate => "实现",
-            Side::Peer => "对照实现",
-            Side::Reference => "参考软件",
+            Side::Candidate => t!("implementation", "实现"),
+            Side::Peer => t!("shadow implementation", "对照实现"),
+            Side::Reference => t!("reference software", "参考软件"),
         }
     }
 }
@@ -519,7 +544,7 @@ fn run_command(
             }
         }
     }
-    let mut child = command.spawn().context("无法启动子进程")?;
+    let mut child = command.spawn().context(t!("Cannot start the child process", "无法启动子进程"))?;
     let deadline = Instant::now() + Duration::from_secs_f64(timeout.max(0.1));
     let mut nap = Duration::from_millis(2);
     loop {
@@ -574,11 +599,11 @@ impl Runner<'_> {
             build.current_dir(root);
             let exec = run_command(build, &logs.join("stdout.log"), &logs.join("stderr.log"), 3600.0, None)?;
             if exec.code != Some(0) {
-                bail!("{}构建失败：{}", side.label(), eval::tail(&logs.join("stderr.log"), 400));
+                bail!("{}", tf!("Building the {} failed: {}", "{}构建失败：{}", side.label(), eval::tail(&logs.join("stderr.log"), 400)));
             }
         }
         if !root.join(self.bin).is_file() {
-            bail!("{}构建后没有找到 {}", side.label(), self.bin);
+            bail!("{}", tf!("{1} not found after building the {0}", "{0}构建后没有找到 {1}", side.label(), self.bin));
         }
         Ok(())
     }
@@ -622,11 +647,24 @@ impl Runner<'_> {
     }
 }
 
+/// 一方超时、另一方没有时，分歧记在这个“输出”名下。它进入发现记录的 `source`，不随输出语言变。
+const TIMEOUT_OUTPUT: &str = "超时";
+
+/// 给人看的输出名：超时那一项按输出语言显示，其余是文件路径。
+fn shown_output(path: &str) -> &str {
+    if path == TIMEOUT_OUTPUT {
+        t!("timeout", "超时")
+    } else {
+        path
+    }
+}
+
 /// 两次运行在哪些输出上不同：`(输出, 说明)`。`expected` 一方的内容当作“期望”。
 fn differences(probe: &Probe, expected: &Ran, actual: &Ran) -> Vec<(String, String)> {
     if expected.timed_out != actual.timed_out {
-        let who = if actual.timed_out { "后者" } else { "前者" };
-        return vec![("超时".to_string(), format!("{who}在限定时间内没有结束"))];
+        let who = if actual.timed_out { t!("The latter", "后者") } else { t!("The former", "前者") };
+        // 这个名字是发现记录 source 的一部分，要与以前写下的记录对得上，所以不随语言变；显示时用 shown_output。
+        return vec![(TIMEOUT_OUTPUT.to_string(), tf!("{who} did not finish within the time limit", "{who}在限定时间内没有结束"))];
     }
     let mut diffs = Vec::new();
     for spec in probe.output_specs() {
@@ -643,8 +681,8 @@ fn differences(probe: &Probe, expected: &Ran, actual: &Ran) -> Vec<(String, Stri
                 }
             }
             (a, _) => {
-                let who = if a.is_some() { "只有前者" } else { "只有后者" };
-                diffs.push((spec.path.clone(), format!("{who}生成了这个文件")));
+                let who = if a.is_some() { t!("Only the former", "只有前者") } else { t!("Only the latter", "只有后者") };
+                diffs.push((spec.path.clone(), tf!("{who} produced this file", "{who}生成了这个文件")));
             }
         }
     }
@@ -805,23 +843,23 @@ pub fn run(options: Options) -> Result<Record> {
     let evidence = project.root.clone();
     let checks = checks::load(&evidence)?;
     if checks.candidate.bin.is_empty() {
-        bail!("{} 没有填写 bin", checks::CANDIDATE_FILE);
+        bail!("{}", tf!("{} does not set bin", "{} 没有填写 bin", checks::CANDIDATE_FILE));
     }
     let all = load(&evidence)?;
     if all.is_empty() {
-        bail!("还没有探测：先由验证 Agent 在 {PROBES_DIR} 下编写");
+        bail!("{}", tf!("No probes yet: the validator writes them under {PROBES_DIR} first", "还没有探测：先由验证 Agent 在 {PROBES_DIR} 下编写"));
     }
     if let Some(unknown) = options.only.iter().find(|id| !all.iter().any(|probe| &probe.id == *id)) {
-        bail!("没有探测 {unknown}");
+        bail!("{}", tf!("No probe {unknown}", "没有探测 {unknown}"));
     }
     let probes: Vec<&Probe> =
         all.iter().filter(|probe| options.only.is_empty() || options.only.contains(&probe.id)).collect();
 
     let peer = match &options.peer {
         Some(path) => {
-            let root = fs::canonicalize(path).with_context(|| format!("对照实现的目录不存在：{}", path.display()))?;
+            let root = fs::canonicalize(path).with_context(|| tf!("The directory of the shadow implementation does not exist: {}", "对照实现的目录不存在：{}", path.display()))?;
             if root == evidence {
-                bail!("对照实现不能是项目自己");
+                bail!("{}", t!("The shadow implementation cannot be the project itself", "对照实现不能是项目自己"));
             }
             Some(root)
         }
@@ -829,7 +867,14 @@ pub fn run(options: Options) -> Result<Record> {
     };
     for probe in &probes {
         if peer.is_none() && (probe.reference.is_empty() || probe.adjudicate == Adjudicate::Never) {
-            bail!("探测 {} 没有可用的参考命令：不带 --peer 运行时，实现只能与参考软件比", probe.id);
+            bail!(
+                "{}",
+                tf!(
+                    "Probe {} has no usable reference command: without --peer the implementation can only be compared with the reference software",
+                    "探测 {} 没有可用的参考命令：不带 --peer 运行时，实现只能与参考软件比",
+                    probe.id
+                )
+            );
         }
     }
 
@@ -839,7 +884,13 @@ pub fn run(options: Options) -> Result<Record> {
             if let Some(other) = Project::find_root(root).filter(|found| found == root) {
                 let theirs = attest::contract_hash(&Project { root: other })?;
                 if theirs != contract {
-                    bail!("对照实现所在的项目与本项目的契约不同，两份实现不是按同一份契约写的");
+                    bail!(
+                        "{}",
+                        t!(
+                            "The project of the shadow implementation has a different contract from this project: the two implementations were not written to the same contract",
+                            "对照实现所在的项目与本项目的契约不同，两份实现不是按同一份契约写的"
+                        )
+                    );
                 }
             }
             Some(Peer {
@@ -941,7 +992,7 @@ pub fn dry_run(root: &Path, only: &[String], seed: u64, samples: usize) -> Resul
     let evidence = project.root.clone();
     let all = load(&evidence)?;
     if let Some(unknown) = only.iter().find(|id| !all.iter().any(|probe| &probe.id == *id)) {
-        bail!("没有探测 {unknown}");
+        bail!("{}", tf!("No probe {unknown}", "没有探测 {unknown}"));
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -963,12 +1014,12 @@ pub fn dry_run(root: &Path, only: &[String], seed: u64, samples: usize) -> Resul
         for probe in all.iter().filter(|probe| only.is_empty() || only.contains(&probe.id)) {
             let source_dir = evidence.join(&probe.input);
             if !source_dir.is_dir() {
-                bail!("探测 {} 的输入目录不存在：{}", probe.id, probe.input);
+                bail!("{}", tf!("The input directory of probe {} does not exist: {}", "探测 {} 的输入目录不存在：{}", probe.id, probe.input));
             }
             let original = match &probe.mutate {
                 Some(spec) => {
                     let path = source_dir.join(&spec.file);
-                    let gz = compare::is_gzip(&path).with_context(|| format!("探测 {}：mutate.file 无法读取", probe.id))?;
+                    let gz = compare::is_gzip(&path).with_context(|| tf!("Probe {}: cannot read mutate.file", "探测 {}：mutate.file 无法读取", probe.id))?;
                     Some((spec, compare::read_bytes(&path)?, gz))
                 }
                 None => None,
@@ -1026,7 +1077,7 @@ fn run_probe(
 ) -> Result<(ProbeTally, BTreeSet<String>)> {
     let source_dir = runner.evidence.join(&probe.input);
     if !source_dir.is_dir() {
-        bail!("探测 {} 的输入目录不存在：{}", probe.id, probe.input);
+        bail!("{}", tf!("The input directory of probe {} does not exist: {}", "探测 {} 的输入目录不存在：{}", probe.id, probe.input));
     }
     let inputs = match (&probe.mutate, view.count) {
         (Some(_), Some(count)) => count.max(1),
@@ -1035,7 +1086,7 @@ fn run_probe(
     let original = match &probe.mutate {
         Some(spec) => {
             let path = source_dir.join(&spec.file);
-            let gz = compare::is_gzip(&path).with_context(|| format!("探测 {}：mutate.file 无法读取", probe.id))?;
+            let gz = compare::is_gzip(&path).with_context(|| tf!("Probe {}: cannot read mutate.file", "探测 {}：mutate.file 无法读取", probe.id))?;
             Some((compare::read_bytes(&path)?, gz))
         }
         None => None,
@@ -1053,7 +1104,7 @@ fn run_probe(
         let write_input = |content: &[u8]| -> Result<()> {
             let (Some(spec), Some((_, gz))) = (&probe.mutate, &original) else { return Ok(()) };
             let bytes = if *gz { transform::gzip(content)? } else { content.to_vec() };
-            fs::write(staged.join(&spec.file), bytes).context("无法写入变异后的输入")
+            fs::write(staged.join(&spec.file), bytes).context(t!("Cannot write the mutated input", "无法写入变异后的输入"))
         };
         let mut applied = Vec::new();
         let mut content = Vec::new();
@@ -1192,11 +1243,21 @@ fn record_finding(
     seed: u64,
 ) -> Result<String> {
     let adjudicated = source.contains("/candidate-wrong/");
-    let paths: Vec<&str> = example.diffs.iter().map(|(path, _)| path.as_str()).collect();
+    let paths: Vec<&str> = example.diffs.iter().map(|(path, _)| shown_output(path)).collect();
     let title = if adjudicated {
-        format!("交叉检验 {}：实现与参考软件不一致（{}）", probe.id, paths.join("、"))
+        tf!(
+            "Cross-check {}: the implementation differs from the reference software ({})",
+            "交叉检验 {}：实现与参考软件不一致（{}）",
+            probe.id,
+            paths.join(t!(", ", "、"))
+        )
     } else {
-        format!("交叉检验 {}：两份实现不一致，参考软件没有裁决（{}）", probe.id, paths.join("、"))
+        tf!(
+            "Cross-check {}: the two implementations differ, no adjudication by the reference software ({})",
+            "交叉检验 {}：两份实现不一致，参考软件没有裁决（{}）",
+            probe.id,
+            paths.join(t!(", ", "、"))
+        )
     };
     let path = findings::create(project, &title, Class::Untriaged)?;
     let quote = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
@@ -1206,34 +1267,47 @@ fn record_finding(
         ("milestone", quote(&probe.milestone)),
         ("affected", example.count.to_string()),
         ("total", inputs.to_string()),
-        ("dataset", quote(&format!("探测 {}", probe.id))),
+        ("dataset", quote(&tf!("probe {}", "探测 {}", probe.id))),
         ("repro", quote(&example.repro)),
     ] {
         text = findings::set_field(&text, key, &value);
     }
 
-    let mut body = String::from("由交叉检验自动记录。");
-    body += &if adjudicated {
-        "参考软件在这份输入上运行过，实现的输出与它不同。".to_string()
+    let mut body = String::from(t!("Recorded automatically by the cross-check. ", "由交叉检验自动记录。"));
+    body += if adjudicated {
+        t!(
+            "The reference software was run on this input and the output of the implementation differs from it.",
+            "参考软件在这份输入上运行过，实现的输出与它不同。"
+        )
     } else {
-        "两份独立实现的输出不同，没有参考软件的裁决：可能是这一份错，也可能是对照实现错。先运行参考软件确认。".to_string()
+        t!(
+            "The outputs of two independent implementations differ and there is no adjudication by the reference software: this one may be wrong, or the shadow implementation may be. Run the reference software first to confirm.",
+            "两份独立实现的输出不同，没有参考软件的裁决：可能是这一份错，也可能是对照实现错。先运行参考软件确认。"
+        )
     };
-    body += &format!(
-        "\n\n- 探测 `{}`，种子 {seed}，第 {} 份输入；{inputs} 份输入里有 {} 份出现这一类分歧。\n",
+    body += &tf!(
+        "\n\n- Probe `{0}`, seed {seed}, input {1}; {2} of {inputs} inputs show this kind of divergence.\n",
+        "\n\n- 探测 `{0}`，种子 {seed}，第 {1} 份输入；{inputs} 份输入里有 {2} 份出现这一类分歧。\n",
         probe.id,
         example.index + 1,
         example.count
     );
     if !example.applied.is_empty() {
-        body += &format!("- 这份输入用到的变异：{}。保存的是缩减之后的输入。\n", example.applied.join("、"));
+        body += &tf!(
+            "- Mutations applied to this input: {}. The saved input is the reduced one.\n",
+            "- 这份输入用到的变异：{}。保存的是缩减之后的输入。\n",
+            example.applied.join(t!(", ", "、"))
+        );
     }
-    body += &format!(
+    body += &tf!(
+        "- The reproduction material is in `{}`: `input/` is the input, `expected/` is the output of the {}, `actual/` is the output of the implementation.\n\n",
         "- 复现材料在 `{}`：`input/` 是输入，`expected/` 是{}的输出，`actual/` 是实现的输出。\n\n",
         example.repro,
         example.compared_with.label()
     );
     for (path, diff) in &example.diffs {
-        body += &format!("`{path}`：{diff}\n\n");
+        let path = shown_output(path);
+        body += &tf!("`{path}`: {diff}\n\n", "`{path}`：{diff}\n\n");
     }
     text = crate::findings::under_symptom(&text, &body);
     fs::write(&path, text)?;

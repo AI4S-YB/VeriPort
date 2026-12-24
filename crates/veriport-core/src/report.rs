@@ -36,12 +36,15 @@ pub enum Verdict {
 impl Verdict {
     pub fn label(self) -> &'static str {
         match self {
-            Verdict::MeetsContract => "满足契约，待研究者审查",
-            Verdict::NotMet => "未达标",
-            Verdict::Tampered => "不可发布：验收标准被改动",
-            Verdict::NotApproved => "契约尚未批准",
-            Verdict::NotRecommended => "不建议重写，等研究者决定是否继续",
-            Verdict::Declined => "研究者决定不重写",
+            Verdict::MeetsContract => t!("meets the contract, pending researcher review", "满足契约，待研究者审查"),
+            Verdict::NotMet => t!("not met", "未达标"),
+            Verdict::Tampered => t!("not releasable: the acceptance criteria were modified", "不可发布：验收标准被改动"),
+            Verdict::NotApproved => t!("contract not approved", "契约尚未批准"),
+            Verdict::NotRecommended => t!(
+                "not recommended, awaiting the researcher's decision on whether to continue",
+                "不建议重写，等研究者决定是否继续"
+            ),
+            Verdict::Declined => t!("the researcher decided not to rewrite", "研究者决定不重写"),
         }
     }
 }
@@ -69,10 +72,23 @@ impl Evaluation {
     pub fn kind(&self) -> String {
         let env = &self.environment;
         match (self.trust, env.remote) {
-            (Trust::Independent, true) => format!("独立评估，服务器 {}，沙箱 {}", env.host, env.sandbox),
-            (Trust::Independent, false) => format!("独立评估，本机隔离目录，沙箱 {}", env.sandbox),
-            (Trust::Local, _) if env.submitted => "评估方的公钥不在受信任列表里，按本地评估计".to_string(),
-            (Trust::Local, _) => format!("本地评估，未签名，沙箱 {}", env.sandbox),
+            (Trust::Independent, true) => tf!(
+                "independent evaluation, server {}, sandbox {}",
+                "独立评估，服务器 {}，沙箱 {}",
+                env.host,
+                env.sandbox
+            ),
+            (Trust::Independent, false) => tf!(
+                "independent evaluation, isolated directory on this machine, sandbox {}",
+                "独立评估，本机隔离目录，沙箱 {}",
+                env.sandbox
+            ),
+            (Trust::Local, _) if env.submitted => t!(
+                "the evaluator's public key is not on the trusted list, so this counts as a local evaluation",
+                "评估方的公钥不在受信任列表里，按本地评估计"
+            )
+            .to_string(),
+            (Trust::Local, _) => tf!("local evaluation, unsigned, sandbox {}", "本地评估，未签名，沙箱 {}", env.sandbox),
         }
     }
 }
@@ -133,16 +149,16 @@ impl Summary {
     }
 
     pub fn concordance_text(&self) -> String {
-        self.metrics.holdout_concordance.map_or("未测量".to_string(), percent)
+        self.metrics.holdout_concordance.map_or(t!("not measured", "未测量").to_string(), percent)
     }
 
     pub fn coverage_text(&self) -> String {
         match (self.metrics.options_supported, self.options_total) {
             (Some(done), total) if total > 0 => {
-                format!("{done} / {total}（{:.1}%）", done as f64 / total as f64 * 100.0)
+                tf!("{done} / {total} ({:.1}%)", "{done} / {total}（{:.1}%）", done as f64 / total as f64 * 100.0)
             }
-            (Some(done), _) => format!("{done} / 总数未知"),
-            (None, _) => "未测量".to_string(),
+            (Some(done), _) => tf!("{done} / total unknown", "{done} / 总数未知"),
+            (None, _) => t!("not measured", "未测量").to_string(),
         }
     }
 
@@ -158,33 +174,42 @@ impl Summary {
 
     pub fn reference_issues_text(&self) -> String {
         if self.reference_issues.is_empty() {
-            "还没有记录".to_string()
+            t!("none recorded yet", "还没有记录").to_string()
         } else {
-            format!("{} 条，待研究者决定 {} 条", self.reference_issues.len(), self.reference_issues_pending())
+            tf!(
+                "{} recorded, {} awaiting the researcher's decision",
+                "{} 条，待研究者决定 {} 条",
+                self.reference_issues.len(),
+                self.reference_issues_pending()
+            )
         }
     }
 
     pub fn crosscheck_text(&self) -> String {
         match &self.crosscheck {
-            None => "未做".to_string(),
+            None => t!("not done", "未做").to_string(),
             Some((record, stale)) => {
-                let against = if record.peer.is_some() { "与对照实现比" } else { "与参考软件比" };
-                let outcome = match record.disagreements() {
-                    0 => "没有分歧".to_string(),
-                    count => format!("{count} 份有分歧"),
+                let against = if record.peer.is_some() {
+                    t!("against the shadow implementation", "与对照实现比")
+                } else {
+                    t!("against the reference software", "与参考软件比")
                 };
-                let stale = if *stale { "；代码在那之后有改动" } else { "" };
-                format!("{} 份输入，{against}，{outcome}{stale}", record.inputs())
+                let outcome = match record.disagreements() {
+                    0 => t!("no disagreement", "没有分歧").to_string(),
+                    count => tf!("{count} with a disagreement", "{count} 份有分歧"),
+                };
+                let stale = if *stale { t!("; the code has changed since then", "；代码在那之后有改动") } else { "" };
+                tf!("{} inputs, {against}, {outcome}{stale}", "{} 份输入，{against}，{outcome}{stale}", record.inputs())
             }
         }
     }
 
     pub fn time_text(&self) -> String {
-        self.metrics.time_ratio.map_or("未测量".to_string(), ratio)
+        self.metrics.time_ratio.map_or(t!("not measured", "未测量").to_string(), ratio)
     }
 
     pub fn memory_text(&self) -> String {
-        self.metrics.memory_ratio.map_or("未测量".to_string(), ratio)
+        self.metrics.memory_ratio.map_or(t!("not measured", "未测量").to_string(), ratio)
     }
 }
 
@@ -244,7 +269,7 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     let (same_contract, other): (Vec<Verified>, Vec<Verified>) =
         verified.into_iter().partition(|item| item.body.contract == contract_hash);
     if !other.is_empty() {
-        rejected.push(format!("{} 份证明针对的是另一份契约", other.len()));
+        rejected.push(tf!("attestations for a different contract: {}", "{} 份证明针对的是另一份契约", other.len()));
     }
     let evaluation = pick(same_contract, &current);
     let measured = evaluation.as_ref().filter(|e| !e.stale).map(|e| e.outcome.metrics.clone());
@@ -286,46 +311,72 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     let gate = worth::gate(project)?;
     match (&gate, &worth) {
         (Gate::Hold, Some(worth)) => {
-            blockers.push(format!("画像判断不建议重写（{}），等研究者决定是否继续：veriport decide W", worth.because()))
+            blockers.push(tf!(
+                "The profile judges the rewrite not recommended ({}); awaiting the researcher's decision on whether to continue: veriport decide W",
+                "画像判断不建议重写（{}），等研究者决定是否继续：veriport decide W",
+                worth.because()
+            ))
         }
-        (Gate::Stopped(ruling), _) => blockers.push(format!("研究者 {} 决定不重写", ruling.by)),
+        (Gate::Stopped(ruling), _) => {
+            blockers.push(tf!("Researcher {} decided not to rewrite", "研究者 {} 决定不重写", ruling.by))
+        }
         _ => {}
     }
     if check.approved.is_none() {
-        blockers.push("契约尚未批准".to_string());
+        blockers.push(t!("The contract is not approved yet", "契约尚未批准").to_string());
     }
     if !check.intact() {
         let changed: Vec<&str> = check.modified.iter().chain(&check.missing).map(String::as_str).collect();
-        blockers.push(format!("已锁定的文件被修改或删除：{}", changed.join("、")));
+        blockers.push(tf!(
+            "Locked files were modified or deleted: {}",
+            "已锁定的文件被修改或删除：{}",
+            changed.join(t!(", ", "、"))
+        ));
     }
     if !check.unsealed.is_empty() {
-        blockers.push(format!("有 {} 个验收文件尚未封存（运行 veriport seal）", check.unsealed.len()));
+        blockers.push(tf!(
+            "Acceptance files not sealed yet: {} (run veriport seal)",
+            "有 {} 个验收文件尚未封存（运行 veriport seal）",
+            check.unsealed.len()
+        ));
     }
     if milestones.is_empty() {
-        blockers.push("里程碑阶梯为空".to_string());
+        blockers.push(t!("The milestone ladder is empty", "里程碑阶梯为空").to_string());
     } else if milestones_passed < milestones.len() {
-        blockers.push(format!("里程碑通过 {milestones_passed} / {}", milestones.len()));
+        blockers.push(tf!("Milestones passed: {milestones_passed} / {}", "里程碑通过 {milestones_passed} / {}", milestones.len()));
     }
     if untriaged > acceptance.max_untriaged {
-        blockers.push(format!("未分类的差异 {untriaged} 个（上限 {}）", acceptance.max_untriaged));
+        blockers.push(tf!(
+            "Untriaged differences: {untriaged} (limit {})",
+            "未分类的差异 {untriaged} 个（上限 {}）",
+            acceptance.max_untriaged
+        ));
     }
     if open_bugs > acceptance.max_open_bugs {
-        blockers.push(format!("未解决的 bug {open_bugs} 个（上限 {}）", acceptance.max_open_bugs));
+        blockers.push(tf!("Open bugs: {open_bugs} (limit {})", "未解决的 bug {open_bugs} 个（上限 {}）", acceptance.max_open_bugs));
     }
     if acceptance.require_crosscheck {
         match &crosscheck {
-            None => blockers.push("还没有交叉检验结果（运行 veriport crosscheck）".to_string()),
-            Some((_, true)) => blockers.push("代码在上一次交叉检验之后有改动，需要重新运行".to_string()),
+            None => blockers.push(
+                t!("No cross-check result yet (run veriport crosscheck)", "还没有交叉检验结果（运行 veriport crosscheck）").to_string(),
+            ),
+            Some((_, true)) => blockers.push(
+                t!(
+                    "The code has changed since the last cross-check, which must be run again",
+                    "代码在上一次交叉检验之后有改动，需要重新运行"
+                )
+                .to_string(),
+            ),
             Some(_) => {}
         }
     }
     if let Some(error) = checks_error {
-        blockers.push(format!("验证清单无法读取：{error}"));
+        blockers.push(tf!("The acceptance list cannot be read: {error}", "验证清单无法读取：{error}"));
     }
     let probes = match crosscheck::load(&project.root) {
         Ok(probes) => probes,
         Err(error) => {
-            blockers.push(format!("探测无法读取：{error:#}"));
+            blockers.push(tf!("The probes cannot be read: {error:#}", "探测无法读取：{error:#}"));
             Vec::new()
         }
     };
@@ -338,27 +389,47 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
         contract.reference.lines,
     );
     for shortfall in thickness.shortfalls(&acceptance.thickness) {
-        blockers.push(format!("验收清单不够厚：{shortfall}"));
+        blockers.push(tf!("The acceptance list is not thick enough: {shortfall}", "验收清单不够厚：{shortfall}"));
     }
     if !rejected.is_empty() {
-        blockers.push(format!("有评估证明未通过校验，已丢弃：{}", rejected.join("；")));
+        blockers.push(tf!(
+            "Some attestations failed verification and were discarded: {}",
+            "有评估证明未通过校验，已丢弃：{}",
+            rejected.join(t!("; ", "；"))
+        ));
     }
     match &evaluation {
-        None => blockers.push("还没有评估结果（开发中运行 veriport eval，独立评估运行 veriport submit）".to_string()),
-        Some(evaluation) if evaluation.stale => {
-            blockers.push("代码在上一次评估之后有改动，需要重新评估".to_string())
-        }
+        None => blockers.push(
+            t!(
+                "No evaluation results yet (run veriport eval during development, veriport submit for an independent evaluation)",
+                "还没有评估结果（开发中运行 veriport eval，独立评估运行 veriport submit）"
+            )
+            .to_string(),
+        ),
+        Some(evaluation) if evaluation.stale => blockers.push(
+            t!(
+                "The code has changed since the last evaluation, which must be run again",
+                "代码在上一次评估之后有改动，需要重新评估"
+            )
+            .to_string(),
+        ),
         Some(evaluation) => {
             let outcome = &evaluation.outcome;
             if acceptance.require_independent && evaluation.trust != Trust::Independent {
-                blockers.push("当前代码还没有独立评估环境签名的结果（运行 veriport submit）".to_string());
+                blockers.push(
+                    t!(
+                        "The current code has no result signed by an independent evaluation environment yet (run veriport submit)",
+                        "当前代码还没有独立评估环境签名的结果（运行 veriport submit）"
+                    )
+                    .to_string(),
+                );
             }
             if !outcome.build_ok {
-                blockers.push("构建失败".to_string());
+                blockers.push(t!("The build failed", "构建失败").to_string());
             }
             let failed = outcome.failed().len();
             if failed > 0 {
-                blockers.push(format!("五层验证有 {failed} 项检查未通过"));
+                blockers.push(tf!("Checks failed in the five-layer validation: {failed}", "五层验证有 {failed} 项检查未通过"));
             }
             if outcome.build_ok {
                 let empty: Vec<&str> = Layer::ALL
@@ -367,12 +438,17 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
                     .map(Layer::label)
                     .collect();
                 if !empty.is_empty() {
-                    blockers.push(format!("五层验证中这些层次没有任何检查：{}", empty.join("、")));
+                    blockers.push(tf!(
+                        "These layers of the five-layer validation have no checks at all: {}",
+                        "五层验证中这些层次没有任何检查：{}",
+                        empty.join(t!(", ", "、"))
+                    ));
                 }
             }
             match metrics.holdout_concordance {
                 None => {}
-                Some(value) if value < acceptance.holdout_concordance => blockers.push(format!(
+                Some(value) if value < acceptance.holdout_concordance => blockers.push(tf!(
+                    "Holdout concordance is {}, below the required {}",
                     "留出数据一致率 {}，低于要求的 {}",
                     percent(value),
                     percent(acceptance.holdout_concordance)
@@ -380,14 +456,20 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
                 Some(_) => {}
             }
             for (name, measured, limit) in [
-                ("用时", metrics.time_ratio, acceptance.time_ratio),
-                ("峰值内存", metrics.memory_ratio, acceptance.memory_ratio),
+                (t!("Run time", "用时"), metrics.time_ratio, acceptance.time_ratio),
+                (t!("Peak memory", "峰值内存"), metrics.memory_ratio, acceptance.memory_ratio),
             ] {
                 match measured {
-                    None => blockers.push(format!("缺少{name}测量（用例需要填写 reference_run）")),
-                    Some(value) if value > limit => {
-                        blockers.push(format!("{name}为参考软件的 {}，高于上限 {}", ratio(value), ratio(limit)))
-                    }
+                    None => blockers.push(tf!(
+                        "{name} has not been measured (the cases need reference_run filled in)",
+                        "缺少{name}测量（用例需要填写 reference_run）"
+                    )),
+                    Some(value) if value > limit => blockers.push(tf!(
+                        "{name} is {} that of the reference software, above the limit of {}",
+                        "{name}为参考软件的 {}，高于上限 {}",
+                        ratio(value),
+                        ratio(limit)
+                    )),
                     Some(_) => {}
                 }
             }
@@ -409,7 +491,7 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     };
 
     let reference = match (contract.reference.name.as_str(), contract.reference.version.as_str()) {
-        ("", _) => "（未填写）".to_string(),
+        ("", _) => t!("(not filled in)", "（未填写）").to_string(),
         (name, "") => name.to_string(),
         (name, version) => format!("{name} {version}"),
     };
@@ -464,31 +546,65 @@ fn cell(text: &str) -> String {
 
 pub fn status_label(status: &str) -> &'static str {
     match status {
-        "passed" => "通过",
-        "in_progress" => "进行中",
-        "blocked" => "受阻",
-        _ => "未开始",
+        "passed" => t!("passed", "通过"),
+        "in_progress" => t!("in progress", "进行中"),
+        "blocked" => t!("blocked", "受阻"),
+        _ => t!("not started", "未开始"),
     }
 }
 
 pub fn layer_note(layer: Layer) -> &'static str {
     match layer {
-        Layer::Unit => "函数是否符合预期",
-        Layer::Differential => "是否复现参考软件的输出和各阶段记录数",
-        Layer::Property => "是否始终满足确定性、线程无关、记录数守恒等性质",
-        Layer::Metamorphic => "输入做特定变换后，输出是否按预期变化",
-        Layer::Holdout => "能否泛化到开发过程中没见过的数据",
+        Layer::Unit => t!("Do the functions behave as expected?", "函数是否符合预期"),
+        Layer::Differential => t!(
+            "Are the reference software's outputs and per-stage record counts reproduced?",
+            "是否复现参考软件的输出和各阶段记录数"
+        ),
+        Layer::Property => t!(
+            "Do properties such as determinism, thread independence and conservation of record counts always hold?",
+            "是否始终满足确定性、线程无关、记录数守恒等性质"
+        ),
+        Layer::Metamorphic => t!(
+            "Does the output change as expected when the input is transformed in a specific way?",
+            "输入做特定变换后，输出是否按预期变化"
+        ),
+        Layer::Holdout => t!("Does it generalize to data not seen during development?", "能否泛化到开发过程中没见过的数据"),
     }
 }
 
 fn class_note(class: Class) -> &'static str {
     match class {
-        Class::Bug => "范围内的行为与参考结果不一致，且没有解释。",
-        Class::Untriaged => "发现了差异，但还没有定位原因。只要这一节不为空，就不能发布。",
-        Class::ReferenceDefect => "参考软件的行为与它自己的文档或论文矛盾，由研究者裁决如何处理。",
-        Class::Acceptable => "参考软件自身两次运行也不一致，或研究者裁决可以接受。每条都附证据。",
-        Class::Optimization => "结果正确，但速度或内存未达到契约目标。",
-        Class::Uncovered => "契约范围内尚未实现的功能。",
+        Class::Bug => t!(
+            "Behavior within scope differs from the reference result, and there is no explanation.",
+            "范围内的行为与参考结果不一致，且没有解释。"
+        ),
+        Class::Untriaged => t!(
+            "A difference was found, but its cause has not been located yet. As long as this section is not empty, the port cannot be released.",
+            "发现了差异，但还没有定位原因。只要这一节不为空，就不能发布。"
+        ),
+        Class::ReferenceDefect => t!(
+            "The reference software's behavior contradicts its own documentation or paper; the researcher rules on how to handle it.",
+            "参考软件的行为与它自己的文档或论文矛盾，由研究者裁决如何处理。"
+        ),
+        Class::Acceptable => t!(
+            "Two runs of the reference software itself disagree as well, or the researcher ruled the difference acceptable. Every entry comes with evidence.",
+            "参考软件自身两次运行也不一致，或研究者裁决可以接受。每条都附证据。"
+        ),
+        Class::Optimization => t!(
+            "The result is correct, but speed or memory does not reach the contract's target.",
+            "结果正确，但速度或内存未达到契约目标。"
+        ),
+        Class::Uncovered => t!("Features within the contract's scope that are not implemented yet.", "契约范围内尚未实现的功能。"),
+    }
+}
+
+/// A label that opens a heading or a sentence of the report starts with a capital letter in English.
+/// Chinese text is returned unchanged.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -496,157 +612,280 @@ pub fn render(summary: &Summary) -> String {
     let mut out = String::new();
     let s = summary;
     // 向 String 写入不会失败，统一忽略返回值。
-    let _ = writeln!(out, "# 验收报告：{} → Rust\n", s.reference);
+    let _ = writeln!(out, "{}", tf!("# Acceptance report: {} → Rust\n", "# 验收报告：{} → Rust\n", s.reference));
     if !s.request.is_empty() {
         let _ = writeln!(out, "> {}\n", s.request);
     if let Some(worth) = &s.worth {
         let _ = writeln!(
             out,
-            "值不值得重写（{}：{}）：\n\n- 维护：{}。{}\n- 效率：{}。{}",
-            worth.value().label(),
-            worth.because(),
-            worth.maintenance.label(),
-            worth.maintenance_evidence,
-            worth.efficiency.label(),
-            worth.efficiency_evidence
+            "{}",
+            tf!(
+                "Whether to rewrite: {} ({}).\n\n- Maintenance: {}. {}\n- Efficiency: {}. {}",
+                "值不值得重写（{}：{}）：\n\n- 维护：{}。{}\n- 效率：{}。{}",
+                worth.value().label(),
+                worth.because(),
+                worth.maintenance.label(),
+                worth.maintenance_evidence,
+                worth.efficiency.label(),
+                worth.efficiency_evidence
+            )
         );
         for alternative in &worth.alternatives {
-            let _ = writeln!(out, "- 现成的更快实现：{alternative}");
+            let _ = writeln!(out, "{}", tf!("- Existing faster implementation: {alternative}", "- 现成的更快实现：{alternative}"));
         }
         if !worth.note.is_empty() {
-            let _ = writeln!(out, "- 备注：{}", worth.note);
+            let _ = writeln!(out, "{}", tf!("- Note: {}", "- 备注：{}", worth.note));
         }
         let _ = writeln!(out);
         match &s.gate {
             Gate::Hold => {
                 let _ = writeln!(
                     out,
-                    "流程停在这里，没有起草契约之后的任何工作。这个结论由工具按上面的事实推出：值得重写的是效率低的，或者没人维护的。{}。\n",
-                    worth::how_to_decide()
+                    "{}",
+                    tf!(
+                        "The process stops here; none of the work that follows the drafting of the contract has been done. The tool derives this conclusion from the facts above: software is worth rewriting when it is inefficient or when nobody maintains it. {}.\n",
+                        "流程停在这里，没有起草契约之后的任何工作。这个结论由工具按上面的事实推出：值得重写的是效率低的，或者没人维护的。{}。\n",
+                        worth::how_to_decide()
+                    )
                 );
             }
             Gate::Proceed(ruling) | Gate::Stopped(ruling) => {
                 let _ = writeln!(
                     out,
-                    "{}（{}）{}\n",
-                    s.gate.label(),
-                    ruling.at,
-                    if ruling.note.is_empty() { String::new() } else { format!("：{}", ruling.note) }
+                    "{}",
+                    tf!(
+                        "{} ({}){}\n",
+                        "{}（{}）{}\n",
+                        capitalized(&s.gate.label()),
+                        ruling.at,
+                        if ruling.note.is_empty() { String::new() } else { tf!(": {}", "：{}", ruling.note) }
+                    )
                 );
             }
             Gate::Go | Gate::NotAssessed => {}
         }
     } else if s.rationale.is_empty() {
-        let _ = writeln!(out, "为什么重写：没有评估（参考软件效率低在哪、维护状况如何；veriport worth set）。\n");
-    } else {
-        let or_blank = |text: &str| if text.is_empty() { "未写明".to_string() } else { text.to_string() };
         let _ = writeln!(
             out,
-            "为什么重写（{}）：\n\n- 效率：{}\n- 维护：{}\n",
-            s.rationale.value_label(),
-            or_blank(&s.rationale.efficiency),
-            or_blank(&s.rationale.maintenance)
+            "{}",
+            t!(
+                "Why rewrite: not assessed (where the reference software is inefficient and how well it is maintained; veriport worth set).\n",
+                "为什么重写：没有评估（参考软件效率低在哪、维护状况如何；veriport worth set）。\n"
+            )
+        );
+    } else {
+        let or_blank = |text: &str| if text.is_empty() { t!("not stated", "未写明").to_string() } else { text.to_string() };
+        let _ = writeln!(
+            out,
+            "{}",
+            tf!(
+                "Why rewrite ({}):\n\n- Efficiency: {}\n- Maintenance: {}\n",
+                "为什么重写（{}）：\n\n- 效率：{}\n- 维护：{}\n",
+                s.rationale.value_label(),
+                or_blank(&s.rationale.efficiency),
+                or_blank(&s.rationale.maintenance)
+            )
         );
     }
     }
-    let _ = writeln!(out, "**结论：{}**\n", s.verdict.label());
+    let _ = writeln!(out, "{}", tf!("**Verdict: {}**\n", "**结论：{}**\n", s.verdict.label()));
     let _ = writeln!(
         out,
-        "这个结论只回答一件事：Rust 实现是否与参考软件一致。参考软件自身对不对、下一步改不改，见后面的“参考软件自身的问题”和“复现之后的建议”两节，由研究者决定。{}\n",
-        match s.reference_issues_pending() {
-            0 => String::new(),
-            pending => format!("**其中有 {pending} 条参考软件自身的问题等研究者决定。**"),
-        }
+        "{}",
+        tf!(
+            "This verdict answers one question only: whether the Rust implementation agrees with the reference software. Whether the reference software itself is right, and whether anything should be changed next, is covered by the sections \"Issues in the reference software itself\" and \"Advice after reproduction\" below, and is for the researcher to decide. {}\n",
+            "这个结论只回答一件事：Rust 实现是否与参考软件一致。参考软件自身对不对、下一步改不改，见后面的“参考软件自身的问题”和“复现之后的建议”两节，由研究者决定。{}\n",
+            match s.reference_issues_pending() {
+                0 => String::new(),
+                pending => tf!(
+                    "**Issues in the reference software itself that are awaiting the researcher's decision: {pending}.**",
+                    "**其中有 {pending} 条参考软件自身的问题等研究者决定。**"
+                ),
+            }
+        )
     );
 
     let _ = writeln!(
         out,
-        "这个结论有多大份量，取决于验收清单有多厚：{}{}。见“验收清单的厚度”一节。\n",
-        s.thickness.brief(),
-        match s.thickness.escaped() {
-            0 => String::new(),
-            escaped => format!("；清单之外才发现的差异 {escaped} 条"),
-        }
+        "{}",
+        tf!(
+            "How much weight this verdict carries depends on how thick the acceptance list is: {}{}. See the section \"Thickness of the acceptance list\".\n",
+            "这个结论有多大份量，取决于验收清单有多厚：{}{}。见“验收清单的厚度”一节。\n",
+            s.thickness.brief(),
+            match s.thickness.escaped() {
+                0 => String::new(),
+                escaped => tf!(
+                    "; differences found only outside the acceptance list: {escaped}",
+                    "；清单之外才发现的差异 {escaped} 条"
+                ),
+            }
+        )
     );
     let waiting = s.awaiting_ruling();
     if !waiting.is_empty() {
         let ids: Vec<&str> = waiting.iter().map(|finding| finding.id.as_str()).collect();
         let _ = writeln!(
             out,
-            "**有 {} 条发现被归为“可接受的差异”或“参考实现的缺陷”，但没有研究者的裁决，按未分类计：{}。** 裁决只能由研究者本人在终端运行 `veriport decide <编号> --decision acceptable|reference-defect|bug --by 姓名` 记录，记录文件里的 `decided_by` 不算。\n",
-            waiting.len(),
-            ids.join("、")
+            "{}",
+            tf!(
+                "**Findings classed as \"acceptable difference\" or \"reference defect\" without a ruling from the researcher, counted as untriaged: {} ({}).** A ruling can only be recorded by the researcher personally, by running `veriport decide <id> --decision acceptable|reference-defect|bug --by <name>` in a terminal; `decided_by` in the finding file does not count.\n",
+                "**有 {} 条发现被归为“可接受的差异”或“参考实现的缺陷”，但没有研究者的裁决，按未分类计：{}。** 裁决只能由研究者本人在终端运行 `veriport decide <编号> --decision acceptable|reference-defect|bug --by 姓名` 记录，记录文件里的 `decided_by` 不算。\n",
+                waiting.len(),
+                ids.join(t!(", ", "、"))
+            )
         );
     }
 
-    let _ = writeln!(out, "| 指标 | 当前 | 要求 |\n|---|---|---|");
+    let _ = writeln!(out, "{}", t!("| Metric | Current | Required |\n|---|---|---|", "| 指标 | 当前 | 要求 |\n|---|---|---|"));
     let _ = writeln!(
         out,
-        "| 留出数据一致率 | {} | ≥ {} |",
-        s.concordance_text(),
-        percent(s.acceptance.holdout_concordance)
-    );
-    let _ = writeln!(out, "| 未解决的 bug | {} | ≤ {} |", s.open_bugs, s.acceptance.max_open_bugs);
-    let _ = writeln!(out, "| 未分类的差异 | {} | ≤ {} |", s.untriaged, s.acceptance.max_untriaged);
-    let _ = writeln!(out, "| 参数覆盖 | {} | — |", s.coverage_text());
-    let _ = writeln!(
-        out,
-        "| 交叉检验 | {} | {} |",
-        s.crosscheck_text(),
-        if s.acceptance.require_crosscheck { "必须针对当前代码做过" } else { "—" }
+        "{}",
+        tf!(
+            "| Holdout concordance | {} | ≥ {} |",
+            "| 留出数据一致率 | {} | ≥ {} |",
+            s.concordance_text(),
+            percent(s.acceptance.holdout_concordance)
+        )
     );
     let _ = writeln!(
         out,
-        "| 验收清单的厚度 | {} | {} |",
-        s.thickness.brief(),
-        if s.acceptance.thickness.is_empty() { "契约没有规定下限" } else { "见“验收清单的厚度”一节" }
+        "{}",
+        tf!("| Open bugs | {} | ≤ {} |", "| 未解决的 bug | {} | ≤ {} |", s.open_bugs, s.acceptance.max_open_bugs)
     );
-    let _ = writeln!(out, "| 参考软件自身的问题 | {} | 由研究者决定 |", s.reference_issues_text());
-    let _ = writeln!(out, "| 用时（相对参考软件） | {} | ≤ {} |", s.time_text(), ratio(s.acceptance.time_ratio));
     let _ = writeln!(
         out,
-        "| 峰值内存（相对参考软件） | {} | ≤ {} |\n",
-        s.memory_text(),
-        ratio(s.acceptance.memory_ratio)
+        "{}",
+        tf!("| Untriaged differences | {} | ≤ {} |", "| 未分类的差异 | {} | ≤ {} |", s.untriaged, s.acceptance.max_untriaged)
+    );
+    let _ = writeln!(out, "{}", tf!("| Option coverage | {} | — |", "| 参数覆盖 | {} | — |", s.coverage_text()));
+    let _ = writeln!(
+        out,
+        "{}",
+        tf!(
+            "| Cross-check | {} | {} |",
+            "| 交叉检验 | {} | {} |",
+            s.crosscheck_text(),
+            if s.acceptance.require_crosscheck { t!("must have been run on the current code", "必须针对当前代码做过") } else { "—" }
+        )
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        tf!(
+            "| Thickness of the acceptance list | {} | {} |",
+            "| 验收清单的厚度 | {} | {} |",
+            s.thickness.brief(),
+            if s.acceptance.thickness.is_empty() {
+                t!("the contract sets no floor", "契约没有规定下限")
+            } else {
+                t!("see the section \"Thickness of the acceptance list\"", "见“验收清单的厚度”一节")
+            }
+        )
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        tf!(
+            "| Issues in the reference software itself | {} | for the researcher to decide |",
+            "| 参考软件自身的问题 | {} | 由研究者决定 |",
+            s.reference_issues_text()
+        )
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        tf!(
+            "| Run time (relative to the reference software) | {} | ≤ {} |",
+            "| 用时（相对参考软件） | {} | ≤ {} |",
+            s.time_text(),
+            ratio(s.acceptance.time_ratio)
+        )
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        tf!(
+            "| Peak memory (relative to the reference software) | {} | ≤ {} |\n",
+            "| 峰值内存（相对参考软件） | {} | ≤ {} |\n",
+            s.memory_text(),
+            ratio(s.acceptance.memory_ratio)
+        )
     );
     match s.performance.text() {
         Some(text) => {
-            let _ = writeln!(out, "用时和内存的比较条件（契约）：{text}。实际测量在评估方的机器上进行。");
+            let _ = writeln!(
+                out,
+                "{}",
+                tf!(
+                    "Conditions of the run time and memory comparison (from the contract): {text}. The actual measurement is made on the evaluator's machine.",
+                    "用时和内存的比较条件（契约）：{text}。实际测量在评估方的机器上进行。"
+                )
+            );
         }
         None => {
-            let _ = writeln!(out, "契约没有写明用时和内存的比较条件（目标平台、线程数、数据集）。");
+            let _ = writeln!(
+                out,
+                "{}",
+                t!(
+                    "The contract does not state the conditions of the run time and memory comparison (target platform, number of threads, dataset).",
+                    "契约没有写明用时和内存的比较条件（目标平台、线程数、数据集）。"
+                )
+            );
         }
     }
     if !s.performance.allowed_result_changes.is_empty() {
-        let _ = writeln!(out, "契约允许的、会改变结果的优化：{}。", s.performance.allowed_result_changes.join("；"));
+        let _ = writeln!(
+            out,
+            "{}",
+            tf!(
+                "Optimizations that change results and that the contract allows: {}.",
+                "契约允许的、会改变结果的优化：{}。",
+                s.performance.allowed_result_changes.join(t!("; ", "；"))
+            )
+        );
     }
     out.push('\n');
 
     if !s.blockers.is_empty() {
-        let _ = writeln!(out, "## 未达标的原因\n");
+        let _ = writeln!(out, "{}", t!("## Reasons the contract is not met\n", "## 未达标的原因\n"));
         for blocker in &s.blockers {
             let _ = writeln!(out, "- {blocker}");
         }
         out.push('\n');
     }
 
-    let _ = writeln!(out, "## 五层验证\n");
+    let _ = writeln!(out, "{}", t!("## Five-layer validation\n", "## 五层验证\n"));
     match &s.evaluation {
         None => {
-            let _ = writeln!(out, "还没有评估结果。\n");
+            let _ = writeln!(out, "{}", t!("No evaluation results yet.\n", "还没有评估结果。\n"));
         }
         Some(evaluation) => {
             let outcome = &evaluation.outcome;
             let _ = writeln!(
                 out,
-                "{}。评估时间 {}，运行用例 {} 个，评估方封存的证据文件 {} 个。{}\n",
-                evaluation.kind(),
-                evaluation.evaluated_at,
-                outcome.cases_run,
-                evaluation.evidence_sealed,
-                if evaluation.stale { "**代码在这次评估之后有改动，以下结果已过期。**" } else { "" }
+                "{}",
+                tf!(
+                    "{}. Evaluated at {}; cases run: {}; evidence files sealed by the evaluator: {}. {}\n",
+                    "{}。评估时间 {}，运行用例 {} 个，评估方封存的证据文件 {} 个。{}\n",
+                    capitalized(&evaluation.kind()),
+                    evaluation.evaluated_at,
+                    outcome.cases_run,
+                    evaluation.evidence_sealed,
+                    if evaluation.stale {
+                        t!(
+                            "**The code has changed since this evaluation; the results below are out of date.**",
+                            "**代码在这次评估之后有改动，以下结果已过期。**"
+                        )
+                    } else {
+                        ""
+                    }
+                )
             );
-            let _ = writeln!(out, "| 层次 | 通过 / 检查项 | 回答的问题 |\n|---|---|---|");
+            let _ = writeln!(
+                out,
+                "{}",
+                t!("| Layer | Passed / checks | Question answered |\n|---|---|---|", "| 层次 | 通过 / 检查项 | 回答的问题 |\n|---|---|---|")
+            );
             for layer in Layer::ALL {
                 let (passed, total) = outcome.tally(layer);
                 let _ = writeln!(out, "| {} | {passed} / {total} | {} |", layer.label(), layer_note(layer));
@@ -654,15 +893,26 @@ pub fn render(summary: &Summary) -> String {
             if outcome.holdout_skipped > 0 {
                 let _ = writeln!(
                     out,
-                    "\n有 {} 个留出用例没有运行：这次评估的环境里没有留出数据。",
-                    outcome.holdout_skipped
+                    "{}",
+                    tf!(
+                        "\nHoldout cases not run: {}. The environment of this evaluation has no holdout data.",
+                        "\n有 {} 个留出用例没有运行：这次评估的环境里没有留出数据。",
+                        outcome.holdout_skipped
+                    )
                 );
             }
             out.push('\n');
             let failed = outcome.failed();
             if !failed.is_empty() {
-                let _ = writeln!(out, "未通过的检查：\n");
-                let _ = writeln!(out, "| 用例 | 层次 | 检查 | 一致 / 总数 | 首个分歧阶段 | 说明 |\n|---|---|---|---|---|---|");
+                let _ = writeln!(out, "{}", t!("Failed checks:\n", "未通过的检查：\n"));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    t!(
+                        "| Case | Layer | Check | Matched / total | First diverging stage | Detail |\n|---|---|---|---|---|---|",
+                        "| 用例 | 层次 | 检查 | 一致 / 总数 | 首个分歧阶段 | 说明 |\n|---|---|---|---|---|---|"
+                    )
+                );
                 for result in failed {
                     let counts = if result.total == 0 {
                         String::new()
@@ -687,11 +937,22 @@ pub fn render(summary: &Summary) -> String {
 
     render_thickness(&mut out, s);
 
-    let _ = writeln!(out, "## 里程碑（{} / {}）\n", s.milestones_passed, s.milestones.len());
+    let _ = writeln!(
+        out,
+        "{}",
+        tf!("## Milestones ({} / {})\n", "## 里程碑（{} / {}）\n", s.milestones_passed, s.milestones.len())
+    );
     if s.milestones.is_empty() {
-        let _ = writeln!(out, "尚未定义。\n");
+        let _ = writeln!(out, "{}", t!("None defined yet.\n", "尚未定义。\n"));
     } else {
-        let _ = writeln!(out, "| 编号 | 内容 | 参考结果来源 | 状态 |\n|---|---|---|---|");
+        let _ = writeln!(
+            out,
+            "{}",
+            t!(
+                "| ID | Content | Source of the reference result | Status |\n|---|---|---|---|",
+                "| 编号 | 内容 | 参考结果来源 | 状态 |\n|---|---|---|---|"
+            )
+        );
         for row in &s.milestones {
             let _ = writeln!(
                 out,
@@ -707,35 +968,51 @@ pub fn render(summary: &Summary) -> String {
 
     for class in Class::ALL {
         let items = s.in_class(class);
-        let _ = writeln!(out, "## {}（{}）\n", class.label(), items.len());
+        let _ = writeln!(out, "{}", tf!("## {} ({})\n", "## {}（{}）\n", capitalized(class.label()), items.len()));
         let _ = writeln!(out, "{}\n", class_note(class));
         if class == Class::Uncovered && !s.excluded.is_empty() {
-            let _ = writeln!(out, "契约明确排除的功能：{}。\n", s.excluded.join("、"));
+            let _ = writeln!(
+                out,
+                "{}",
+                tf!(
+                    "Features the contract explicitly excludes: {}.\n",
+                    "契约明确排除的功能：{}。\n",
+                    s.excluded.join(t!(", ", "、"))
+                )
+            );
         }
         if items.is_empty() {
-            let _ = writeln!(out, "无。\n");
+            let _ = writeln!(out, "{}", t!("None.\n", "无。\n"));
             continue;
         }
         let _ = writeln!(
             out,
-            "| 编号 | 标题 | 严重程度 | 阶段 | 影响记录 | 改变下游结果 | 状态 | 依据 |\n|---|---|---|---|---|---|---|---|"
+            "{}",
+            t!(
+                "| ID | Title | Severity | Stage | Records affected | Changes downstream results | Status | Basis |\n|---|---|---|---|---|---|---|---|",
+                "| 编号 | 标题 | 严重程度 | 阶段 | 影响记录 | 改变下游结果 | 状态 | 依据 |\n|---|---|---|---|---|---|---|---|"
+            )
         );
         for finding in items {
             let basis = if finding.problems.is_empty() {
                 // 裁决人只显示工具核对过的：研究者用 veriport decide 记下的，或者 auto。
                 let by = match (&finding.ruling, finding.decided_by.as_str()) {
-                    (Some(ruling), by) if !by.is_empty() => format!("研究者 {} 裁决（{}）", ruling.by, ruling.at),
-                    (_, "auto") => "参考软件自身不确定（auto）".to_string(),
+                    (Some(ruling), by) if !by.is_empty() => {
+                        tf!("ruled by researcher {} ({})", "研究者 {} 裁决（{}）", ruling.by, ruling.at)
+                    }
+                    (_, "auto") => {
+                        t!("the reference software itself is not deterministic (auto)", "参考软件自身不确定（auto）").to_string()
+                    }
                     _ => String::new(),
                 };
                 match (by.as_str(), finding.evidence.as_str()) {
                     ("", "") => String::new(),
                     ("", evidence) => evidence.to_string(),
                     (by, "") => by.to_string(),
-                    (by, evidence) => format!("{by}：{evidence}"),
+                    (by, evidence) => tf!("{by}: {evidence}", "{by}：{evidence}"),
                 }
             } else {
-                format!("记录不合规：{}", finding.problems.join("；"))
+                tf!("record not compliant: {}", "记录不合规：{}", finding.problems.join(t!("; ", "；")))
             };
             let _ = writeln!(
                 out,
@@ -757,35 +1034,61 @@ pub fn render(summary: &Summary) -> String {
     render_performance(&mut out, s);
     render_advice(&mut out, s);
 
-    let _ = writeln!(out, "## 验收标准的完整性\n");
+    let _ = writeln!(out, "{}", t!("## Integrity of the acceptance criteria\n", "## 验收标准的完整性\n"));
     match &s.check.approved {
         Some((by, at)) => {
-            let _ = writeln!(out, "- 契约由 {by} 于 {at} 批准。");
+            let _ = writeln!(out, "{}", tf!("- The contract was approved by {by} at {at}.", "- 契约由 {by} 于 {at} 批准。"));
         }
         None => {
-            let _ = writeln!(out, "- 契约尚未批准。");
+            let _ = writeln!(out, "{}", t!("- The contract is not approved yet.", "- 契约尚未批准。"));
         }
     }
-    let _ = writeln!(out, "- 已封存的验收文件：{} 个。", s.check.sealed);
-    let _ = writeln!(out, "- 被修改：{} 个；被删除：{} 个；尚未封存：{} 个。", s.check.modified.len(), s.check.missing.len(), s.check.unsealed.len());
-    let _ = writeln!(out, "- 已修复的 bug：{} 个；迭代轮数：{}。", s.fixed_bugs, s.iteration);
+    let _ = writeln!(out, "{}", tf!("- Sealed acceptance files: {}.", "- 已封存的验收文件：{} 个。", s.check.sealed));
     let _ = writeln!(
         out,
-        "\n生成时间：{}。本文件由 `veriport report` 生成，不要手工编辑。",
-        chrono::Local::now().format("%Y-%m-%d %H:%M")
+        "{}",
+        tf!(
+            "- Modified: {}; deleted: {}; not sealed yet: {}.",
+            "- 被修改：{} 个；被删除：{} 个；尚未封存：{} 个。",
+            s.check.modified.len(),
+            s.check.missing.len(),
+            s.check.unsealed.len()
+        )
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        tf!("- Fixed bugs: {}; iterations: {}.", "- 已修复的 bug：{} 个；迭代轮数：{}。", s.fixed_bugs, s.iteration)
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        tf!(
+            "\nGenerated at {}. This file is produced by `veriport report`; do not edit it by hand.",
+            "\n生成时间：{}。本文件由 `veriport report` 生成，不要手工编辑。",
+            chrono::Local::now().format("%Y-%m-%d %H:%M")
+        )
     );
     out
 }
 
 /// 验收清单的厚度：通过的是一份多厚的清单。
 fn render_thickness(out: &mut String, s: &Summary) {
-    let _ = writeln!(out, "## 验收清单的厚度\n");
+    let _ = writeln!(out, "{}", t!("## Thickness of the acceptance list\n", "## 验收清单的厚度\n"));
     let _ = writeln!(
         out,
-        "“满足契约”只说明实现通过了清单里的每一项，清单薄，这句话就轻。下面的数字由工具从已封存的清单、采信的评估和交叉检验记录里数出来，Agent 不能填写。数量不等于质量（清单可以靠重复的用例变厚），所以最后一行最要紧：五层验证没拦住、靠交叉检验或别的途径才发现的差异有多少条。\n"
+        "{}",
+        t!(
+            "\"Meets the contract\" only says that the implementation passed every item on the list; when the list is thin, the statement carries little weight. The numbers below are counted by the tool from the sealed list, the accepted evaluation and the cross-check record; agents cannot fill them in. Quantity is not quality (a list can be made thicker with repetitive cases), so the last row matters most: how many differences the five-layer validation failed to catch and were found only by the cross-check or by some other route.\n",
+            "“满足契约”只说明实现通过了清单里的每一项，清单薄，这句话就轻。下面的数字由工具从已封存的清单、采信的评估和交叉检验记录里数出来，Agent 不能填写。数量不等于质量（清单可以靠重复的用例变厚），所以最后一行最要紧：五层验证没拦住、靠交叉检验或别的途径才发现的差异有多少条。\n"
+        )
     );
     let floors = &s.acceptance.thickness;
-    let _ = writeln!(out, "| 指标 | 当前 | 契约下限 |\n|---|---|---|");
+    let _ = writeln!(
+        out,
+        "{}",
+        t!("| Metric | Current | Contract floor |\n|---|---|---|", "| 指标 | 当前 | 契约下限 |\n|---|---|---|")
+    );
     for (name, value, floor) in s.thickness.rows(floors) {
         let _ = writeln!(out, "| {name} | {value} | {floor} |");
     }
@@ -793,13 +1096,21 @@ fn render_thickness(out: &mut String, s: &Summary) {
     if floors.is_empty() {
         let _ = writeln!(
             out,
-            "契约没有规定下限（`acceptance.thickness`），所以这一节不影响结论，只供比较：同一个参考软件的另一次移植，清单厚多少、薄多少，用 `veriport thickness --against <另一个项目>` 并排看。\n"
+            "{}",
+            t!(
+                "The contract sets no floor (`acceptance.thickness`), so this section does not affect the verdict and serves for comparison only: to see how much thicker or thinner the list of another port of the same reference software is, put the two side by side with `veriport thickness --against <another project>`.\n",
+                "契约没有规定下限（`acceptance.thickness`），所以这一节不影响结论，只供比较：同一个参考软件的另一次移植，清单厚多少、薄多少，用 `veriport thickness --against <另一个项目>` 并排看。\n"
+            )
         );
     }
     if s.thickness.shared_probes == 0 {
         let _ = writeln!(
             out,
-            "没有用到探测库：别的移植在同一个参考软件上积累的输入（`veriport corpus status`）一份也没有导入。\n"
+            "{}",
+            t!(
+                "The probe library was not used: none of the inputs that other ports have accumulated for the same reference software (`veriport corpus status`) was imported.\n",
+                "没有用到探测库：别的移植在同一个参考软件上积累的输入（`veriport corpus status`）一份也没有导入。\n"
+            )
         );
     }
 }
@@ -814,71 +1125,101 @@ fn megabytes(bytes: u64) -> String {
 
 fn seconds(value: f64) -> String {
     if value >= 10.0 {
-        format!("{value:.1} 秒")
+        tf!("{value:.1} s", "{value:.1} 秒")
     } else {
-        format!("{value:.3} 秒")
+        tf!("{value:.3} s", "{value:.3} 秒")
     }
 }
 
 fn series_row(out: &mut String, bench: &str, series: &bench::Series, against: Option<f64>) {
     if !series.ok() {
-        let _ = writeln!(out, "| {} | {} | 没有跑完：{} | — | — | — | — | — |", cell(bench), cell(&series.name), cell(&series.failed));
+        let _ = writeln!(
+            out,
+            "{}",
+            tf!(
+                "| {} | {} | did not finish: {} | — | — | — | — | — |",
+                "| {} | {} | 没有跑完：{} | — | — | — | — | — |",
+                cell(bench),
+                cell(&series.name),
+                cell(&series.failed)
+            )
+        );
         return;
     }
     let counters = &series.counters;
     let percent = |rate: Option<f64>| rate.map_or("—".to_string(), |rate| format!("{:.1}%", rate * 100.0));
     let _ = writeln!(
         out,
-        "| {} | {} | {}（中位 {}，{} 次） | {} | {} | {} | {} | {} |",
-        cell(bench),
-        cell(&series.name),
-        seconds(series.seconds_min),
-        seconds(series.seconds_median),
-        series.runs,
-        against.map_or("—".to_string(), |base| ratio(series.seconds_min / base)),
-        megabytes(series.peak_rss_bytes),
-        counters.ipc().map_or("—".to_string(), |ipc| format!("{ipc:.2}")),
-        percent(counters.cache_miss_rate()),
-        percent(counters.branch_miss_rate()),
+        "{}",
+        tf!(
+            "| {} | {} | {} (median {}, {} runs) | {} | {} | {} | {} | {} |",
+            "| {} | {} | {}（中位 {}，{} 次） | {} | {} | {} | {} | {} |",
+            cell(bench),
+            cell(&series.name),
+            seconds(series.seconds_min),
+            seconds(series.seconds_median),
+            series.runs,
+            against.map_or("—".to_string(), |base| ratio(series.seconds_min / base)),
+            megabytes(series.peak_rss_bytes),
+            counters.ipc().map_or("—".to_string(), |ipc| format!("{ipc:.2}")),
+            percent(counters.cache_miss_rate()),
+            percent(counters.branch_miss_rate()),
+        )
     );
 }
 
 /// 性能证据：基准、阶段用时、与上一版代码的变化。
 fn render_performance(out: &mut String, s: &Summary) {
-    let _ = writeln!(out, "## 性能证据\n");
+    let _ = writeln!(out, "{}", t!("## Performance evidence\n", "## 性能证据\n"));
     let _ = writeln!(
         out,
-        "这一节说明时间花在哪、与谁比、改动之后有没有变化，来自 `veriport bench`。它是本机测量，不签名，不影响上面的结论；计入结论的用时和内存倍数由评估器测量。\n"
+        "{}",
+        t!(
+            "This section shows where the time goes, what it is compared with and whether it changed after a modification. It comes from `veriport bench`: measured on this machine, not signed, and without effect on the verdict above. The run time and memory ratios that count toward the verdict are measured by the evaluator.\n",
+            "这一节说明时间花在哪、与谁比、改动之后有没有变化，来自 `veriport bench`。它是本机测量，不签名，不影响上面的结论；计入结论的用时和内存倍数由评估器测量。\n"
+        )
     );
     let Some(evidence) = &s.bench else {
-        let _ = writeln!(out, "还没有基准记录。\n");
+        let _ = writeln!(out, "{}", t!("No benchmark record yet.\n", "还没有基准记录。\n"));
         return;
     };
-    let _ = writeln!(out, "测量机器：{}。", evidence.machine.label());
+    let _ = writeln!(out, "{}", tf!("Measured on: {}.", "测量机器：{}。", evidence.machine.label()));
     let _ = writeln!(
         out,
-        "硬件计数器：{}。\n",
-        if evidence.machine.counters.is_empty() { "这台机器上拿不到" } else { evidence.machine.counters.as_str() }
+        "{}",
+        tf!(
+            "Hardware counters: {}.\n",
+            "硬件计数器：{}。\n",
+            if evidence.machine.counters.is_empty() {
+                t!("not available on this machine", "这台机器上拿不到")
+            } else {
+                evidence.machine.counters.as_str()
+            }
+        )
     );
     let _ = writeln!(
         out,
-        "| 基准 | 谁 | 最短用时 | 相对参考软件 | 峰值内存 | IPC | 缓存未命中率 | 分支预测失败率 |\n|---|---|---|---|---|---|---|---|"
+        "{}",
+        t!(
+            "| Benchmark | Who | Shortest time | Relative to the reference software | Peak memory | IPC | Cache miss rate | Branch misprediction rate |\n|---|---|---|---|---|---|---|---|",
+            "| 基准 | 谁 | 最短用时 | 相对参考软件 | 峰值内存 | IPC | 缓存未命中率 | 分支预测失败率 |\n|---|---|---|---|---|---|---|---|"
+        )
     );
     for (bench, stale) in &evidence.benches {
         let mut name = bench.id.clone();
         if !bench.kernel.is_empty() {
-            name.push_str(&format!("（内核 {}）", bench.kernel));
+            name.push_str(&tf!(" (kernel {})", "（内核 {}）", bench.kernel));
         }
         if bench.threads != 1 {
-            name.push_str(&format!("，{} 线程", bench.threads));
+            name.push_str(&tf!(", {} threads", "，{} 线程", bench.threads));
         }
         match bench.verified {
-            Some(true) => name.push_str("，输出已校验"),
-            Some(false) => name.push_str("，**输出校验未通过**"),
-            None => name.push_str("，输出未校验"),
+            Some(true) => name.push_str(t!(", output verified", "，输出已校验")),
+            Some(false) => name.push_str(t!(", **output verification failed**", "，**输出校验未通过**")),
+            None => name.push_str(t!(", output not verified", "，输出未校验")),
         }
         if *stale {
-            name.push_str("，**旧代码的结果**");
+            name.push_str(t!(", **result for old code**", "，**旧代码的结果**"));
         }
         let reference = bench.reference().map(|series| series.seconds_min);
         series_row(out, &name, &bench.candidate, reference);
@@ -890,8 +1231,22 @@ fn render_performance(out: &mut String, s: &Summary) {
 
     let staged: Vec<_> = evidence.benches.iter().filter(|(bench, _)| !bench.candidate.stages.is_empty()).collect();
     if !staged.is_empty() {
-        let _ = writeln!(out, "各阶段用时（实现；多线程时各线程相加）：\n");
-        let _ = writeln!(out, "| 基准 | 阶段 | 用时 | 占各阶段之和 | 参考软件同一阶段 |\n|---|---|---|---|---|");
+        let _ = writeln!(
+            out,
+            "{}",
+            t!(
+                "Time per stage (the implementation; summed over threads when multithreaded):\n",
+                "各阶段用时（实现；多线程时各线程相加）：\n"
+            )
+        );
+        let _ = writeln!(
+            out,
+            "{}",
+            t!(
+                "| Benchmark | Stage | Time | Share of all stages | Same stage in the reference software |\n|---|---|---|---|---|",
+                "| 基准 | 阶段 | 用时 | 占各阶段之和 | 参考软件同一阶段 |\n|---|---|---|---|---|"
+            )
+        );
         for (bench, _) in staged {
             let total: f64 = bench.candidate.stages.iter().map(|stage| stage.seconds).sum();
             for stage in &bench.candidate.stages {
@@ -914,8 +1269,19 @@ fn render_performance(out: &mut String, s: &Summary) {
     }
 
     if !evidence.changes.is_empty() {
-        let _ = writeln!(out, "与上一版代码相比（同一台机器）：\n");
-        let _ = writeln!(out, "| 基准 | 之前 | 现在 | 用时变为 | IPC |\n|---|---|---|---|---|");
+        let _ = writeln!(
+            out,
+            "{}",
+            t!("Compared with the previous version of the code (same machine):\n", "与上一版代码相比（同一台机器）：\n")
+        );
+        let _ = writeln!(
+            out,
+            "{}",
+            t!(
+                "| Benchmark | Before | Now | Time relative to before | IPC |\n|---|---|---|---|---|",
+                "| 基准 | 之前 | 现在 | 用时变为 | IPC |\n|---|---|---|---|---|"
+            )
+        );
         for change in &evidence.changes {
             let ipc = match (change.ipc_before, change.ipc_after) {
                 (Some(before), Some(after)) => format!("{before:.2} → {after:.2}"),
@@ -937,56 +1303,90 @@ fn render_performance(out: &mut String, s: &Summary) {
 
 /// 参考软件自身的问题：现象、证据、影响，以及研究者的决定。
 fn render_reference_issues(out: &mut String, s: &Summary) {
-    let _ = writeln!(out, "## 参考软件自身的问题（{}）\n", s.reference_issues.len());
     let _ = writeln!(
         out,
-        "这次移植的目标是与参考软件逐字节一致。参考软件里疑似的 bug、写死的假设、与自己文档不符的行为，也因此被原样搬了过来。它们不是移植的错误，不影响上面的结论；但“与参考软件一致”不等于“结果正确”。下面每一条是保持一致还是改正，只能由研究者决定，Agent 不能替研究者做。\n"
+        "{}",
+        tf!("## Issues in the reference software itself ({})\n", "## 参考软件自身的问题（{}）\n", s.reference_issues.len())
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        t!(
+            "The goal of this port is byte-for-byte agreement with the reference software. Suspected bugs, hard-coded assumptions and behavior that contradicts its own documentation were therefore carried over exactly as they are. They are not errors of the port and do not affect the verdict above; but \"agrees with the reference software\" is not the same as \"the result is correct\". Whether each item below is kept as it is or corrected can only be decided by the researcher; an agent cannot decide on the researcher's behalf.\n",
+            "这次移植的目标是与参考软件逐字节一致。参考软件里疑似的 bug、写死的假设、与自己文档不符的行为，也因此被原样搬了过来。它们不是移植的错误，不影响上面的结论；但“与参考软件一致”不等于“结果正确”。下面每一条是保持一致还是改正，只能由研究者决定，Agent 不能替研究者做。\n"
+        )
     );
     if s.reference_issues.is_empty() {
         let _ = writeln!(
             out,
-            "还没有记录。这不说明参考软件没有问题，只说明没有人把它们记下来（`veriport issue new`）。{}\n",
-            if s.pending_decisions > 0 {
-                format!("`decisions/queue.md` 里有 {} 条待裁决事项，其中可能有属于这一类的。", s.pending_decisions)
-            } else {
-                String::new()
-            }
+            "{}",
+            tf!(
+                "None recorded yet. This does not mean the reference software has no issues, only that nobody has written them down (`veriport issue new`). {}\n",
+                "还没有记录。这不说明参考软件没有问题，只说明没有人把它们记下来（`veriport issue new`）。{}\n",
+                if s.pending_decisions > 0 {
+                    tf!(
+                        "Items pending decision in `decisions/queue.md`: {}; some of them may belong here.",
+                        "`decisions/queue.md` 里有 {} 条待裁决事项，其中可能有属于这一类的。",
+                        s.pending_decisions
+                    )
+                } else {
+                    String::new()
+                }
+            )
         );
         return;
     }
     let pending = s.reference_issues_pending();
     if pending > 0 {
-        let _ = writeln!(out, "**有 {pending} 条等研究者决定。**\n");
+        let _ = writeln!(
+            out,
+            "{}",
+            tf!("**Awaiting the researcher's decision: {pending}.**\n", "**有 {pending} 条等研究者决定。**\n")
+        );
     }
-    let rank = |issue: &Issue| match issue.affects_label() {
-        "是" => 0,
-        "不清楚" => 1,
-        _ => 2,
+    // 按记录里的 `affects_results` 排，不按显示用的标签：标签随输出语言变。0 影响，1 不清楚，2 不影响。
+    let rank = |issue: &Issue| match issue.affects_results.as_str() {
+        "yes" | "true" => 0,
+        "no" | "false" => 2,
+        _ => 1,
     };
     let mut ordered: Vec<&Issue> = s.reference_issues.iter().collect();
     ordered.sort_by_key(|issue| (rank(issue), issue.id.clone()));
-    let count = |label: &str| ordered.iter().filter(|issue| issue.affects_label() == label).count();
+    let count = |wanted: i32| ordered.iter().filter(|issue| rank(issue) == wanted).count();
     let _ = writeln!(
         out,
-        "按是否影响科学结果排列：影响 {} 条，不清楚 {} 条，不影响 {} 条。“相关”一栏是 `decisions/queue.md` 里同一件事的编号，两处说的是同一件事，不要重复计数。\n",
-        count("是"),
-        count("不清楚"),
-        count("否")
+        "{}",
+        tf!(
+            "Ordered by whether they affect scientific results: {} affecting, {} unclear, {} not affecting. The \"Related\" column gives the ID of the same matter in `decisions/queue.md`; the two places describe the same thing, so do not count it twice.\n",
+            "按是否影响科学结果排列：影响 {} 条，不清楚 {} 条，不影响 {} 条。“相关”一栏是 `decisions/queue.md` 里同一件事的编号，两处说的是同一件事，不要重复计数。\n",
+            count(0),
+            count(1),
+            count(2)
+        )
     );
     let _ = writeln!(
         out,
-        "| 编号 | 影响科学结果 | 类型 | 现象 | 证据 | 影响 | 移植现在的处理 | 相关 | 决定 |\n|---|---|---|---|---|---|---|---|---|"
+        "{}",
+        t!(
+            "| ID | Affects scientific results | Kind | Symptom | Evidence | Effect on results | How the port handles it now | Related | Decision |\n|---|---|---|---|---|---|---|---|---|",
+            "| 编号 | 影响科学结果 | 类型 | 现象 | 证据 | 影响 | 移植现在的处理 | 相关 | 决定 |\n|---|---|---|---|---|---|---|---|---|"
+        )
     );
     for issue in ordered {
         let decision = if issue.pending() || issue.decided_by.is_empty() {
             issue.decision_label().to_string()
         } else {
-            format!("{}（{}）", issue.decision_label(), issue.decided_by)
+            tf!("{} ({})", "{}（{}）", issue.decision_label(), issue.decided_by)
         };
         let evidence = if issue.problems.is_empty() {
             issue.evidence.clone()
         } else {
-            format!("{}（记录不合规：{}）", issue.evidence, issue.problems.join("；"))
+            tf!(
+                "{} (record not compliant: {})",
+                "{}（记录不合规：{}）",
+                issue.evidence,
+                issue.problems.join(t!("; ", "；"))
+            )
         };
         let _ = writeln!(
             out,
@@ -1002,21 +1402,41 @@ fn render_reference_issues(out: &mut String, s: &Summary) {
             decision
         );
     }
-    let _ = writeln!(out, "\n每条的详细说明在 `{}/` 下的同名文件里。\n", refissue::ISSUES_DIR);
+    let _ = writeln!(
+        out,
+        "{}",
+        tf!(
+            "\nThe details of each item are in the file of the same name under `{}/`.\n",
+            "\n每条的详细说明在 `{}/` 下的同名文件里。\n",
+            refissue::ISSUES_DIR
+        )
+    );
 }
 
 fn advice_table(out: &mut String, items: &[&Advice]) {
-    let _ = writeln!(out, "| 编号 | 类别 | 建议 | 预期收益 | 代价 | 依据 | 状态 |\n|---|---|---|---|---|---|---|");
+    let _ = writeln!(
+        out,
+        "{}",
+        t!(
+            "| ID | Category | Advice | Expected gain | Cost | Basis | Status |\n|---|---|---|---|---|---|---|",
+            "| 编号 | 类别 | 建议 | 预期收益 | 代价 | 依据 | 状态 |\n|---|---|---|---|---|---|---|"
+        )
+    );
     for advice in items {
         let status = if advice.decided_by.is_empty() {
             advice.status_label().to_string()
         } else {
-            format!("{}（{}）", advice.status_label(), advice.decided_by)
+            tf!("{} ({})", "{}（{}）", advice.status_label(), advice.decided_by)
         };
         let basis = if advice.problems.is_empty() {
             advice.basis.clone()
         } else {
-            format!("{}（记录不合规：{}）", advice.basis, advice.problems.join("；"))
+            tf!(
+                "{} (record not compliant: {})",
+                "{}（记录不合规：{}）",
+                advice.basis,
+                advice.problems.join(t!("; ", "；"))
+            )
         };
         let _ = writeln!(
             out,
@@ -1035,13 +1455,21 @@ fn advice_table(out: &mut String, items: &[&Advice]) {
 
 /// 复现之后的建议：工具根据证据给的提示，加上各角色写下的建议。
 fn render_advice(out: &mut String, s: &Summary) {
-    let _ = writeln!(out, "## 复现之后的建议\n");
+    let _ = writeln!(out, "{}", t!("## Advice after reproduction\n", "## 复现之后的建议\n"));
     let _ = writeln!(
         out,
-        "上面各节回答“与参考软件是否一致”。这一节回答“一致之后，下一步值得做什么”。它不影响结论。建议分两类：不改变默认输出的不涉及科学上的取舍，但可能要扩大契约的范围（新增参数）；会改变输出的意味着不再与参考软件一致，只能由研究者决定。\n"
+        "{}",
+        t!(
+            "The sections above answer \"does it agree with the reference software\". This section answers \"once it agrees, what is worth doing next\". It does not affect the verdict. Advice falls into two kinds: advice that leaves the default output unchanged involves no scientific trade-off, though it may require widening the scope of the contract (new options); advice that changes the output means no longer agreeing with the reference software, and can only be decided by the researcher.\n",
+            "上面各节回答“与参考软件是否一致”。这一节回答“一致之后，下一步值得做什么”。它不影响结论。建议分两类：不改变默认输出的不涉及科学上的取舍，但可能要扩大契约的范围（新增参数）；会改变输出的意味着不再与参考软件一致，只能由研究者决定。\n"
+        )
     );
     if !s.hints.is_empty() {
-        let _ = writeln!(out, "工具根据性能证据给出的提示：\n");
+        let _ = writeln!(
+            out,
+            "{}",
+            t!("Hints the tool derived from the performance evidence:\n", "工具根据性能证据给出的提示：\n")
+        );
         for hint in &s.hints {
             let _ = writeln!(out, "- {hint}");
         }
@@ -1050,33 +1478,57 @@ fn render_advice(out: &mut String, s: &Summary) {
     let open: Vec<&Advice> = s.advice.iter().filter(|advice| advice.open()).collect();
     let safe: Vec<&Advice> = open.iter().copied().filter(|advice| advice.effect == Effect::Preserves).collect();
     let changing: Vec<&Advice> = open.iter().copied().filter(|advice| advice.effect != Effect::Preserves).collect();
-    let _ = writeln!(out, "### 不改变结果（{}）\n", safe.len());
+    let _ = writeln!(out, "{}", tf!("### Does not change results ({})\n", "### 不改变结果（{}）\n", safe.len()));
     if safe.is_empty() {
-        let _ = writeln!(out, "无。\n");
+        let _ = writeln!(out, "{}", t!("None.\n", "无。\n"));
     } else {
         advice_table(out, &safe);
     }
-    let _ = writeln!(out, "### 会改变结果，需要研究者决定（{}）\n", changing.len());
+    let _ = writeln!(
+        out,
+        "{}",
+        tf!(
+            "### Changes results, needs the researcher's decision ({})\n",
+            "### 会改变结果，需要研究者决定（{}）\n",
+            changing.len()
+        )
+    );
     if changing.is_empty() {
-        let _ = writeln!(out, "无。\n");
+        let _ = writeln!(out, "{}", t!("None.\n", "无。\n"));
     } else {
         advice_table(out, &changing);
     }
     let closed: Vec<&Advice> = s.advice.iter().filter(|advice| !advice.open()).collect();
     if !closed.is_empty() {
-        let _ = writeln!(out, "### 已完成或不采纳（{}）\n", closed.len());
+        let _ = writeln!(out, "{}", tf!("### Done or declined ({})\n", "### 已完成或不采纳（{}）\n", closed.len()));
         advice_table(out, &closed);
     }
     if s.pending_decisions > 0 {
         let _ = writeln!(
             out,
-            "`decisions/queue.md` 里还有 {} 条待裁决事项没有研究者的决定，其中与上面的问题重叠的已在“相关”一栏标出。决定由研究者本人运行 `veriport decide Q<编号> --decision <选的选项> --by 姓名` 记录；写在文件里的不算。\n",
-            s.pending_decisions
+            "{}",
+            tf!(
+                "Items in `decisions/queue.md` still pending decision by the researcher: {}. Those that overlap with the issues above are marked in the \"Related\" column. A decision is recorded by the researcher personally, by running `veriport decide Q<number> --decision <chosen option> --by <name>`; what is written in the file does not count.\n",
+                "`decisions/queue.md` 里还有 {} 条待裁决事项没有研究者的决定，其中与上面的问题重叠的已在“相关”一栏标出。决定由研究者本人运行 `veriport decide Q<编号> --decision <选的选项> --by 姓名` 记录；写在文件里的不算。\n",
+                s.pending_decisions
+            )
         );
     }
     if !s.decided_questions.is_empty() {
-        let _ = writeln!(out, "### 研究者已决定的待裁决事项（{}）\n", s.decided_questions.len());
-        let _ = writeln!(out, "| 编号 | 决定 | 决定人 | 时间 | 说明 |\n|---|---|---|---|---|");
+        let _ = writeln!(
+            out,
+            "{}",
+            tf!(
+                "### Pending-decision items the researcher has decided ({})\n",
+                "### 研究者已决定的待裁决事项（{}）\n",
+                s.decided_questions.len()
+            )
+        );
+        let _ = writeln!(
+            out,
+            "{}",
+            t!("| ID | Decision | Decided by | Time | Note |\n|---|---|---|---|---|", "| 编号 | 决定 | 决定人 | 时间 | 说明 |\n|---|---|---|---|---|")
+        );
         for ruling in &s.decided_questions {
             let _ = writeln!(
                 out,
@@ -1093,12 +1545,20 @@ fn render_advice(out: &mut String, s: &Summary) {
 }
 
 /// 生成报告并写入 `validation/REPORT.md`。
+///
+/// The file is written in the project's report language; the returned summary is in the caller's
+/// language, for printing on the terminal.
 pub fn write(project: &Project) -> Result<Summary> {
-    let summary = summarize(project)?;
+    write_in(project, project.report_lang())
+}
+
+/// Like [`write`], with the report language given explicitly.
+pub fn write_in(project: &Project, lang: crate::lang::Lang) -> Result<Summary> {
+    let text = crate::lang::with(lang, || summarize(project).map(|summary| render(&summary)))?;
     let path = project.path(REPORT);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    fs::write(&path, render(&summary)).with_context(|| format!("无法写入 {REPORT}"))?;
-    Ok(summary)
+    fs::write(&path, text).with_context(|| tf!("cannot write {REPORT}", "无法写入 {REPORT}"))?;
+    summarize(project)
 }

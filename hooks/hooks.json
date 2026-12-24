@@ -1,5 +1,5 @@
 {
-  "description": "在 veriport 项目中，按角色拦截对规格、参考结果、验收检查和留出数据的读写，并把拦截和角色调度记入事件日志",
+  "description": "In a veriport project, block reads and writes of the specs, reference results, acceptance checks and holdout data according to role, and record the blocks and the role delegations in the event log",
   "hooks": {
     "PreToolUse": [
       {

@@ -53,12 +53,12 @@ impl Class {
 
     pub fn label(self) -> &'static str {
         match self {
-            Class::Bug => "Bug",
-            Class::Untriaged => "未分类",
-            Class::ReferenceDefect => "参考实现的缺陷",
-            Class::Acceptable => "可接受的差异",
-            Class::Optimization => "待优化项",
-            Class::Uncovered => "未覆盖",
+            Class::Bug => t!("bug", "Bug"),
+            Class::Untriaged => t!("untriaged", "未分类"),
+            Class::ReferenceDefect => t!("reference defect", "参考实现的缺陷"),
+            Class::Acceptable => t!("acceptable difference", "可接受的差异"),
+            Class::Optimization => t!("to optimize", "待优化项"),
+            Class::Uncovered => t!("uncovered", "未覆盖"),
         }
     }
 
@@ -77,9 +77,9 @@ pub enum Status {
 impl Status {
     pub fn label(self) -> &'static str {
         match self {
-            Status::Open => "未解决",
-            Status::Fixed => "已修复",
-            Status::Accepted => "已接受",
+            Status::Open => t!("open", "未解决"),
+            Status::Fixed => t!("fixed", "已修复"),
+            Status::Accepted => t!("accepted", "已接受"),
         }
     }
 }
@@ -172,7 +172,8 @@ impl Finding {
         if self.total == 0 {
             return if self.affected == 0 { "—".to_string() } else { self.affected.to_string() };
         }
-        format!(
+        tf!(
+            "{} / {} ({:.4}%)",
             "{} / {}（{:.4}%）",
             self.affected,
             self.total,
@@ -201,17 +202,17 @@ fn parse(path: PathBuf, text: &str, root: &Path, rulings: &BTreeMap<String, Ruli
     let front: Front = match split_front_matter(text).map(serde_yaml_ng::from_str::<Front>) {
         Some(Ok(front)) => front,
         Some(Err(error)) => {
-            problems.push(format!("文件头无法解析：{error}"));
+            problems.push(tf!("front matter cannot be parsed: {error}", "文件头无法解析：{error}"));
             Front::default()
         }
         None => {
-            problems.push("缺少文件头".to_string());
+            problems.push(t!("front matter missing", "缺少文件头").to_string());
             Front::default()
         }
     };
 
     let declared = Class::parse(&front.class).unwrap_or_else(|| {
-        problems.push(format!("未知类别“{}”", front.class));
+        problems.push(tf!("unknown class \"{}\"", "未知类别“{}”", front.class));
         Class::Untriaged
     });
     let status = match front.status.as_str() {
@@ -235,14 +236,20 @@ fn parse(path: PathBuf, text: &str, root: &Path, rulings: &BTreeMap<String, Ruli
     match ruling.as_ref().and_then(|ruling| Class::parse(&ruling.decision).map(|ruled| (ruled, ruling))) {
         Some((Class::Bug, ruling)) => {
             if declared != Class::Bug {
-                problems.push(format!("研究者（{}）裁决为 bug，文件里写的“{}”不算", ruling.by, declared.label()));
+                problems.push(tf!(
+                    "the researcher ({}) ruled it a bug; \"{}\" written in the file does not count",
+                    "研究者（{}）裁决为 bug，文件里写的“{}”不算",
+                    ruling.by,
+                    declared.label()
+                ));
             }
             class = Class::Bug;
             decided_by = ruling.by.clone();
         }
         Some((ruled, ruling)) if ruled == declared => decided_by = ruling.by.clone(),
         Some((ruled, ruling)) if needs_ruling => {
-            problems.push(format!(
+            problems.push(tf!(
+                "the file classifies it as \"{}\", but the researcher ({}) ruled \"{}\"",
                 "文件里归为“{}”，但研究者（{}）裁决的是“{}”",
                 declared.label(),
                 ruling.by,
@@ -256,13 +263,18 @@ fn parse(path: PathBuf, text: &str, root: &Path, rulings: &BTreeMap<String, Ruli
                 decided_by = "auto".to_string();
             } else {
                 problems.push(
-                    "decided_by: auto 只用于参考软件自身两次运行不一致，evidence 要指向 tests/oracle/ 下两次运行的输出；其他理由需要研究者裁决".to_string(),
+                    t!(
+                        "decided_by: auto is only for two runs of the reference software itself disagreeing, with evidence pointing to the outputs of the two runs under tests/oracle/; any other reason needs the researcher's ruling",
+                        "decided_by: auto 只用于参考软件自身两次运行不一致，evidence 要指向 tests/oracle/ 下两次运行的输出；其他理由需要研究者裁决"
+                    )
+                    .to_string(),
                 );
                 class = Class::Untriaged;
             }
         }
         None if needs_ruling => {
-            problems.push(format!(
+            problems.push(tf!(
+                "classified as \"{}\", but there is no ruling from the researcher: the researcher runs veriport decide {id} --decision {} --by <name> in person, in a terminal (decided_by in the file does not count)",
                 "归为“{}”，但没有研究者的裁决：由研究者本人在终端运行 veriport decide {id} --decision {} --by 姓名（文件里的 decided_by 不算）",
                 declared.label(),
                 declared.key()
@@ -301,7 +313,7 @@ fn finding_files(project: &Project) -> Result<Vec<PathBuf>> {
         return Ok(Vec::new());
     }
     let mut files = Vec::new();
-    for entry in fs::read_dir(&dir).with_context(|| format!("无法读取 {FINDINGS_DIR}"))? {
+    for entry in fs::read_dir(&dir).with_context(|| tf!("cannot read {FINDINGS_DIR}", "无法读取 {FINDINGS_DIR}"))? {
         let path = entry?.path();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if path.is_file() && name.ends_with(".md") && !name.starts_with('_') {
@@ -317,7 +329,7 @@ pub fn load_all(project: &Project) -> Result<Vec<Finding>> {
     let rulings = rulings::load(project);
     let mut findings = Vec::new();
     for path in finding_files(project)? {
-        let text = fs::read_to_string(&path).with_context(|| format!("无法读取 {}", path.display()))?;
+        let text = fs::read_to_string(&path).with_context(|| tf!("cannot read {}", "无法读取 {}", path.display()))?;
         findings.push(parse(path, &text, &project.root, &rulings));
     }
     findings.sort_by(|a, b| (a.severity_rank(), &a.id).cmp(&(b.severity_rank(), &b.id)));
@@ -327,7 +339,7 @@ pub fn load_all(project: &Project) -> Result<Vec<Finding>> {
 /// 新建一条发现记录，返回文件路径。类别默认为未分类。
 pub fn create(project: &Project, title: &str, class: Class) -> Result<PathBuf> {
     if title.trim().is_empty() {
-        bail!("发现记录需要标题");
+        bail!("{}", t!("a finding needs a title", "发现记录需要标题"));
     }
     let next = finding_files(project)?
         .iter()
@@ -345,7 +357,7 @@ pub fn create(project: &Project, title: &str, class: Class) -> Result<PathBuf> {
     let base = match fs::read_to_string(&local) {
         Ok(text) => text,
         Err(_) => template::file_text("validation/findings/_template.md")
-            .context("内置模板缺少发现记录模板")?
+            .context(t!("the built-in template has no finding template", "内置模板缺少发现记录模板"))?
             .to_string(),
     };
     let text = base
@@ -356,7 +368,7 @@ pub fn create(project: &Project, title: &str, class: Class) -> Result<PathBuf> {
     let dir = project.path(FINDINGS_DIR);
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{id}.md"));
-    fs::write(&path, text).with_context(|| format!("无法写入 {}", path.display()))?;
+    fs::write(&path, text).with_context(|| tf!("cannot write {}", "无法写入 {}", path.display()))?;
     Ok(path)
 }
 
@@ -422,8 +434,8 @@ pub fn sync_from_eval(project: &Project, outcome: &EvalOutcome) -> Result<Sync> 
         if !open.is_empty() {
             continue;
         }
-        let place = if result.case.is_empty() { String::new() } else { format!("用例 {}：", result.case) };
-        let title = format!("{place}{}层检查“{}”未通过", result.layer.label(), result.name);
+        let place = if result.case.is_empty() { String::new() } else { tf!("case {}: ", "用例 {}：", result.case) };
+        let title = tf!("{place}{} check \"{}\" failed", "{place}{}层检查“{}”未通过", result.layer.label(), result.name);
         let path = create(project, &title, Class::Untriaged)?;
         let mut text = fs::read_to_string(&path)?;
         for (key, value) in [
@@ -437,13 +449,17 @@ pub fn sync_from_eval(project: &Project, outcome: &EvalOutcome) -> Result<Sync> 
             text = set_field(&text, key, &value);
         }
         let detail = if result.layer == Layer::Holdout {
-            "留出数据上的检查未通过。为避免针对留出数据调整实现，这里不记录具体差异，只记录数量和阶段。".to_string()
+            t!(
+                "A check on the holdout data failed. To avoid tuning the implementation to the holdout data, the specific differences are not recorded here, only the counts and the stage.",
+                "留出数据上的检查未通过。为避免针对留出数据调整实现，这里不记录具体差异，只记录数量和阶段。"
+            )
+            .to_string()
         } else if result.detail.is_empty() {
-            "评估器没有给出更多说明。".to_string()
+            t!("The evaluator gave no further detail.", "评估器没有给出更多说明。").to_string()
         } else {
             result.detail.clone()
         };
-        text = under_symptom(&text, &format!("由评估器自动记录。{detail}"));
+        text = under_symptom(&text, &tf!("Recorded automatically by the evaluator. {detail}", "由评估器自动记录。{detail}"));
         fs::write(&path, text)?;
         sync.created.push(path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
     }

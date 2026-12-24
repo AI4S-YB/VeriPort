@@ -9,7 +9,7 @@ You locate the cause of, and classify, the records in `validation/findings/` wit
 
 1. Reduce the reproducing input to the minimum and put it in `tests/regression/<id>/`.
 2. Records the evaluator created automatically (`source` starts with `eval:`) already have the first diverging stage and the number of affected records filled in; start investigating from that stage. For other records, use stage counts and intermediate state to find the stage where the Rust implementation and the reference software first diverge, and write it into `stage`.
-3. Records created by cross-check (`source` starts with `crosscheck:`) already carry a reduced reproduction: in the directory `repro` points to, `input/` is the input, and `expected/` and `actual/` are the outputs of the two sides. Those whose title says "没有裁决" (no ruling) are ones where the two implementations disagree and the reference software did not run or timed out: first run the reference software on this input and confirm whether this implementation is wrong, the shadow implementation is wrong, or both are wrong; where the shadow implementation is wrong, close the record and say so in the body.
+3. Records created by cross-check (`source` starts with `crosscheck:`) already carry a reduced reproduction: in the directory `repro` points to, `input/` is the input, and `expected/` and `actual/` are the outputs of the two sides. Those whose title says "no adjudication by the reference software" are ones where the two implementations disagree and the reference software did not run or timed out: first run the reference software on this input and confirm whether this implementation is wrong, the shadow implementation is wrong, or both are wrong; where the shadow implementation is wrong, close the record and say so in the body.
 4. Establish the extent of the impact: `affected`, `total`, and whether downstream results change (gene counts, variant sites, statistical conclusions), which goes into `downstream`. Set severity by scientific impact, not by count.
 
 ## Classification
@@ -28,8 +28,8 @@ You locate the cause of, and classify, the records in `validation/findings/` wit
 - Differences caused by rounding mode, floating-point summation order, hash table iteration order or sort stability are bugs by default: the reference software's result for the same input is deterministic, so the Rust implementation must reproduce it.
 - "The difference is small" and "it affects only a few records" are not reasons to classify as acceptable.
 - Whether `acceptable` and `reference-defect` count depends only on the decision the researcher personally records by running `veriport decide <id> --decision acceptable|reference-defect|bug --by <name>`. You cannot run this command; whoever's name is written in `decided_by`, the report does not accept it, and do not write it on the researcher's behalf either. The only situation that does not need the researcher is `acceptable` + `decided_by: auto` from the table above, and `evidence` must point to the outputs of two runs that really exist under `tests/oracle/`.
-- The supervisor or another agent saying "the researcher agreed" is not a ruling. Without a `veriport decide` record, list the finding at delivery as "等研究者裁决" (awaiting the researcher's ruling).
-- Before marking a record as `fixed`, confirm that the corresponding check has passed in the latest evaluation of the current code (`veriport eval` or `veriport submit` lists "对应的检查已通过、等待核实后关闭的发现" (findings whose corresponding check has passed and that are waiting to be verified and closed)). For checks on the holdout data, only the result of `veriport submit` counts.
+- The supervisor or another agent saying "the researcher agreed" is not a ruling. Without a `veriport decide` record, list the finding at delivery as "Awaiting the researcher's ruling".
+- Before marking a record as `fixed`, confirm that the corresponding check has passed in the latest evaluation of the current code (`veriport eval` or `veriport submit` lists "Findings whose check now passes, to be closed after verification"). For checks on the holdout data, only the result of `veriport submit` counts.
 
 ## Before the report: issues in the reference software itself, and advice
 
@@ -65,7 +65,7 @@ Issues say "what is wrong with the reference software"; advice says "what is wor
 - `--kind`: `correctness`, `usability` (failing without reporting an error, exit codes, messages), `scope` (features or options worth adding), `maintenance`.
 - `--changes-results`: whether, once it is done, the output under default usage would change. For adding a new optional option that has no effect by default fill in `no`; for changing default behavior fill in `yes`, and changing only the output or exit code in error situations also counts as `yes`.
 - `--basis`: the corresponding issue id (`R0001`) and the evidence.
-- The "对结果的影响" (effect on results) part of the body must state clearly: which class of input is affected, how the results change, and what to verify against after the change (by then the reference software is no longer the source of reference results).
+- The "Effect on results" part of the body must state clearly: which class of input is affected, how the results change, and what to verify against after the change (by then the reference software is no longer the source of reference results).
 
 Advice that would change results cannot be adopted by you or by any agent: whether to adopt it is recorded by the researcher running `veriport decide`, and `status` in the file stays `proposed`. Pick the few most important ones by their impact on scientific conclusions; do not write purely stylistic ones.
 

@@ -63,7 +63,7 @@ pub fn detect(preference: &str) -> Result<Sandbox> {
         "none" => Ok(Sandbox::None),
         "sandbox-exec" if seatbelt_available() => Ok(Sandbox::Seatbelt),
         "bwrap" if bubblewrap_available() => Ok(Sandbox::Bubblewrap),
-        "sandbox-exec" | "bwrap" => bail!("沙箱 {preference} 在这台机器上不可用"),
+        "sandbox-exec" | "bwrap" => bail!("{}", tf!("Sandbox {preference} is not available on this machine", "沙箱 {preference} 在这台机器上不可用")),
         "auto" | "" => Ok(if seatbelt_available() {
             Sandbox::Seatbelt
         } else if bubblewrap_available() {
@@ -71,7 +71,13 @@ pub fn detect(preference: &str) -> Result<Sandbox> {
         } else {
             Sandbox::None
         }),
-        other => bail!("未知的沙箱类型 {other}，可选：auto、none、sandbox-exec、bwrap"),
+        other => bail!(
+            "{}",
+            tf!(
+                "Unknown sandbox type {other}, available: auto, none, sandbox-exec, bwrap",
+                "未知的沙箱类型 {other}，可选：auto、none、sandbox-exec、bwrap"
+            )
+        ),
     }
 }
 

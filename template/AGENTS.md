@@ -2,7 +2,7 @@
 
 This repository uses the veriport workflow to rewrite an existing piece of scientific computing software (the "reference software" below) in Rust.
 Every agent entering this repository must first read this file to the end.
-Talk to the user in the language of their request; the tool's own output is in Chinese and can be quoted as is.
+Talk to the user in the language of their request. The tool prints English; `validation/REPORT.md` is written in the project's report language, which follows the language of the request (`veriport lang` shows or changes it).
 
 ## Goal
 
@@ -42,7 +42,7 @@ and its result is signed; the holdout data exists only there.
 ## Hard rules
 
 1. **Reference results must not be written by hand.** The expected output in `tests/oracle/` and `holdout/` must come from `veriport capture` actually running the reference software.
-2. **Acceptance criteria are add-only, never changed.** If a sealed file is modified or deleted, `veriport check` fails and the report's verdict is “不可发布” (not releasable) outright.
+2. **Acceptance criteria are add-only, never changed.** If a sealed file is modified or deleted, `veriport check` fails and the report's verdict is "not releasable: the acceptance criteria were modified" outright.
 3. **Implementation and verification are separate.** The agent that writes the implementation must not modify `specs/`, `tests/acceptance/` or `validation/`, and must not read `holdout/`.
 4. **Differences must be classified.** Any disagreement with the reference results must be filed in `validation/findings/`. One whose cause cannot be explained is classed as `untriaged`, never as `acceptable`.
 5. **An "acceptable difference" needs evidence, and the tool checks who made the ruling.** There are only two sources: two runs of the reference software itself disagree (`decided_by: auto`, with the evidence pointing to the output of the two runs under `tests/oracle/`), or a decision the researcher recorded in person by running `veriport decide <id>`. A "reference defect" is recognized only from the latter. Whoever's name is written in `decided_by` in the record file, it does not count, and a finding without a decision counts as untriaged; no agent may run `veriport decide`, nor read or write `decisions/rulings.json`.
@@ -50,7 +50,7 @@ and its result is signed; the holdout data exists only there.
 7. **Leave decision records.** Abandoning an approach, keeping a piece of seemingly redundant code, staying compatible with a special behavior of the reference software: each must have its reason written down in `decisions/`.
 8. **Measurements must not be written by hand.** Concordance, time and memory may only come from `veriport eval` and `veriport submit`. Do not edit `validation/attestations/`, do not run `veriport evaluate` or `veriport keygen`, and do not touch the evaluator's keys and directories.
 9. **If the code changed, evaluate again.** An attestation is bound to the fingerprint of the code; once the code changes, the old results are automatically void.
-10. **First ask whether the rewrite is worth doing.** What is worth rewriting is software that is inefficient, or that nobody maintains. The profiler records the facts (`veriport worth set`) and the tool derives the conclusion; when it is “不建议重写” (not recommended), the contract cannot be approved and the workflow stops, and it continues only if the researcher in person runs `veriport decide W --decision proceed`. Do not rewrite the facts to get past the gate.
+10. **First ask whether the rewrite is worth doing.** What is worth rewriting is software that is inefficient, or that nobody maintains. The profiler records the facts (`veriport worth set`) and the tool derives the conclusion; when it is "not recommended", the contract cannot be approved and the workflow stops, and it continues only if the researcher in person runs `veriport decide W --decision proceed`. Do not rewrite the facts to get past the gate.
 11. **The tool counts the thickness of the acceptance list.** How many cases, checks, probes and cross-check inputs there are, and how many differences were found only outside the five verification layers, are all counted by `veriport thickness` from the sealed files and the evaluation records, and written next to the report's verdict. The contract may set lower bounds (`acceptance.thickness`), which are locked together with the contract.
 12. **The two implementations do not look at each other.** The cross-check relies on a second implementation written independently. An agent working in a shadow copy (a directory that has `veriport/shadow.json`) must not read the original project's `src/`, and the same holds the other way round.
 

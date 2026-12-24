@@ -106,7 +106,7 @@ How to read the results:
 | Situation | Recorded as |
 |---|---|
 | The implementation and the reference software disagree | A new "untriaged" finding is created, with `source` starting with `crosscheck:` |
-| The two implementations disagree, and the reference software was not run or timed out | Same as above, with the title noting “没有裁决” (no adjudication): first run the reference software to confirm who is wrong |
+| The two implementations disagree, and the reference software was not run or timed out | Same as above, with the title noting "no adjudication by the reference software": first run the reference software to confirm who is wrong |
 | The shadow implementation and the reference software disagree, and the implementation is right | Only counted, not a finding of this project |
 
 For each class of divergence only the first input is saved, automatically reduced to be as small as possible, and placed in `tests/regression/xc-<probe>-<n>/`.

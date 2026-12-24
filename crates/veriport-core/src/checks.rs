@@ -163,7 +163,7 @@ pub struct Checks {
 pub fn load(root: &Path) -> Result<Checks> {
     let candidate_path = root.join(CANDIDATE_FILE);
     let candidate = match fs::read_to_string(&candidate_path) {
-        Ok(text) => serde_yaml_ng::from_str(&text).with_context(|| format!("{CANDIDATE_FILE} 格式错误"))?,
+        Ok(text) => serde_yaml_ng::from_str(&text).with_context(|| tf!("{CANDIDATE_FILE} is malformed", "{CANDIDATE_FILE} 格式错误"))?,
         Err(_) => Candidate::default(),
     };
 
@@ -182,9 +182,9 @@ pub fn load(root: &Path) -> Result<Checks> {
     let mut cases = Vec::new();
     for path in files {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = fs::read_to_string(&path).with_context(|| format!("无法读取 {CASES_DIR}/{name}"))?;
+        let text = fs::read_to_string(&path).with_context(|| tf!("Cannot read {CASES_DIR}/{name}", "无法读取 {CASES_DIR}/{name}"))?;
         let file: CaseFile =
-            serde_yaml_ng::from_str(&text).with_context(|| format!("{CASES_DIR}/{name} 格式错误"))?;
+            serde_yaml_ng::from_str(&text).with_context(|| tf!("{CASES_DIR}/{name} is malformed", "{CASES_DIR}/{name} 格式错误"))?;
         cases.extend(file.cases);
     }
 
@@ -198,34 +198,40 @@ fn validate(checks: &Checks) -> Result<()> {
     for case in &checks.cases {
         let id = &case.id;
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            bail!("用例编号“{id}”无效：只能包含字母、数字、连字符和下划线");
+            bail!(
+                "{}",
+                tf!(
+                    "Invalid case id \"{id}\": only letters, digits, hyphens and underscores are allowed",
+                    "用例编号“{id}”无效：只能包含字母、数字、连字符和下划线"
+                )
+            );
         }
         if !seen.insert(id.clone()) {
-            bail!("用例编号 {id} 重复");
+            bail!("{}", tf!("Duplicate case id {id}", "用例编号 {id} 重复"));
         }
         if case.input.is_empty() || case.run.is_empty() {
-            bail!("用例 {id} 缺少 input 或 run");
+            bail!("{}", tf!("Case {id} is missing input or run", "用例 {id} 缺少 input 或 run"));
         }
         if case.outputs.is_empty() {
-            bail!("用例 {id} 没有声明任何要比对的输出");
+            bail!("{}", tf!("Case {id} declares no output to compare", "用例 {id} 没有声明任何要比对的输出"));
         }
         for output in &case.outputs {
             if output.path.is_empty() || output.oracle.is_empty() {
-                bail!("用例 {id} 的输出缺少 path 或 oracle");
+                bail!("{}", tf!("An output of case {id} is missing path or oracle", "用例 {id} 的输出缺少 path 或 oracle"));
             }
         }
         if let Some(unknown) = case.properties.iter().find(|p| !PROPERTIES.contains(&p.as_str())) {
-            bail!("用例 {id}：未知性质 {unknown}，可选：{}", PROPERTIES.join("、"));
+            bail!("{}", tf!("Case {id}: unknown property {unknown}, available: {}", "用例 {id}：未知性质 {unknown}，可选：{}", PROPERTIES.join(t!(", ", "、"))));
         }
         for m in &case.metamorphic {
             if !TRANSFORMS.contains(&m.transform.as_str()) {
-                bail!("用例 {id}：未知变换 {}，可选：{}", m.transform, TRANSFORMS.join("、"));
+                bail!("{}", tf!("Case {id}: unknown transform {}, available: {}", "用例 {id}：未知变换 {}，可选：{}", m.transform, TRANSFORMS.join(t!(", ", "、"))));
             }
             if !EXPECTATIONS.contains(&m.expect.as_str()) {
-                bail!("用例 {id}：未知关系 {}，可选：{}", m.expect, EXPECTATIONS.join("、"));
+                bail!("{}", tf!("Case {id}: unknown relation {}, available: {}", "用例 {id}：未知关系 {}，可选：{}", m.expect, EXPECTATIONS.join(t!(", ", "、"))));
             }
             if m.file.is_empty() {
-                bail!("用例 {id}：变换 {} 没有指定 file", m.transform);
+                bail!("{}", tf!("Case {id}: transform {} names no file", "用例 {id}：变换 {} 没有指定 file", m.transform));
             }
         }
     }

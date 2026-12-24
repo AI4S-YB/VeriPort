@@ -66,7 +66,7 @@ pub fn apply(spec: &Metamorphic, source: &Path, target: &Path) -> Result<()> {
     let output: Vec<u8> = match spec.transform.as_str() {
         "shuffle-fastq" => {
             if lines.len() % 4 != 0 {
-                bail!("{} 的行数不是 4 的倍数，不是完整的 FASTQ", source.display());
+                bail!("{}", tf!("The line count of {} is not a multiple of 4: it is not a complete FASTQ", "{} 的行数不是 4 的倍数，不是完整的 FASTQ", source.display()));
             }
             let mut records: Vec<&[&[u8]]> = lines.chunks(4).collect();
             rng.shuffle(&mut records);
@@ -97,13 +97,13 @@ pub fn apply(spec: &Metamorphic, source: &Path, target: &Path) -> Result<()> {
             let plain = [content.as_slice(), content.as_slice()].concat();
             if compressed { gzip(&plain)? } else { plain }
         }
-        other => bail!("未知变换 {other}"),
+        other => bail!("{}", tf!("Unknown transform {other}", "未知变换 {other}")),
     };
 
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(target, output).with_context(|| format!("无法写入 {}", target.display()))
+    fs::write(target, output).with_context(|| tf!("Cannot write {}", "无法写入 {}", target.display()))
 }
 
 #[cfg(test)]
