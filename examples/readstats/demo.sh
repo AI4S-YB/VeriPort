@@ -14,7 +14,8 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-veriport() { "${VERIPORT:-veriport}" "$@"; }
+# `command` skips this function itself: without it, an unset VERIPORT makes the function call itself forever.
+veriport() { command "${VERIPORT:-veriport}" "$@"; }
 [[ $# -eq 1 ]] || { echo "Usage: demo.sh <a new working directory>" >&2; exit 2; }
 [[ ! -e $1/project ]] || { echo "$1/project already exists; choose another directory" >&2; exit 2; }
 mkdir -p "$1"
