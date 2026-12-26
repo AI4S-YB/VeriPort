@@ -1,23 +1,20 @@
-//! “终端”页。正在进行的运行：这里就是 Claude Code 自己的界面，能看它分派各个角色，也能打字。
-//! 已经结束的、从命令行启动的运行，以及安装过程：逐行显示记录，只读。
+//! “Agent 活动”页：跟进主会话和各次派工，按角色查看记录。需要时切回交互终端。
+
+mod activity;
+mod approval;
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui::{list, AnyElement, ClipboardItem, FollowMode, ListAlignment, ListState};
-use veriport_core::transcript::{Follower, Kind, Line};
+use veriport_core::transcript::{Entry, Follower, Kind};
 
 use crate::screen::Screen;
 use crate::*;
 
 pub const SCREEN: u32 = 0x10161d;
 pub const SCREEN_TEXT: u32 = 0xe6edf3;
-const SCREEN_MUTED: u32 = 0x8b949e;
-const SCREEN_GREEN: u32 = 0x7ee787;
-const SCREEN_RED: u32 = 0xff7b72;
-const SCREEN_AMBER: u32 = 0xe3b341;
-const SCREEN_BLUE: u32 = 0x79c0ff;
 
 /// 正在看什么。
 #[derive(Clone, PartialEq, Eq)]
@@ -28,10 +25,22 @@ pub enum Target {
     Setup,
 }
 
+#[derive(Default)]
+struct History {
+    lines: Vec<Entry>,
+    results: BTreeMap<usize, Entry>,
+    pending: BTreeMap<(String, String), usize>,
+    expanded: BTreeSet<usize>,
+    visible: Vec<usize>,
+}
+
 pub struct Terminal {
     pub target: Option<Target>,
-    follower: Follower,
-    lines: Rc<RefCell<Vec<Line>>>,
+    log: Option<PathBuf>,
+    followers: BTreeMap<PathBuf, Follower>,
+    history: Rc<RefCell<History>>,
+    role: Option<&'static str>,
+    raw: bool,
     list: ListState,
     /// 正在进行的带界面的运行。
     screen: Option<Entity<Screen>>,
@@ -44,100 +53,168 @@ impl Terminal {
     pub fn new() -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
-        Self { target: None, follower: Follower::default(), lines: Default::default(), list, screen: None, seen: Default::default(), working: Default::default() }
+        Self { target: None, log: None, followers: BTreeMap::new(), history: Default::default(), role: None, raw: false, list, screen: None, seen: Default::default(), working: Default::default() }
     }
 
     /// 换一个来看，从头读起。
-    pub fn show(&mut self, target: Target, runs: &[(Run, State, Progress)]) {
-        let crew = match &target {
-            // 带界面的运行，会话记录里没有各角色自己的消息，出场过谁要另外问。
-            Target::Run(id) => runs.iter().find(|(run, ..)| &run.id == id).map(|(run, ..)| run.crew()).unwrap_or_default(),
-            Target::Setup => Default::default(),
-        };
-        let log = match &target {
-            Target::Run(id) => runs.iter().find(|(run, ..)| &run.id == id).and_then(|(run, ..)| run.transcript()),
-            Target::Setup => None,
-        };
+    pub fn show(&mut self, target: Target) {
+        if matches!(target, Target::Run(_)) && self.target.as_ref() == Some(&target) {
+            return;
+        }
         *self = Self::new();
-        self.follower = log.map(|log| Follower::new(&log)).unwrap_or_default();
-        self.seen = crew.into_keys().collect();
         self.target = Some(target);
     }
 
-    fn push(&mut self, new: Vec<Line>) {
-        let count = self.lines.borrow().len();
-        self.list.splice(count..count, new.len());
-        for line in new.iter().filter(|line| !line.who.is_empty()) {
-            self.seen.insert(line.who.clone());
-            self.working = BTreeSet::from([line.who.clone()]);
-        }
-        self.lines.borrow_mut().extend(new);
+    pub fn needs_attention(&self, cx: &App) -> bool {
+        self.screen.as_ref().is_some_and(|screen| screen.read(cx).needs_attention())
     }
 
-    fn row(line: &Line, dialogue: bool) -> AnyElement {
-        let persona = (!line.who.is_empty()).then(|| cast::persona(&line.who));
-        let color = match line.kind {
-            Kind::Say => SCREEN_TEXT,
-            Kind::Call => SCREEN_GREEN,
-            Kind::Output => SCREEN_MUTED,
-            Kind::Failure => SCREEN_RED,
-            Kind::Denied => SCREEN_AMBER,
-            Kind::Note => SCREEN_BLUE,
-        };
-        // 只在每条消息的第一行写时间和是谁，后面的行对齐空着；工具的输出不重复写。
-        let lead = !line.at.is_empty() && !matches!(line.kind, Kind::Output | Kind::Failure);
-        let name = persona.filter(|_| lead).map(|persona| (persona.name(), cast::tint(persona.color, 0.55)));
-        let row = div().w_full().flex().gap_3().px_4();
-        let text = div().flex_1().min_w_0().text_color(rgb(color)).child(if line.text.is_empty() { " ".to_string() } else { line.text.clone() });
-        if !dialogue {
-            // 安装过程没有“谁”和时间，不留那两栏。
-            return row.child(text).into_any_element();
+    pub fn show_raw(&mut self, cx: &mut Context<Dashboard>) {
+        if let Some(screen) = &self.screen {
+            screen.update(cx, |screen, _| screen.show_input());
+            self.raw = true;
         }
-        row.when(lead, |this| this.pt_1())
-            .child(div().flex_none().w(px(62.)).text_color(rgb(SCREEN_MUTED)).child(if lead { line.at.clone() } else { String::new() }))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(104.))
-                    .truncate()
-                    .text_color(rgb(name.map_or(SCREEN_MUTED, |(_, color)| color)))
-                    .child(name.map_or("", |(name, _)| name)),
-            )
-            .child(text)
-            .into_any_element()
+    }
+
+    fn show_activity(&mut self, cx: &mut Context<Dashboard>) {
+        if self.raw {
+            if let Some(screen) = &self.screen {
+                screen.update(cx, |screen, _| screen.show_input());
+            }
+            self.raw = false;
+        }
+    }
+
+    fn select(&mut self, role: Option<&'static str>) {
+        self.raw = false;
+        self.role = role;
+        self.select_history();
+    }
+
+    fn select_history(&mut self) {
+        let mut history = self.history.borrow_mut();
+        history.visible = history.lines.iter().enumerate().filter(|(_, line)| self.role.is_none_or(|r| line.who == r)).map(|(i, _)| i).collect();
+        let History { lines, visible, .. } = &mut *history;
+        visible.sort_by_key(|&i| lines[i].timestamp);
+        self.list.reset(visible.len());
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.list.scroll_to_end();
+    }
+
+    fn push(&mut self, mut new: Vec<Entry>, merge: bool) {
+        if new.is_empty() {
+            return;
+        }
+        if merge {
+            new.sort_by_key(|entry| entry.timestamp);
+        }
+        let mut history = self.history.borrow_mut();
+        let before = history.visible.len();
+        let mut reorder = false;
+        for entry in new {
+            if !entry.who.is_empty() {
+                self.seen.insert(entry.who.clone());
+                if !merge {
+                    self.working = BTreeSet::from([entry.who.clone()]);
+                }
+            }
+            // 时序只用于显示。并行工具的返回顺序不限，不能用相邻两行推断归属。
+            let index = history.lines.len();
+            if let Some(key) = &entry.key {
+                if entry.kind == Kind::Call {
+                    history.pending.insert(key.clone(), index);
+                } else if let Some(call) = history.pending.remove(key) {
+                    history.results.insert(call, entry);
+                    if let Some(row) = history.visible[..before].iter().position(|&i| i == call) {
+                        self.list.splice(row..row + 1, 1);
+                    }
+                    continue;
+                }
+            }
+            if self.role.is_none_or(|r| entry.who == r) {
+                reorder |= merge && history.visible.last().is_some_and(|&i| history.lines[i].timestamp > entry.timestamp);
+                history.visible.push(index);
+            }
+            history.lines.push(entry);
+        }
+        if reorder {
+            // 新发现的子会话可能要插入中间。只排序索引，展开状态和已配对的结果不变。
+            drop(history);
+            self.select_history();
+        } else {
+            self.list.splice(before..before, history.visible.len() - before);
+        }
+    }
+
+    fn poll_run(&mut self, run: &Run, running: bool, cx: &mut Context<Dashboard>) -> bool {
+        let mut changed = false;
+        let mut working = BTreeSet::new();
+        if let Some(session) = run.session.as_ref().filter(|_| running) {
+            changed = self.screen.is_none();
+            let screen = self.screen.get_or_insert_with(|| cx.new(|cx| Screen::new(session.screen.clone(), session.keys.clone(), cx)));
+            changed |= screen.update(cx, |screen, _| screen.follow_approval());
+            if !screen.read(cx).waiting() {
+                working.insert("main".to_string());
+            }
+            self.seen.insert("main".to_string());
+        } else if self.screen.take().is_some() {
+            self.raw = false;
+            changed = true;
+        }
+
+        // 启动时 Claude Code 还没有创建主会话文件。找到后缓存路径，继续发现后续派工。
+        if self.log.is_none() {
+            self.log = run.transcript();
+        }
+        self.poll_logs(run.session.is_some(), running, working) || changed
+    }
+
+    fn poll_logs(&mut self, interactive: bool, running: bool, mut working: BTreeSet<String>) -> bool {
+        let mut changed = false;
+        let mut new = Vec::new();
+        if let Some(log) = &self.log {
+            let main = self.followers.entry(log.clone()).or_insert_with(|| Follower::new(log));
+            let (lines, more) = main.poll_entries();
+            changed |= more;
+            new.extend(lines);
+            if interactive {
+                for (role, path, busy) in Run::agent_logs(log) {
+                    changed |= self.seen.insert(role.to_string());
+                    if running && busy {
+                        working.insert(role.to_string());
+                    }
+                    let follower = self.followers.entry(path.clone()).or_insert_with(|| Follower::agent(&path, role));
+                    let (lines, more) = follower.poll_entries();
+                    changed |= more;
+                    new.extend(lines);
+                }
+            }
+        }
+        if interactive {
+            changed |= working != self.working;
+            self.working = working;
+        }
+        changed |= !new.is_empty();
+        self.push(new, interactive);
+        changed
     }
 }
 
 impl Dashboard {
-    pub fn show_terminal(&mut self, target: Target, cx: &mut Context<Self>) {
-        self.terminal.show(target, &self.runs);
-        self.tab = Tab::Terminal;
-        self.follow(cx);
+    /// 离开活动页仍跟进当前任务的确认，但不加载隐藏的日志。
+    pub fn follow_requests(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Target::Run(id)) = &self.terminal.target else { return false };
+        if !self.runs.iter().any(|(run, state, ..)| &run.id == id && *state == State::Running) {
+            self.terminal.raw = false;
+            return self.terminal.screen.take().is_some();
+        }
+        self.terminal.screen.as_ref().is_some_and(|s| s.update(cx, |screen, _| screen.follow_approval()))
     }
 
-    /// 带界面的运行正在进行时接上它的画面，结束后改看记录。返回空表示不是这种运行。
-    fn follow_screen(&mut self, cx: &mut Context<Self>) -> Option<bool> {
-        let Some(Target::Run(id)) = &self.terminal.target else { return None };
-        let (run, state, _) = self.runs.iter().find(|(run, ..)| &run.id == id)?;
-        let session = run.session.as_ref()?;
-        if *state != State::Running {
-            if self.terminal.screen.is_some() {
-                self.terminal.show(Target::Run(run.id.clone()), &self.runs);
-            }
-            return None;
-        }
-        let (paths, crew) = ((session.screen.clone(), session.keys.clone()), run.crew());
-        let first = self.terminal.screen.is_none();
-        let screen = self.terminal.screen.get_or_insert_with(|| cx.new(|cx| Screen::new(paths.0, paths.1, cx)));
-        let mut working: BTreeSet<String> = crew.iter().filter(|(_, working)| **working).map(|(role, _)| role.clone()).collect();
-        if !screen.read(cx).waiting() {
-            working.insert("main".to_string());
-        }
-        let mut seen: BTreeSet<String> = crew.into_keys().collect();
-        seen.insert("main".to_string());
-        let changed = first || seen != self.terminal.seen || working != self.terminal.working;
-        (self.terminal.seen, self.terminal.working) = (seen, working);
-        Some(changed)
+    pub fn show_terminal(&mut self, target: Target, cx: &mut Context<Self>) {
+        self.terminal.show(target);
+        self.tab = Tab::Terminal;
+        self.follow(cx);
     }
 
     /// 读进新增的行；返回真表示有变化或还没读完。
@@ -150,16 +227,13 @@ impl Dashboard {
                 (Some(_), None) => Target::Setup,
                 (None, None) => return false,
             };
-            self.terminal.show(target, &self.runs);
+            self.terminal.show(target);
         }
-        if let Some(changed) = self.follow_screen(cx) {
-            return changed;
-        }
-        match self.terminal.target {
+        match &self.terminal.target {
             Some(Target::Setup) => {
                 let Some(job) = &self.job else { return false };
-                let seen = self.terminal.lines.borrow().len();
-                let new: Vec<Line> = job
+                let seen = self.terminal.history.borrow().lines.len();
+                let new: Vec<Entry> = job
                     .snapshot()
                     .lines
                     .into_iter()
@@ -171,32 +245,41 @@ impl Dashboard {
                             Some('✗') => Kind::Failure,
                             _ => Kind::Output,
                         };
-                        Line { kind, who: String::new(), at: String::new(), text }
+                        Entry::note(kind, text)
                     })
                     .collect();
                 let changed = !new.is_empty();
-                self.terminal.push(new);
+                self.terminal.push(new, false);
                 changed
             }
-            _ => {
-                let (new, more) = self.terminal.follower.poll();
-                let changed = !new.is_empty();
-                self.terminal.push(new);
-                changed || more
+            Some(Target::Run(id)) => {
+                let Some((run, state, ..)) = self.runs.iter().find(|(run, ..)| &run.id == id) else { return false };
+                self.terminal.poll_run(run, *state == State::Running, cx)
             }
+            None => false,
         }
     }
 
     /// 这次运行的班子：谁用什么模型，谁出场过，现在是谁在干活。
-    fn crew(&self, run: &Run, running: bool) -> Div {
+    fn crew(&self, run: &Run, running: bool, cx: &mut Context<Self>) -> Div {
         let mut strip = panel().flex_row().p(px(6.)).gap(px(4.));
-        for role in std::iter::once("main").chain(launch::ROLES) {
+        for (index, role) in std::iter::once("main").chain(launch::ROLES).enumerate() {
             let persona = cast::persona(role);
             let model = if role == "main" { &run.config.model } else { run.config.model_of(role) };
             let model = if model.is_empty() { t!("default", "默认") } else { model.rsplit('/').next().unwrap_or(model) };
             let working = running && self.terminal.working.contains(role);
+            let selected = self.terminal.role == Some(role) && !self.terminal.raw;
             strip = strip.child(
                 div()
+                    .id(("activity-agent", index))
+                    .cursor_pointer()
+                    .border_1().border_color(rgb(if selected { persona.color } else { CARD }))
+                    .hover(move |el| el.border_color(rgb(persona.color)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.terminal.show_activity(cx);
+                        this.terminal.select((!selected).then_some(role));
+                        cx.notify();
+                    }))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -206,7 +289,7 @@ impl Dashboard {
                     .py(px(7.))
                     .px_1()
                     .rounded(px(7.))
-                    .map(|this| match (working, self.terminal.seen.contains(role)) {
+                    .map(|this| match (working || selected, self.terminal.seen.contains(role)) {
                         (true, _) => this.bg(rgb(cast::tint(persona.color, 0.18))),
                         (false, true) => this,
                         (false, false) => this.opacity(0.4),
@@ -226,8 +309,11 @@ impl Dashboard {
             _ => None,
         };
         let mut choices = Vec::new();
-        for (index, (run, state, _)) in self.runs.iter().enumerate() {
+        for (index, (run, state, ..)) in self.runs.iter().enumerate() {
             let this_one = Target::Run(run.id.clone());
+            if index >= RUNS_SHOWN && target.as_ref() != Some(&this_one) {
+                continue;
+            }
             // 编号的前半是日期和时间（20261224-171731），够区分几次运行。
             let when = match (run.id.get(4..6), run.id.get(6..8), run.id.get(9..11), run.id.get(11..13)) {
                 (Some(month), Some(day), Some(hour), Some(minute)) => format!("{month}-{day} {hour}:{minute}"),
@@ -254,79 +340,118 @@ impl Dashboard {
             .justify_between()
             .gap_4()
             .child(title(
-                t!("Terminal", "终端"),
-                match self.terminal.screen {
-                    Some(_) => t!("This is Claude Code itself. Watch it direct the agents, or click it and type.", "这就是 Claude Code 本身：看它怎么分派各个角色，点一下就能打字。"),
-                    None => t!("What Claude Code did, line by line.", "逐行看 Claude Code 做了什么。"),
+                t!("Agent activity", "Agent 活动"),
+                if *target == Some(Target::Setup) {
+                    t!("Installation progress and output.", "查看安装进度和输出。")
+                } else if self.terminal.screen.as_ref().is_some_and(|s| s.read(cx).approval.policy.mode != crate::screen::Mode::Manual) {
+                    t!("Auto-approval stays on for this run across pages. Typing or switching tasks turns it off.", "自动同意仅用于当前运行，切换页面仍生效。在终端输入或切换任务会关闭。")
+                } else if self.terminal.raw {
+                    t!("Type in Claude Code or click an agent to see its activity.", "在终端中输入，或点击头像查看对应角色的记录。")
+                } else {
+                    t!("Click an agent to filter. Open any activity for details.", "点击头像筛选角色，点击活动查看命令和结果。")
                 },
             ))
             .children(several.then(|| segmented(choices)));
 
         let mut status = div().flex_none().flex().items_center().gap_3();
         let mut crew = None;
-        let live = self.terminal.screen.as_ref().map(|screen| (screen.read(cx).waiting(), screen.read(cx).question()));
-        if let Some((run, state, _)) = current {
+        let request = self.terminal.screen.as_ref().and_then(|screen| self.request_card(screen, cx));
+        let waiting = self.terminal.screen.as_ref().is_some_and(|screen| {
+            let live = screen.read(cx);
+            live.needs_attention() || live.waiting() && live.approval.prompt.is_none()
+        });
+        if let Some((run, state, ..)) = current {
             let running = *state == State::Running;
-            crew = Some(self.crew(run, running));
+            crew = Some(self.crew(run, running, cx));
             status = status
-                .child(match live {
-                    Some((_, Some(_)) | (true, _)) => badge(t!("waiting for you", "等你操作").to_string(), AMBER),
-                    _ => badge(state.label(), run_color(*state)),
-                })
+                .child(if waiting { badge(t!("waiting for you", "等你操作").to_string(), AMBER) } else { badge(state.label(), run_color(*state)) })
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(run.config.request.clone()))
                 .children(running.then(|| self.quiet(run)).flatten())
                 .child(muted(run.elapsed_text()).flex_none())
+                .children((!running && run.session.is_some()).then(|| self.resume_button(run, cx)))
+                .children((running && self.terminal.screen.is_some()).then(|| {
+                    segmented([("role-view", false, t!("Role activity", "角色活动")), ("term-view", true, t!("Live terminal", "实时终端"))].map(|(id, raw, label)| {
+                        segment(id, label, self.terminal.raw == raw).on_click(cx.listener(move |this, _, _, cx| {
+                            if raw {
+                                this.terminal.show_raw(cx);
+                            } else {
+                                this.terminal.show_activity(cx);
+                            }
+                            cx.notify();
+                        }))
+                    }))
+                }))
                 .children(running.then(|| self.stop_button("term-stop", run.clone(), cx)));
         } else if let (Some(Target::Setup), Some(job)) = (target, &self.job) {
             status = status.child(self.job_progress(job, cx));
         }
 
-        let mut screen = div().flex_1().min_h_0().flex().flex_col().rounded(px(10.)).bg(rgb(SCREEN)).text_color(rgb(SCREEN_TEXT)).text_xs().line_height(gpui::relative(1.6)).font_family(MONO);
-        if let Some(live) = &self.terminal.screen {
-            screen = screen.p_3().child(live.clone());
-        } else if self.terminal.list.item_count() == 0 {
-            screen = screen.child(div().p_4().text_color(rgb(SCREEN_MUTED)).child(match (target, current) {
-                (Some(_), Some((_, State::Running, _))) => t!("Waiting for Claude Code's first message…", "等待 Claude Code 的第一条消息…"),
-                (Some(_), Some(_)) => t!("This run left no output.", "这次运行没有留下输出。"),
-                (Some(Target::Setup), _) => t!("Starting…", "正在开始…"),
-                _ => t!("Nothing to show yet. Start a port on the Run page and follow it here.", "还没有内容。在“运行”页启动一次移植，就能在这里看着它做。"),
-            }));
+        let running = current.is_some_and(|(_, state, ..)| *state == State::Running);
+        let dialogue = *target != Some(Target::Setup);
+        let mut screen = div().flex_1().min_h_0().flex().flex_col().rounded(px(10.)).overflow_hidden().text_xs().line_height(gpui::relative(1.6));
+        if let Some(live) = self.terminal.screen.as_ref().filter(|_| self.terminal.raw) {
+            screen = screen.bg(rgb(SCREEN)).text_color(rgb(SCREEN_TEXT)).font_family(MONO).p_3().child(live.clone());
         } else {
-            let copied = self.terminal.lines.clone();
-            let tool = |id: &'static str, label: &'static str| {
-                div().id(id).px_2().py(px(2.)).rounded(px(5.)).text_color(rgb(SCREEN_MUTED)).cursor_pointer().hover(|this| this.text_color(rgb(SCREEN_TEXT)).bg(rgb(0x232c36))).child(label)
-            };
-            let lines = self.terminal.lines.clone();
-            let dialogue = *target != Some(Target::Setup);
-            screen = screen
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .justify_end()
-                        .gap_1()
-                        .px_2()
-                        .py(px(6.))
-                        .border_b_1()
-                        .border_color(rgb(0x232c36))
-                        .child(tool("term-copy", t!("Copy all", "复制全部")).on_click(move |_, _, cx| {
-                            let text = copied.borrow().iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n");
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        }))
-                        .child(tool("term-end", t!("Jump to latest", "回到最新")).on_click(cx.listener(|this, _, _, cx| {
-                            this.terminal.list.set_follow_mode(FollowMode::Tail);
-                            this.terminal.list.scroll_to_end();
-                            cx.notify();
-                        }))),
-                )
-                .child(list(self.terminal.list.clone(), move |index, _, _| Terminal::row(&lines.borrow()[index], dialogue)).flex_1().w_full().py_2());
-        }
-        if let Some((_, State::Failed(_) | State::Lost, progress)) = current {
-            if !progress.errors.is_empty() {
-                screen = screen.child(div().flex_none().px_4().py_2().text_color(rgb(SCREEN_RED)).child(progress.errors.clone()));
+            let history = self.terminal.history.clone();
+            let empty = self.terminal.list.item_count() == 0;
+            let count = self.terminal.list.item_count();
+            screen = screen.bg(rgb(CARD)).border_1().border_color(rgb(BORDER));
+            let mut bar = div().flex_none().flex().items_center().gap_2().px_3().py_2().border_b_1().border_color(rgb(BORDER));
+            if dialogue {
+                bar = bar.child(pill("all-agents", t!("All", "全部"), self.terminal.role.is_none()).on_click(cx.listener(|this, _, _, cx| {
+                    this.terminal.select(None);
+                    cx.notify();
+                })));
+                if let Some(role) = self.terminal.role {
+                    let persona = cast::persona(role);
+                    bar = bar.child(note(persona.name(), persona.color).font_weight(FontWeight::SEMIBOLD));
+                }
+                bar = bar.child(muted(tf!("{count} activities", "{count} 条活动")));
+            }
+            if !empty {
+                let copied = history.clone();
+                bar = bar.child(div().flex_1())
+                    .child(pill("term-copy", if self.terminal.role.is_some() { t!("Copy visible", "复制当前记录") } else { t!("Copy all", "复制全部") }, false)
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.borrow().copy_text()))))
+                    .child(pill("term-end", t!("Jump to latest", "回到最新"), false).on_click(cx.listener(|this, _, _, cx| {
+                        this.terminal.list.set_follow_mode(FollowMode::Tail);
+                        this.terminal.list.scroll_to_end();
+                        cx.notify();
+                    })));
+            }
+            if !empty || current.is_some() {
+                screen = screen.child(bar);
+            }
+            if empty {
+                screen = screen.child(div().p_4().text_color(rgb(MUTED)).child(match (target, current) {
+                    _ if self.terminal.role.is_some() => t!("No activity recorded for this agent yet.", "这个角色还没有操作记录。"),
+                    _ if running => t!("Waiting for activity. Open Live terminal to type.", "等待首条记录。需要输入时可打开实时终端。"),
+                    (Some(_), Some(_)) => t!("This run left no output.", "这次运行没有留下输出。"),
+                    (Some(Target::Setup), _) => t!("Starting…", "正在开始…"),
+                    _ => t!("Start a task on Tasks to see its activity here.", "在“任务管理”页启动任务后，这里会显示各角色的活动。"),
+                }));
+            } else {
+                let dashboard = cx.entity().downgrade();
+                screen = screen.child(list(self.terminal.list.clone(), move |index, _, _| {
+                    let history = history.borrow();
+                    if dialogue {
+                        history.row(index, running, dashboard.clone())
+                    } else {
+                        let line = &history.lines[history.visible[index]];
+                        let color = match line.kind { Kind::Failure => RED, Kind::Denied => AMBER, Kind::Call => GREEN, _ => TEXT };
+                        mono(line.text.clone()).text_color(rgb(color)).px_3().into_any_element()
+                    }
+                }).flex_1().w_full());
             }
         }
-        div().flex_1().min_h_0().flex().flex_col().gap_3().child(head).child(status).children(crew).children(live.and_then(|(_, question)| question).map(|text| note(text, AMBER).flex_none())).child(screen)
+        if let Some((_, State::Failed(_) | State::Lost, progress, ..)) = current {
+            if !progress.errors.is_empty() {
+                screen = screen.child(div().flex_none().px_4().py_2().text_color(rgb(RED)).child(progress.errors.clone()));
+            }
+        }
+        div().flex_1().min_h_0().flex().flex_col().gap_3().child(head).child(status)
+            .children(self.terminal.screen.as_ref().filter(|_| running).map(|s| self.approval_bar(s, cx)))
+            .children(crew).children(current.and_then(|(run, ..)| self.resume_problem(run))).children(request).child(screen)
     }
 
     /// 运行中多久没有新消息了：超过一分钟才说。长时间的命令本来就没有输出，所以只陈述，不判断。
@@ -348,5 +473,79 @@ impl Dashboard {
             this.refresh(false);
             cx.notify();
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_calls_match_late_and_empty_results_only_within_the_same_log() {
+        let mut view = Terminal::new();
+        let entry = |file: &str, id: &str, kind, text: &str| {
+            let mut e = Entry::note(kind, text.to_owned());
+            e.key = Some((file.to_owned(), id.to_owned()));
+            e.who = "profiler".into();
+            e
+        };
+        view.push(vec![
+            entry("one", "a", Kind::Call, "first"),
+            entry("one", "b", Kind::Call, "second"),
+            entry("two", "a", Kind::Call, "third"),
+            entry("one", "b", Kind::Failure, "failure"),
+        ], true);
+        view.select(Some("profiler"));
+        view.push(vec![entry("two", "a", Kind::Output, "other"), entry("one", "a", Kind::Output, "")], true);
+        let history = view.history.borrow();
+        assert_eq!(view.list.item_count(), 3);
+        assert!(history.pending.is_empty());
+        assert_eq!(history.results[&0].text, "");
+        assert_eq!(history.results[&1].kind, Kind::Failure);
+        assert_eq!(history.results[&2].text, "other");
+    }
+
+    #[test]
+    fn agent_filters_merge_late_logs_and_keep_following_the_selected_role() {
+        let root = std::env::temp_dir().join(format!("veriport-activity-{}", std::process::id()));
+        let log = root.join("session.jsonl");
+        let agents = root.join("session/subagents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(&log, r#"{"type":"assistant","timestamp":"2026-12-26T10:00:04Z","message":{"content":[{"type":"text","text":"lead"}]}}
+"#).unwrap();
+        let mut view = Terminal::new();
+        view.log = Some(log);
+        assert!(view.poll_logs(true, true, BTreeSet::new()));
+        view.select(Some("profiler"));
+        assert_eq!(view.list.item_count(), 0);
+        for (id, finished) in [("one", false), ("two", true)] {
+            fs::write(agents.join(format!("{id}.meta.json")), format!(r#"{{"agentType":"veriport:profiler","finished":{finished}}}"#)).unwrap();
+        }
+        fs::write(agents.join("one.jsonl"), r#"{"type":"assistant","timestamp":"2026-12-26T10:00:02Z","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"pwd"}}]}}
+{"type":"user","timestamp":"2026-12-26T10:00:03Z","message":{"content":[{"type":"tool_result","content":"output"}]}}
+"#).unwrap();
+        assert!(view.poll_logs(true, true, BTreeSet::new()));
+        assert!(view.working.contains("profiler"));
+        assert_eq!(view.list.item_count(), 2);
+        assert!(!view.poll_logs(true, true, BTreeSet::new()));
+        fs::write(agents.join("two.jsonl"), r#"{"type":"assistant","timestamp":"2026-12-26T10:00:05Z","message":{"content":[{"type":"tool_use","name":"SubagentHandback","input":{"message":"finished"}}]}}
+"#).unwrap();
+        assert!(view.poll_logs(true, false, BTreeSet::new()));
+        assert!(view.working.is_empty());
+        assert_eq!(view.list.item_count(), 3);
+        let visible = |view: &Terminal| {
+            let h = view.history.borrow();
+            h.visible.iter().map(|&i| h.lines[i].text.clone()).collect::<Vec<_>>()
+        };
+        let filtered = visible(&view);
+        assert_eq!(filtered[0], "$ pwd");
+        assert_eq!(filtered[1], "output");
+        assert!(filtered[2].ends_with("finished"));
+        view.select(Some("main"));
+        assert_eq!(visible(&view), ["lead"]);
+        view.select(None);
+        assert_eq!(visible(&view)[2], "lead");
+        assert_eq!(view.list.item_count(), 4);
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,27 +1,48 @@
-//! “运行”页：写一句话，启动一次移植；下面是这个目录里的历次运行。
+//! 任务管理：新建任务、查看运行状态、停止或恢复指定会话。
 
 use crate::*;
 
 impl Dashboard {
     pub fn run_page(&self, cx: &mut Context<Self>) -> Div {
-        let page = div()
-            .flex()
-            .flex_col()
-            .gap_5()
-            .child(title(t!("Run", "运行"), t!("Say in one sentence what to port. VeriPort's agents do the rest and you watch.", "用一句话说清楚要移植什么，剩下的由各个角色去做，你来监督。")));
+        let creating = self.runs.is_empty() || self.new_task;
+        let mut head = div().flex().items_center().justify_between().gap_3().child(title(
+            if creating { t!("New task", "新建任务") } else { t!("Tasks", "任务管理") },
+            if creating { t!("Describe the port and choose its settings.", "写下移植目标，选择本次任务的运行方式。") }
+            else { t!("Resume the same conversation with its original settings. The time limit starts over.", "继续会恢复原会话和原任务设置，时间上限重新计时。") },
+        ));
+        if !self.runs.is_empty() {
+            head = head.child(pill("toggle-create", if creating { t!("Back to tasks", "返回任务列表") } else { t!("New task", "新建任务") }, !creating)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.new_task = !creating;
+                    this.notice.clear();
+                    cx.notify();
+                })));
+        }
+        let page = div().flex().flex_col().gap_5().child(head);
+        if !creating {
+            let running = self.runs.iter().filter(|(_, state, ..)| *state == State::Running).count();
+            let total = self.runs.len();
+            let ended = total - running;
+            let tabs = segmented([
+                ("task-all", None, tf!("All {total}", "全部 {total}")),
+                ("task-live", Some(true), tf!("Running {running}", "运行中 {running}")),
+                ("task-ended", Some(false), tf!("Inactive {ended}", "未运行 {ended}")),
+            ].map(|(id, filter, text)| segment(id, text, self.task_filter == filter).on_click(cx.listener(move |this, _, _, cx| {
+                this.task_filter = filter;
+                cx.notify();
+            }))));
+            return page.child(div().flex().items_center().gap_3().child(tabs)
+                .child(div().flex_1().min_w_0())
+                .child(mono(short_path(&self.workdir)).min_w_0().truncate())
+                .child(pill("switch-dir", t!("Change folder…", "切换目录…"), false).on_click(cx.listener(|this, _, _, cx| this.choose_workdir(cx)))))
+                .child(self.runs_card(cx));
+        }
         #[cfg(windows)]
         let page = page.child(note(t!(
             "Windows preview · Use native Claude Code here. For evaluation and benchmarks, use Linux or WSL. Windows has no evaluation sandbox.",
             "Windows 实验版支持原生 Claude Code。评估和性能测试请在 Linux 或 WSL 中运行，原生 Windows 暂无评估沙箱。"
         ), AMBER));
-        // 有运行时先看运行；第一次用时配置在前。
-        if self.runs.is_empty() {
-            page.child(self.start_card(cx))
-        } else if self.runs.iter().any(|(_, state, _)| *state == State::Running) {
-            page.child(self.runs_card(cx)).child(self.start_card(cx))
-        } else {
-            page.child(self.start_card(cx)).child(self.runs_card(cx))
-        }
+        page.child(self.start_card(cx))
     }
 
     /// 试运行还是正式运行：两张可选的卡，后果写在卡上。
@@ -98,7 +119,7 @@ impl Dashboard {
                 "perm-edits",
                 "acceptEdits",
                 t!("Ask me each time", "逐条确认"),
-                t!("Claude Code asks in the terminal before it runs a command. Stay at the computer.", "每次要运行命令，Claude Code 都在终端里问你。需要你守在电脑前。"),
+                t!("Review Claude Code’s requests on Agent activity. You can open the terminal there too.", "在「Agent 活动」页确认命令，也能随时打开实时终端。"),
                 MUTED,
                 cx,
             ))
@@ -162,6 +183,8 @@ impl Dashboard {
         match launch::start(&self.workdir, &self.config, &detection) {
             Ok(run) => {
                 self.notice.clear();
+                self.new_task = false;
+                self.task_filter = None;
                 remember_workdir(&run.workdir);
                 self.refresh(false);
                 // 直接去看它做什么。
@@ -172,20 +195,62 @@ impl Dashboard {
         cx.notify();
     }
 
+    pub fn resume_button(&self, run: &Run, cx: &mut Context<Self>) -> Stateful<Div> {
+        let run = run.clone();
+        let label = if run.config.permission_mode == "bypassPermissions" {
+            t!("Resume automatically", "继续（自动运行）")
+        } else {
+            t!("Resume", "继续")
+        };
+        pill(gpui::SharedString::from(format!("resume-{}", run.id)), label, true).on_click(cx.listener(move |this, _, _, cx| {
+            let result = match &this.detection {
+                None => Err(anyhow::anyhow!("{}", t!("Checking this computer. Try again shortly.", "环境检测中，请稍后再试。"))),
+                Some(_) if this.own_login == run.config.via_gateway() => Err(anyhow::anyhow!("{}", t!(
+                    "Switch back to the original login or gateway on Models.", "请先在“模型”页切回原任务的登录方式或网关。"
+                ))),
+                Some(detection) => launch::resume(&this.workdir, &run, detection),
+            };
+            match result {
+                Ok(next) => {
+                    this.new_task = false;
+                    this.task_filter = None;
+                    this.resume_error = None;
+                    this.notice.clear();
+                    this.refresh(false);
+                    this.show_terminal(terminal::Target::Run(next.id), cx);
+                }
+                Err(error) => this.resume_error = Some((run.id.clone(), format!("{error:#}"))),
+            }
+            cx.notify();
+        }))
+    }
+
+    pub fn resume_problem(&self, run: &Run) -> Option<Div> {
+        self.resume_error.as_ref().filter(|(id, _)| id == &run.id).map(|(_, error)| note(error.clone(), RED))
+    }
+
     fn runs_card(&self, cx: &mut Context<Self>) -> Div {
         let mut list = panel();
-        for (index, (run, state, progress)) in self.runs.iter().enumerate() {
+        let mut first = true;
+        for (index, (run, state, progress, attempts)) in self.runs.iter().enumerate() {
+            if self.task_filter.is_some_and(|active| active != (*state == State::Running)) {
+                continue;
+            }
             let running = *state == State::Running;
             let target = terminal::Target::Run(run.id.clone());
             let mut top = div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(badge(state.label(), run_color(*state)))
+                .child(if running && self.terminal.target.as_ref() == Some(&target) && self.terminal.needs_attention(cx) {
+                    badge(t!("Review", "待确认"), AMBER)
+                } else { badge(state.label(), run_color(*state)) })
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(run.config.request.clone()))
                 .child(muted(run.elapsed_text()).flex_none());
             if running {
                 top = top.child(self.stop_button(("stop", index), run.clone(), cx));
+            } else if run.session.is_some() {
+                top = top.child(self.resume_button(run, cx));
             }
             top = top.child(pill(("watch", index), if running { t!("Watch", "看进展") } else { t!("Log", "看记录") }, false).on_click(cx.listener(move |this, _, _, cx| {
                 this.show_terminal(target.clone(), cx);
@@ -201,6 +266,15 @@ impl Dashboard {
                 })));
             }
             let mut body = div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(top);
+            let started = run.started_at.get(..16).unwrap_or(&run.started_at).replace('T', " ");
+            let model = if run.config.model.is_empty() { t!("Default model", "默认模型") } else { &run.config.model };
+            let mode = if run.config.permission_mode == "bypassPermissions" { t!("Automatic", "自动运行") } else { t!("Ask first", "逐条确认") };
+            let cap = run.config.max_hours;
+            let limit = if cap > 0.0 { tf!("{cap} h", "{cap} 小时") } else { t!("No limit", "不限时").to_string() };
+            body = body.child(muted(tf!(
+                "{started}  ·  Run {attempts}  ·  {model}  ·  {mode}  ·  {limit}",
+                "{started}  ·  第 {attempts} 次运行  ·  {model}  ·  {mode}  ·  {limit}"
+            )).truncate()).children(self.resume_problem(run));
             // 正在运行的列出最近几步，结束了的只留结论。
             let recent = progress.recent.iter().zip(&progress.who).skip(if running { 0 } else { progress.recent.len() });
             for (text, key) in recent {
@@ -223,13 +297,14 @@ impl Dashboard {
             if matches!(state, State::Failed(_) | State::Lost) && !progress.errors.is_empty() {
                 body = body.child(note(progress.errors.clone(), RED));
             }
-            list = list.child(line(index == 0).child(body));
+            list = list.child(line(first).child(body));
+            first = false;
         }
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(heading(t!("Runs in this directory", "这个目录里的运行")))
+            .children(first.then(|| muted(t!("No matching tasks.", "没有符合条件的任务。"))))
             .child(list)
             .child(muted(tf!("Line-by-line logs are in {}", "逐条记录在 {}", short_path(&self.workdir.join(launch::RUNS_DIR)))))
     }

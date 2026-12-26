@@ -47,11 +47,51 @@ pub struct Line {
     pub text: String,
 }
 
+/// Claude Code 的一个消息块。角色活动按文件和工具调用编号配对，保留并发操作的真实归属。
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub kind: Kind,
+    pub who: String,
+    pub at: String,
+    pub timestamp: i64,
+    pub text: String,
+    pub tool: String,
+    pub summary: String,
+    pub key: Option<(String, String)>,
+    limit: usize,
+}
+
+impl Entry {
+    pub fn note(kind: Kind, text: String) -> Self {
+        Self { kind, text, who: String::new(), at: String::new(), timestamp: 0, tool: String::new(), summary: String::new(), key: None, limit: 1 }
+    }
+
+    /// 网页的逐行记录继续使用原有的显示上限。
+    fn lines(self) -> Vec<Line> {
+        let mut out = Vec::new();
+        let mut lines = self.text.lines();
+        for (index, text) in lines.by_ref().take(self.limit).enumerate() {
+            let mut line = text.trim_end().to_string();
+            if line.chars().count() > LINE_CHARS {
+                line = line.chars().take(LINE_CHARS).collect::<String>() + "…";
+            }
+            out.push(Line { kind: self.kind, who: self.who.clone(), at: if index == 0 { self.at.clone() } else { String::new() }, text: line });
+        }
+        let remaining = lines.count();
+        if remaining > 0 {
+            out.push(Line { kind: self.kind, who: self.who, at: String::new(), text: tf!("… {remaining} more lines", "… 还有 {remaining} 行") });
+        }
+        out
+    }
+}
+
 /// 跟着一份运行记录往下读。
 #[derive(Debug, Default)]
 pub struct Follower {
     log: PathBuf,
     offset: u64,
+    role: Option<&'static str>,
+    timestamp: i64,
     /// 还没有写完的最后半行。
     partial: Vec<u8>,
     /// Agent 工具调用的编号 → 角色名。
@@ -65,8 +105,18 @@ impl Follower {
         Self { log: log.to_path_buf(), ..Default::default() }
     }
 
+    /// 单独的子会话没有主会话里的 parent_tool_use_id，身份以同名元数据为准。
+    pub fn agent(log: &Path, role: &'static str) -> Self {
+        Self { role: Some(role), ..Self::new(log) }
+    }
+
     /// 上次之后多出来的行。第二项为真表示还有没读完的，应当马上再调用一次。
     pub fn poll(&mut self) -> (Vec<Line>, bool) {
+        let (entries, more) = self.poll_entries();
+        (entries.into_iter().flat_map(Entry::lines).collect(), more)
+    }
+
+    pub fn poll_entries(&mut self) -> (Vec<Entry>, bool) {
         let Ok(mut file) = fs::File::open(&self.log) else { return (Vec::new(), false) };
         let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
         if size <= self.offset || file.seek(SeekFrom::Start(self.offset)).is_err() {
@@ -85,44 +135,71 @@ impl Follower {
         let mut lines = Vec::new();
         for line in String::from_utf8_lossy(&bytes).lines() {
             if let Ok(value) = serde_json::from_str::<Value>(line) {
-                self.read(&value, &mut lines);
+                self.read_entries(&value, &mut lines);
             }
         }
         (lines, self.offset < size)
     }
 
+    #[cfg(test)]
     fn read(&mut self, value: &Value, out: &mut Vec<Line>) {
-        let who = match value.get("parent_tool_use_id").and_then(Value::as_str) {
-            None => "main".to_string(),
-            Some(parent) => self.roles.get(parent).cloned().unwrap_or_else(|| "agent".to_string()),
+        let mut entries = Vec::new();
+        self.read_entries(value, &mut entries);
+        out.extend(entries.into_iter().flat_map(Entry::lines));
+    }
+
+    fn read_entries(&mut self, value: &Value, out: &mut Vec<Entry>) {
+        let who = match (self.role, value.get("parent_tool_use_id").and_then(Value::as_str)) {
+            (Some(role), _) => role.to_string(),
+            (None, None) => "main".to_string(),
+            (None, Some(parent)) => self.roles.get(parent).cloned().unwrap_or_else(|| "agent".to_string()),
         };
-        let at = clock(value);
-        let mut push = |kind: Kind, who: &str, text: &str, limit: usize| {
+        let at = clock(value).map(|time| {
+            self.timestamp = time.timestamp_micros();
+            time.with_timezone(&chrono::Local).format("%H:%M:%S").to_string()
+        }).unwrap_or_default();
+        let timestamp = self.timestamp;
+        let mut push = |kind: Kind, who: &str, text: &str, limit: usize, block: Option<&Value>| {
             let text = strip_ansi(text);
-            let all: Vec<&str> = text.trim_matches('\n').lines().collect();
-            for (index, line) in all.iter().take(limit).enumerate() {
-                let mut line = line.trim_end().to_string();
-                if line.chars().count() > LINE_CHARS {
-                    line = line.chars().take(LINE_CHARS).collect::<String>() + "…";
-                }
-                out.push(Line { kind, who: who.to_string(), at: if index == 0 { at.clone() } else { String::new() }, text: line });
+            let mut entry = Entry::note(kind, text.trim_matches('\n').to_string());
+            entry.who = who.to_string();
+            entry.at = at.clone();
+            entry.timestamp = timestamp;
+            entry.limit = limit;
+            if let Some(block) = block {
+                let key = if kind == Kind::Call { "id" } else { "tool_use_id" };
+                entry.key = block.get(key).and_then(Value::as_str).filter(|id| !id.is_empty())
+                    .map(|id| (self.log.file_name().unwrap_or_default().to_string_lossy().into_owned(), id.to_string()));
+                entry.tool = block.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+                entry.summary = match kind {
+                    Kind::Call => {
+                        let input = &block["input"];
+                        let field = |key: &str| input.get(key).and_then(Value::as_str);
+                        match entry.tool.as_str() {
+                            "Bash" | "PowerShell" => field("description").or_else(|| field("command")),
+                            "Read" | "Write" | "Edit" | "MultiEdit" => field("file_path"),
+                            "Glob" | "Grep" => field("pattern"),
+                            "SendMessage" => field("summary").or_else(|| field("message")),
+                            "SubagentHandback" => field("message"),
+                            _ => field("query").or_else(|| field("url")),
+                        }.unwrap_or(&entry.text).to_string()
+                    }
+                    _ => result_summary(value, &entry.text),
+                };
             }
-            if all.len() > limit {
-                let more = tf!("… {} more lines", "… 还有 {} 行", all.len() - limit);
-                out.push(Line { kind, who: who.to_string(), at: String::new(), text: more });
-            }
+            out.push(entry);
         };
         match value.get("type").and_then(Value::as_str).unwrap_or_default() {
             "system" => match value.get("subtype").and_then(Value::as_str).unwrap_or_default() {
                 "init" => {
                     let model = value.get("model").and_then(Value::as_str).unwrap_or_default();
                     let version = value.get("claude_code_version").and_then(Value::as_str).unwrap_or_default();
-                    push(Kind::Note, "", &tf!("Session started: Claude Code {version}, model {model}", "会话开始：Claude Code {version}，模型 {model}"), 1);
+                    push(Kind::Note, "", &tf!("Session started: Claude Code {version}, model {model}", "会话开始：Claude Code {version}，模型 {model}"), 1, None);
                 }
                 "permission_denied" => {
                     let tool = value.get("tool_name").and_then(Value::as_str).unwrap_or_default();
                     let message = value.get("message").and_then(Value::as_str).unwrap_or_default();
-                    push(Kind::Denied, &who, &tf!("not permitted  {tool}: {message}", "未获许可　{tool}：{message}"), 3);
+                    push(Kind::Denied, &who, &tf!("not permitted  {tool}: {message}", "未获许可　{tool}：{message}"), 3, None);
                 }
                 _ => {}
             },
@@ -132,19 +209,20 @@ impl Follower {
                 let known = self.models.get(&who).map(String::as_str);
                 if !model.is_empty() && !model.starts_with('<') && known != Some(model) {
                     if known.is_some() || who != "main" {
-                        push(Kind::Note, &who, &tf!("model {model}", "模型 {model}"), 1);
+                        push(Kind::Note, &who, &tf!("model {model}", "模型 {model}"), 1, None);
                     }
                     self.models.insert(who.clone(), model.to_string());
                 }
                 for block in blocks(value) {
                     match block.get("type").and_then(Value::as_str) {
-                        Some("text") => push(Kind::Say, &who, block.get("text").and_then(Value::as_str).unwrap_or_default(), SAY_LINES),
+                        Some("text") => push(Kind::Say, &who, block.get("text").and_then(Value::as_str).unwrap_or_default(), SAY_LINES, None),
                         Some("tool_use") => {
                             let role = block.pointer("/input/subagent_type").and_then(Value::as_str);
                             if let (Some(id), Some(role)) = (block.get("id").and_then(Value::as_str), role) {
                                 self.roles.insert(id.to_string(), role.rsplit(':').next().unwrap_or(role).to_string());
                             }
-                            push(Kind::Call, &who, &call_text(block), OUTPUT_LINES);
+                            let message = matches!(block.get("name").and_then(Value::as_str), Some("SubagentHandback" | "SendMessage"));
+                            push(Kind::Call, &who, &call_text(block), if message { SAY_LINES } else { OUTPUT_LINES }, Some(block));
                         }
                         _ => {}
                     }
@@ -157,7 +235,7 @@ impl Follower {
                     if block.get("tool_use_id").and_then(Value::as_str).is_some_and(|id| self.roles.contains_key(id)) {
                         text = report_only(&text);
                     }
-                    push(if failed { Kind::Failure } else { Kind::Output }, &who, &text, OUTPUT_LINES);
+                    push(if failed { Kind::Failure } else { Kind::Output }, &who, &text, OUTPUT_LINES, Some(block));
                 }
             }
             "result" => {
@@ -165,9 +243,9 @@ impl Follower {
                 let turns = value.get("num_turns").and_then(Value::as_u64).unwrap_or(0);
                 let minutes = value.get("duration_ms").and_then(Value::as_f64).unwrap_or(0.0) / 60000.0;
                 let what = if failed { t!("Ended with an error", "出错结束") } else { t!("Finished", "结束") };
-                push(if failed { Kind::Failure } else { Kind::Note }, "", &tf!("{what}: {turns} turns, {minutes:.1} min", "{what}：{turns} 个回合，{minutes:.1} 分钟"), 1);
+                push(if failed { Kind::Failure } else { Kind::Note }, "", &tf!("{what}: {turns} turns, {minutes:.1} min", "{what}：{turns} 个回合，{minutes:.1} 分钟"), 1, None);
                 if failed {
-                    push(Kind::Failure, "", value.get("result").and_then(Value::as_str).unwrap_or_default(), OUTPUT_LINES);
+                    push(Kind::Failure, "", value.get("result").and_then(Value::as_str).unwrap_or_default(), OUTPUT_LINES, None);
                 }
             }
             _ => {}
@@ -175,17 +253,34 @@ impl Follower {
     }
 }
 
+/// 从结构化结果中提取文件行数、匹配数等。保留原文给展开视图，避免把 JSON 当作摘要。
+fn result_summary(value: &Value, text: &str) -> String {
+    let result = &value["toolUseResult"];
+    if let Some(n) = result.pointer("/file/numLines").and_then(Value::as_u64) {
+        return tf!("{n} lines", "{n} 行");
+    }
+    if let Some(n) = result.get("numFiles").and_then(Value::as_u64) {
+        return tf!("{n} files", "{n} 个文件");
+    }
+    if let Some(msg) = result.get("message").and_then(Value::as_str) {
+        return msg.to_string();
+    }
+    let first = text.lines().find(|s| !s.trim().is_empty()).unwrap_or_default().trim();
+    if first.starts_with(['{', '[']) || first.len() > 240 {
+        return tf!("{} lines of output", "输出 {} 行", text.lines().count());
+    }
+    first.to_string()
+}
+
 fn blocks(value: &Value) -> impl Iterator<Item = &Value> {
     value.pointer("/message/content").and_then(Value::as_array).into_iter().flatten()
 }
 
 /// 消息的时间换成本地时间；记录里两种字段名都出现过。
-fn clock(value: &Value) -> String {
+fn clock(value: &Value) -> Option<chrono::DateTime<chrono::FixedOffset>> {
     ["timestamp", "written_at"]
         .iter()
         .find_map(|key| chrono::DateTime::parse_from_rfc3339(value.get(key)?.as_str()?).ok())
-        .map(|at| at.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
-        .unwrap_or_default()
 }
 
 /// 命令直接写成命令行的样子，其他工具写成“名字 参数”。
@@ -199,6 +294,16 @@ fn call_text(block: &Value) -> String {
         let name = crate::events::actor_label(role.rsplit(':').next().unwrap_or(role));
         return tf!("→ {name}  {}", "→ 交给{name}：{}", input("description").unwrap_or_default());
     }
+    if name == "SubagentHandback" {
+        if let Some(message) = input("message") {
+            return tf!("Report to supervisor\n{message}", "向监督者汇报\n{message}");
+        }
+    }
+    if name == "SendMessage" {
+        let to = input("to").or_else(|| input("recipient")).unwrap_or_default();
+        let message = input("message").or_else(|| input("content")).or_else(|| input("summary")).unwrap_or_default();
+        return format!("SendMessage → {to}\n{message}");
+    }
     let detail = ["file_path", "path", "pattern", "url", "query", "description", "prompt"].iter().find_map(|key| input(key)).unwrap_or_default();
     format!("{name} {detail}")
 }
@@ -209,7 +314,7 @@ fn result_text(block: &Value) -> String {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(parts)) => parts
             .iter()
-            .map(|part| part.get("text").and_then(Value::as_str).unwrap_or(t!("[image]", "[图片]")))
+            .map(|part| part.get("text").or_else(|| part.get("tool_name")).and_then(Value::as_str).unwrap_or(t!("[image]", "[图片]")))
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),

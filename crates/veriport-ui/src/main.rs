@@ -4,7 +4,7 @@
 //! - “模型”页：接上模型服务，给监督者和六个角色各选一个模型。
 //! - “运行”页：填要做什么，配置权限和时间上限，启动一次移植。
 //!   与 `veriport doctor`、`veriport launch`、`veriport runs` 用的是同一套代码。
-//! - “终端”页：逐行看 Claude Code 在做什么。
+//! - “Agent 活动”页：逐行看各个角色在做什么，处理请求或打开终端。
 //! - “决定”页：只能由研究者本人做的决定，以及契约的批准。
 //! - “总览”和“时间线”页：只读的结果和过程。所有数字都来自 veriport-core，
 //!   与 `veriport status`、`veriport report`、`veriport log` 完全一致。
@@ -62,7 +62,7 @@ enum Tab {
     Timeline,
 }
 
-/// “运行”页最多列出几次运行。
+/// 活动页的快捷切换栏上限。任务管理页显示全部任务。
 const RUNS_SHOWN: usize = 4;
 
 /// 定时刷新的间隔。只重读小文件；哈希校验在启动时和点击“重新校验”时才做。
@@ -80,7 +80,10 @@ struct Dashboard {
     detecting: bool,
     /// 检测还没回来时换了语言：回来之后再检测一次，出错说明才是新语言的。
     detect_again: bool,
-    runs: Vec<(Run, State, Progress)>,
+    runs: Vec<(Run, State, Progress, usize)>,
+    new_task: bool,
+    task_filter: Option<bool>,
+    resume_error: Option<(String, String)>,
     /// 模型列表正在看哪个提供方（模型编号里斜杠前的部分）。
     provider: String,
     /// 正在给哪个角色选模型；空是主会话。
@@ -171,6 +174,9 @@ impl Dashboard {
             detecting: false,
             detect_again: false,
             runs: Vec::new(),
+            new_task: false,
+            task_filter: None,
+            resume_error: None,
             picking: None,
             request_input,
             url_input,
@@ -219,7 +225,8 @@ impl Dashboard {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(FOLLOW).await;
             let alive = this.update(cx, |this, cx| {
-                if this.tab == Tab::Terminal && this.follow(cx) {
+                let changed = if this.tab == Tab::Terminal { this.follow(cx) } else { this.follow_requests(cx) };
+                if changed {
                     cx.notify();
                 }
             });
@@ -239,6 +246,8 @@ impl Dashboard {
         self.request_input.update(cx, |input, cx| input.set_text(&self.config.request, cx));
         self.dir = launch::projects(&workdir).into_iter().next().unwrap_or_else(|| workdir.clone());
         self.workdir = workdir;
+        self.task_filter = None;
+        self.resume_error = None;
         (self.check, self.terminal) = (None, terminal::Terminal::new());
         self.desk.clear();
         self.notice.clear();
@@ -315,14 +324,16 @@ impl Dashboard {
     }
 
     fn refresh(&mut self, full: bool) {
-        self.runs = launch::list(&self.workdir)
+        self.runs = launch::tasks(&self.workdir)
             .into_iter()
-            .take(RUNS_SHOWN)
-            .map(|run| {
-                let (state, progress) = (run.state(), run.progress());
-                (run, state, progress)
+            .map(|(run, attempts)| {
+                let state = run.state();
+                // 结束的交互任务只需错误信息，打开活动页后才读完整会话。
+                let progress = if state == State::Running { run.progress() } else { launch::progress(&run.log, &run.errors) };
+                (run, state, progress, attempts)
             })
             .collect();
+        self.runs.sort_by_key(|(_, state, ..)| *state != State::Running);
         // 还没有项目可看时，留意运行有没有把项目建出来。
         if Project::discover(&self.dir).is_err() {
             if let Some(dir) = launch::projects(&self.workdir).into_iter().next() {

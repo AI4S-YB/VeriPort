@@ -725,6 +725,50 @@ fn slug(text: &str) -> String {
 
 /// 启动一次运行。进程脱离调用者：界面或命令行退出后它继续运行。
 pub fn start(workdir: &Path, config: &Config, detection: &Detection) -> Result<Run> {
+    launch(workdir, config, detection, None)
+}
+
+fn session_home(workdir: &Path, config: &Config) -> PathBuf {
+    if config.via_gateway() { workdir.join(RUNS_DIR).join("claude-config").join(slug(&config.model)) } else { claude_home() }
+}
+
+/// 继续指定会话。锁只覆盖复查和启动，之后以新运行的进程状态为准。
+pub fn resume(workdir: &Path, previous: &Run, detection: &Detection) -> Result<Run> {
+    let session = previous.session.as_ref().context(t!("This run has no interactive session.", "这次运行没有交互会话。"))?;
+    let config = &previous.config;
+    let id = &session.id;
+    if !config.terminal || id.len() != 36 || !id.bytes().enumerate().all(|(i, b)| {
+        if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
+    }) {
+        bail!("{}", t!("Invalid session ID.", "会话编号无效。"));
+    }
+    if config.via_gateway() && config.gateway.trim_end_matches('/') != detection.gateway.url.trim_end_matches('/') {
+        bail!("{}", t!("Reconnect to the task's original gateway on Models first.", "请先在“模型”页重新连接任务原来的网关。"));
+    }
+    if workdir.canonicalize()? != previous.workdir.canonicalize()? || session_home(&previous.workdir, config) != session.home {
+        bail!("{}", t!("The working directory or Claude profile has changed.", "工作目录或 Claude 配置目录已改变，无法恢复原会话。"));
+    }
+    let lock = fs::File::options().create(true).truncate(false).read(true).write(true).open(workdir.join(RUNS_DIR).join("resume.lock"))?;
+    lock.try_lock().context(t!("Another window is resuming a task. Try again shortly.", "其他窗口正在恢复任务，请稍后重试。"))?;
+    let mut found = false;
+    for run in list(workdir) {
+        if run.session.as_ref().is_some_and(|s| s.id == *id) {
+            if run.state() == State::Running {
+                bail!("{}", t!("This task is already running.", "这个任务已在运行。"));
+            }
+            if !found && run.id != previous.id {
+                bail!("{}", t!("A newer run exists. Open the latest task.", "任务已有更新，请打开最新记录。"));
+            }
+            found = true;
+        }
+    }
+    if !found || !previous.session_log().and_then(|path| fs::metadata(path).ok()).is_some_and(|meta| meta.len() > 0) {
+        bail!("{}", t!("The saved conversation is unavailable. No new task was started.", "找不到原会话记录，未启动新任务。"));
+    }
+    launch(&previous.workdir, config, detection, Some(id))
+}
+
+fn launch(workdir: &Path, config: &Config, detection: &Detection, resume: Option<&str>) -> Result<Run> {
     let problems = config.problems(detection);
     if !problems.is_empty() {
         bail!("{}", problems.join(t!("; ", "；")));
@@ -740,10 +784,12 @@ pub fn start(workdir: &Path, config: &Config, detection: &Detection) -> Result<R
     let workdir = std::path::absolute(workdir)?;
     let runs = workdir.join(RUNS_DIR);
     fs::create_dir_all(&runs)?;
-    save_config(&workdir, config)?;
+    if resume.is_none() {
+        save_config(&workdir, config)?;
+    }
 
     let stamp = chrono::Local::now();
-    let id = format!("{}-{}", stamp.format(if cfg!(windows) { "%Y%m%d-%H%M%S%6f" } else { "%Y%m%d-%H%M%S" }), slug(&config.model));
+    let id = format!("{}-{}", stamp.format("%Y%m%d-%H%M%S%6f"), slug(&config.model));
     let (log, errors, exit) = (runs.join(format!("{id}.jsonl")), runs.join(format!("{id}.err")), runs.join(format!("{id}.exit")));
 
     let per_role = config.role_models.values().any(|model| !model.is_empty());
@@ -790,12 +836,20 @@ exit "$status"
     #[cfg(not(windows))]
     let script = script.replace("到达时间上限，已停止", t!("time limit reached, stopped", "到达时间上限，已停止"));
     let seconds = (config.max_hours.max(0.0) * 3600.0) as u64;
-    let home = if config.via_gateway() { runs.join("claude-config").join(slug(&config.model)) } else { claude_home() };
+    let home = session_home(&workdir, config);
     let session = match config.terminal && cfg!(any(unix, windows)) {
-        true => Some(Session { id: session_id()?, home: home.clone(), screen: runs.join(format!("{id}.screen")), keys: runs.join(format!("{id}.keys")) }),
+        true => Some(Session {
+            id: match resume { Some(id) => id.to_string(), None => session_id()? },
+            home: home.clone(), screen: runs.join(format!("{id}.screen")), keys: runs.join(format!("{id}.keys")),
+        }),
         false => None,
     };
-    let mut arguments = vec![format!("/veriport:port {}", config.request.trim())];
+    let mut arguments = vec![if resume.is_some() {
+        t!("Continue the interrupted VeriPort task in this conversation. Check the existing project, veriport/ledger.md and veriport status first. Keep all pending approval and decision requirements.",
+           "继续本会话中中断的 VeriPort 任务。先核对已有项目、veriport/ledger.md 和 veriport status，从上次进度接着做，保留所有待审批和待决定事项。").to_string()
+    } else {
+        format!("/veriport:port {}", config.request.trim())
+    }];
     if !config.model.is_empty() {
         arguments.extend(["--model".to_string(), config.model.clone()]);
     }
@@ -809,7 +863,8 @@ exit "$status"
     let mut command = match &session {
         Some(session) => {
             arguments.splice(0..0, [claude.to_string_lossy().into_owned()]);
-            arguments.extend(["--session-id".to_string(), session.id.clone()]);
+            let flag = if resume.is_some() { "--resume" } else { "--session-id" };
+            arguments.extend([flag.to_string(), session.id.clone()]);
             host(arguments, session.screen.clone(), session.keys.clone())?
         }
         #[cfg(windows)]
@@ -934,6 +989,23 @@ pub fn list(workdir: &Path) -> Vec<Run> {
     runs
 }
 
+/// 一条会话对应一个任务。相同标题的独立任务不能合并，无会话的命令行运行各自保留。
+pub fn tasks(workdir: &Path) -> Vec<(Run, usize)> {
+    let mut indices = BTreeMap::<String, usize>::new();
+    let mut tasks: Vec<(Run, usize)> = Vec::new();
+    for run in list(workdir) {
+        if let Some(session) = &run.session {
+            if let Some(&index) = indices.get(&session.id) {
+                tasks[index].1 += 1;
+                continue;
+            }
+            indices.insert(session.id.clone(), tasks.len());
+        }
+        tasks.push((run, 1));
+    }
+    tasks
+}
+
 #[cfg(not(windows))]
 fn alive(pid: u32) -> bool {
     #[cfg(unix)]
@@ -1034,19 +1106,27 @@ impl Run {
     pub fn crew(&self) -> BTreeMap<String, bool> {
         let mut crew = BTreeMap::new();
         let Some(log) = self.session_log() else { return crew };
+        for (role, _, working) in Self::agent_logs(&log) {
+            *crew.entry(role.to_string()).or_insert(false) |= working;
+        }
+        crew
+    }
+
+    /// 每次派工各有一份记录。同一个角色可以同时有多份，不能按角色覆盖。
+    pub fn agent_logs(log: &Path) -> Vec<(&'static str, PathBuf, bool)> {
+        let mut logs = Vec::new();
         for entry in fs::read_dir(log.with_extension("").join("subagents")).into_iter().flatten().flatten() {
-            if !entry.file_name().to_string_lossy().ends_with(".meta.json") {
-                continue;
-            }
+            let name = entry.file_name();
+            let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(".meta.json")) else { continue };
             let Some(meta) = fs::read_to_string(entry.path()).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else { continue };
             let role = meta.get("agentType").and_then(serde_json::Value::as_str).unwrap_or_default();
             let role = role.rsplit(':').next().unwrap_or(role);
-            if ROLES.contains(&role) {
+            if let Some(role) = ROLES.into_iter().find(|r| *r == role) {
                 let working = !meta.get("finished").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                *crew.entry(role.to_string()).or_insert(false) |= working;
+                logs.push((role, entry.path().with_file_name(format!("{stem}.jsonl")), working));
             }
         }
-        crew
+        logs
     }
 }
 

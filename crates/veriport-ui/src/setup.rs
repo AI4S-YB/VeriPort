@@ -22,7 +22,7 @@ impl Dashboard {
         let job = Arc::new(Job::default());
         self.job = Some(job.clone());
         if self.terminal.target == Some(terminal::Target::Setup) {
-            self.terminal.show(terminal::Target::Setup, &self.runs);
+            self.terminal.show(terminal::Target::Setup);
         }
         let worker = job.clone();
         std::thread::spawn(move || worker.run(work));

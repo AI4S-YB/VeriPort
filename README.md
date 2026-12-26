@@ -194,11 +194,11 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 ## The desktop app
 
-Built with [GPUI](https://www.gpui.rs). Seven pages over the same data and the same logic as the command line: **Setup** (install Claude Code and Rust from the fastest source for you, set up the evaluator), **Models** (connect a service by base URL and API key, then give each agent its own model), **Run** (launch a port), **Terminal** (Claude Code itself, embedded: watch it direct the agents, and type to it), **Decisions** (what only you can decide, and approving the contract), **Overview** (verdict, milestones, five layers, findings) and **Timeline** (every evaluation, every blocked action, every hand-off between roles).
+Built with [GPUI](https://www.gpui.rs). Seven pages over the same data and the same logic as the command line: **Setup** (install Claude Code and Rust from the fastest source for you, set up the evaluator), **Models** (connect a service by base URL and API key, then give each agent its own model), **Tasks** (start, watch, stop and resume tasks), **Agent activity** (filter by role, expand calls and results, manage tool approvals or open the live terminal), **Decisions** (what only you can decide, and approving the contract), **Overview** (verdict, milestones, five layers, findings) and **Timeline** (every evaluation, every blocked action, every hand-off between roles).
 
 ![Claude Code directing the role agents in the Terminal page](docs/terminal.png)
 
-**In the browser:** `veriport web` serves the same seven pages, for Linux and for Windows with WSL; it works on macOS too. It is open to this computer only, through a one-time link shown in the terminal.
+**In the browser:** `veriport web` retains the interactive Terminal page, for Linux and for Windows with WSL; it works on macOS too. It is open to this computer only, through a one-time link shown in the terminal.
 
 | Run | Overview |
 |---|---|
