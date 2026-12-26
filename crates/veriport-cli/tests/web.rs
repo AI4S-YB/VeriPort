@@ -41,6 +41,8 @@ impl Page {
             .env_clear()
             .env("HOME", &home)
             .env("PATH", "/usr/bin:/bin")
+            // 删除的东西移到这里，不进使用者的废纸篓。
+            .env("VERIPORT_TRASH", home.join("trash"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
@@ -174,4 +176,117 @@ fn model_settings_are_saved_and_wrong_ones_refused() {
         assert_eq!(tune(key, "").0, 200);
     }
     assert_eq!(saved(), json!({}));
+}
+
+#[test]
+fn a_task_is_deleted_only_from_the_directory_on_the_page_and_only_with_what_was_chosen() {
+    let page = Page::open("delete");
+    let work = page.home.join("work").canonicalize().unwrap();
+    let runs = work.join(".veriport-runs");
+    fs::create_dir_all(&runs).unwrap();
+    let veriport = |args: &[&str], run: &str| {
+        let output = Command::new(VERIPORT).arg("-C").arg(&work).args(args).env("HOME", &page.home).env("VERIPORT_TRASH", page.home.join("trash")).env("VERIPORT_LANG", "en").env("VERIPORT_RUN_ID", run).output().unwrap();
+        (output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr))
+    };
+    // 两次已经结束的运行，各建了一个项目；归属由命令自己记下的运行编号决定。
+    for name in ["one", "two"] {
+        let file = |kind: &str| runs.join(format!("{name}.{kind}"));
+        fs::write(file("exit"), "0\n").unwrap();
+        fs::write(file("jsonl"), "").unwrap();
+        let run = json!({"id": name, "config": {"agent": "pi", "request": format!("port {name}")}, "workdir": work, "pid": 1, "started_at": "2026-01-02T03:04:05+00:00", "log": file("jsonl"), "errors": file("err"), "exit": file("exit")});
+        fs::write(file("run.json"), run.to_string()).unwrap();
+        let made = Command::new(VERIPORT).arg("-C").arg(work.join(format!("port-{name}"))).args(["init", "--request", "x"]).env("HOME", &page.home).env("VERIPORT_RUN_ID", name).output().unwrap();
+        assert!(made.status.success());
+    }
+
+    let token = page.enter().1["token"].as_str().unwrap().to_string();
+    // 页面隔一会儿才重读目录。
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let (status, left) = page.ask("GET", "/api/leftovers?run=one", "localhost", &token, "");
+    assert_eq!(status, 200, "{left}");
+    let left: Value = serde_json::from_str(&left).unwrap();
+    assert_eq!(left["projects"].as_array().unwrap().len(), 1, "{left}");
+    assert_eq!(left["projects"][0]["name"], "port-one");
+    let delete = |dir: &str, projects: Value| page.ask("POST", "/api/delete", "localhost", &token, &json!({"dir": dir, "run": "one", "projects": projects}).to_string());
+    assert_eq!(page.ask("GET", "/api/leftovers?run=one", "localhost", "", "").0, 403);
+    assert!(delete("/somewhere/else", json!([])).1.contains("another directory"));
+    assert_eq!(delete(work.to_str().unwrap(), json!([work.join("port-two")])).0, 400);
+    assert!(work.join("port-two").exists() && runs.join("one.run.json").exists());
+
+    let (status, said) = delete(work.to_str().unwrap(), json!([work.join("port-one")]));
+    assert_eq!(status, 200, "{said}");
+    assert!(!work.join("port-one").exists() && !runs.join("one.run.json").exists() && page.home.join("trash/port-one").is_dir());
+    let state = &serde_json::from_str::<Value>(&said).unwrap()["state"];
+    assert_eq!(state["runs"].as_array().unwrap().len(), 1);
+    assert!(state["dir"].as_str().unwrap().ends_with("port-two"), "{}", state["dir"]);
+
+    // 命令行走的是同一条路：先看，再删，没有点名的项目留着。
+    let (ok, shown) = veriport(&["runs", "delete", "two", "--dry-run"], "");
+    assert!(ok && shown.contains("port-two") && runs.join("two.run.json").exists(), "{shown}");
+    let (ok, said) = veriport(&["runs", "delete", "two"], "");
+    assert!(ok && said.contains("Kept the project"), "{said}");
+    assert!(work.join("port-two").exists() && !runs.join("two.run.json").exists());
+}
+
+#[test]
+fn two_tasks_at_once_each_have_their_own_results_and_only_the_one_in_use_is_protected() {
+    let page = Page::open("owners");
+    let work = page.home.join("work").canonicalize().unwrap();
+    let runs = work.join(".veriport-runs");
+    fs::create_dir_all(&runs).unwrap();
+    let mut alive = Command::new("sleep").arg("60").spawn().unwrap();
+    let record = |name: &str, pid: u32| {
+        let file = |kind: &str| runs.join(format!("{name}.{kind}"));
+        fs::write(file("jsonl"), "").unwrap();
+        let run = json!({"id": name, "config": {"agent": "pi", "request": name}, "workdir": work, "pid": pid, "started_at": "2026-01-02T03:04:05+00:00", "log": file("jsonl"), "errors": file("err"), "exit": file("exit")});
+        fs::write(file("run.json"), run.to_string()).unwrap();
+    };
+    let veriport = |project: &str, args: &[&str], run: &str| {
+        let output = Command::new(VERIPORT).arg("-C").arg(work.join(project)).args(args).env("HOME", &page.home).env("VERIPORT_LANG", "en").env("VERIPORT_RUN_ID", run).output().unwrap();
+        (output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr))
+    };
+    fs::write(runs.join("done.exit"), "0\n").unwrap();
+    record("done", 1);
+    record("live", alive.id());
+    // 正在运行的那个项目最后动过：以前两个任务都会指到它。
+    for run in ["done", "live"] {
+        let project = format!("port-{run}");
+        assert!(veriport(&project, &["init", "--request", "x"], run).0);
+        fs::create_dir_all(work.join(&project).join("src")).unwrap();
+        fs::write(work.join(&project).join("src/main.rs"), "fn main() {}\n").unwrap();
+        assert!(veriport(&project, &["relock", "--by", "tester"], run).0);
+        fs::write(work.join(&project).join("src/main.rs"), "fn main() { wrong }\n").unwrap();
+    }
+
+    let token = page.enter().1["token"].as_str().unwrap().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    for (run, live) in [("done", Value::Null), ("live", json!("live"))] {
+        // 先取一次状态：页面要先看到这几次运行。
+        assert_eq!(page.ask("GET", "/api/state", "localhost", &token, "").0, 200);
+        let (status, said) = page.ask("POST", "/api/project", "localhost", &token, &json!({"run": run}).to_string());
+        assert_eq!(status, 200, "{said}");
+        let state = &serde_json::from_str::<Value>(&said).unwrap()["state"];
+        assert!(state["dir"].as_str().unwrap().ends_with(&format!("port-{run}")), "{run}: {}", state["dir"]);
+        assert_eq!(state["desk"]["liveRun"], live);
+    }
+    let (_, listed) = veriport("", &["runs"], "");
+    assert!(listed.contains("port-done") && listed.contains("port-live"), "{listed}");
+
+    let back = |project: &str| {
+        let id = veriport(project, &["history"], "").1.split_whitespace().find(|word| word.len() >= 7 && word.chars().all(|c| c.is_ascii_hexdigit())).unwrap().to_string();
+        veriport(project, &["rollback", &id], "")
+    };
+    let (ok, said) = back("port-live");
+    assert!(!ok && said.contains("a run is working on it (live)"), "{said}");
+    let (ok, said) = back("port-done");
+    assert!(ok, "{said}");
+    assert_eq!(fs::read_to_string(work.join("port-done/src/main.rs")).unwrap(), "fn main() {}\n");
+
+    // 又启动了一次，还看不出做哪个：先不让退回。
+    record("fresh", alive.id());
+    fs::write(work.join("port-done/src/main.rs"), "fn main() { wrong }\n").unwrap();
+    let (ok, said) = back("port-done");
+    assert!(!ok && said.contains("not yet shown"), "{said}");
+    let _ = alive.kill();
+    let _ = alive.wait();
 }

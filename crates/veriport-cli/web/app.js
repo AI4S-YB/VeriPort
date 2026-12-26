@@ -102,7 +102,7 @@ const ui = {
   name: null, pick: null, answer: "", note: "", reading: null, outcome: null,
   group: "", actor: "", newest: false, open: new Set(),
   folders: null,
-  back: null, returned: null,
+  back: null, returned: null, remove: null, removed: null,
 };
 let token = localStorage.getItem("veriport-token") || "";
 
@@ -150,7 +150,7 @@ function accept(state) {
   if (!before || before.workdir !== S.workdir) {
     ui.request = S.config.request;
     if (!before) Object.assign(ui, { mode: S.config.permission_mode, hours: S.config.max_hours, confirm: S.config.confirm_contract, parallel: S.config.parallel, name: S.desk.researcher });
-    Object.assign(ui, { target: null, pick: null, reading: null, outcome: null });
+    Object.assign(ui, { target: null, pick: null, reading: null, outcome: null, remove: null });
   } else if (before.dir !== S.dir) {
     Object.assign(ui, { pick: null, reading: null, outcome: null });
   }
@@ -533,22 +533,68 @@ function startCard() {
 
 const stop = (id) => pill(T("Stop", "停止"), () => confirm(T("Stop this run?", "停止这次运行？")) && act("stop", { run: id }));
 
+/** Show what a task left behind before asking what to delete. */
+async function askRemove(id) {
+  if (ui.remove?.working) return;
+  if (ui.remove?.id === id) return set({ remove: null });
+  set({ remove: { id, plan: null, chosen: [] }, removed: null });
+  try {
+    const plan = await call("/api/leftovers?run=" + encodeURIComponent(id));
+    if (ui.remove?.id === id) set({ remove: { ...ui.remove, plan } });
+  } catch (error) {
+    if (ui.remove?.id === id) ui.remove = null;
+    fail(error);
+  }
+}
+
+async function remove(name) {
+  const { id, chosen } = ui.remove;
+  set({ remove: { ...ui.remove, working: true } });
+  const said = await act(name, { run: id, dir: S.workdir, projects: chosen });
+  set({ remove: null, removed: said ? { workdir: S.workdir, said } : null });
+}
+
+function removeCard({ id, plan, chosen, working }) {
+  if (!plan) return h("div.muted", T("Adding up what this task left behind…", "正在统计这个任务留下的文件…"));
+  const toggle = (path) => set({ remove: { ...ui.remove, chosen: chosen.includes(path) ? chosen.filter((one) => one !== path) : [...chosen, path] } });
+  return h("div.col.close.confirm",
+    h("div", T(`The task's record and conversations (${plan.records}, runs: ${plan.attempts}) are deleted. Choose what else goes:`, `会删掉这个任务的记录和会话（${plan.records}，共运行 ${plan.attempts} 次）。要一起删的文件夹，请自己勾选：`)),
+    plan.projects.map((one) => h("button.leftover", { "data-key": one.path, role: "checkbox", "aria-checked": String(chosen.includes(one.path)), disabled: working || !!one.problem, onclick: () => toggle(one.path) },
+      h("span.tick", chosen.includes(one.path) && "✓"),
+      h("span.grow",
+        h("div", T(`Project folder ${one.name}`, `项目文件夹 ${one.name}`), " ", h("span.muted", one.size)),
+        h("div.muted.mono", one.short),
+        one.parts.length > 0 && h("div.muted", T(`together with ${one.parts.join(", ")}`, `连同 ${one.parts.join("、")}`)),
+        one.others.length > 0 && h("div.note.amber", T(`Another task also worked on it: ${one.others.join("; ")}`, `另有任务也做过它：${one.others.join("；")}`)),
+        one.problem && h("div.note.amber", T(`Cannot be deleted: ${one.problem}`, `不能删：${one.problem}`))))),
+    !plan.projects.length && h("div.muted", T("No project folder of this task was found.", "没有找到这个任务的项目文件夹。")),
+    h("div.muted", T("Everything goes to the trash and can be put back. Hold-out data on the evaluator's side is not touched. The build cache is deleted for good, compiled programs included; compiling again brings it back.", "都移到废纸篓，可以找回。评估方那边的留出数据不动。构建缓存是直接删除的，编译好的程序也在里面，重新编译就有。")),
+    plan.projects.some((one) => !chosen.includes(one.path)) && h("div.note.amber", T("Folders left unticked stay on disk. Once the record is gone they can no longer be deleted from here.", "没有勾选的文件夹会留在磁盘上。记录删掉以后，就不能再从这里删它们了。")),
+    h("div.row.wrap",
+      primary(working ? T("Working…", "正在处理…") : chosen.length ? T("Move the record and folders to the trash", "把记录和文件夹移到废纸篓") : T("Move the record to the trash", "把记录移到废纸篓"), () => remove("delete"), !working),
+      !working && plan.cache && pill(T(`Only delete the build cache (${plan.cache})`, `只清构建缓存（${plan.cache}）`), () => remove("clean")),
+      !working && pill(T("Cancel", "取消"), () => set({ remove: null }))));
+}
+
 function runsCard() {
   return h("div.col.close", h("h2", T("Runs in this directory", "这个目录里的运行")),
     h("div.panel", S.runs.map((run) => h("div.line", { "data-key": run.id }, h("div.grow.col.close",
       h("div.row.small", badge(run.label, run.color), h("span.grow.cut.strong", run.request), h("span.muted", run.elapsed),
         run.running && stop(run.id),
         pill(run.running ? T("Watch", "看进展") : T("Log", "看记录"), () => { ui.target = run.id; go("terminal"); }),
-        run.project && pill(T("Results", "看结果"), async () => { if (await act("project", { run: run.id })) go("overview"); })),
+        run.project && pill(T("Results", "看结果"), async () => { if (await act("project", { run: run.id })) go("overview"); }),
+        !run.running && pill(T("Delete…", "删除…"), () => askRemove(run.id))),
       run.recent.map((step) => h("div.row.small", step.who && chip(step.who), h("span.grow.cut.muted", step.text))),
       run.result && h("div.muted", run.result),
-      run.errors && h("div.note.red", { style: "white-space:pre-wrap" }, run.errors))))));
+      run.errors && h("div.note.red", { style: "white-space:pre-wrap" }, run.errors),
+      ui.remove?.id === run.id && removeCard(ui.remove))))));
 }
 
 function runPage() {
   const head = title(T("Run", "运行"), T("Say in one sentence what to port. VeriPort's agents do the rest and you watch.", "用一句话说清楚要移植什么，剩下的由各个角色去做，你来监督。"));
-  if (!S.runs.length) return [head, startCard()];
-  return S.runs.some((run) => run.running) ? [head, runsCard(), startCard()] : [head, startCard(), runsCard()];
+  const removed = ui.removed?.workdir === S.workdir && h("div.card", h("div.row", mark(true), h("div.grow", ui.removed.said), pill(T("Close", "关闭"), () => set({ removed: null }))));
+  if (!S.runs.length) return [head, removed, startCard()];
+  return S.runs.some((run) => run.running) ? [head, removed, runsCard(), startCard()] : [head, startCard(), removed, runsCard()];
 }
 
 async function openFolders(path) {

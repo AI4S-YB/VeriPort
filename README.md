@@ -201,7 +201,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 ## The desktop app
 
-Built with [GPUI](https://www.gpui.rs). Eight pages over the same data and the same logic as the command line: **Setup** (install Claude Code and Rust from the fastest source for you, set up the evaluator), **Models** (connect a service by base URL and API key, then give each agent its own model), **Tasks** (start, watch, stop and resume tasks), **Agent activity** (filter by role, expand calls and results, manage tool approvals or open the live terminal), **Decisions** (what only you can decide, and approving the contract), **Overview** (verdict, milestones, five layers, findings), **Timeline** (every evaluation, every blocked action, every hand-off between roles) and **History** (the saved versions of the project, what changed in each, and going back to one).
+Built with [GPUI](https://www.gpui.rs). Eight pages over the same data and the same logic as the command line: **Setup** (install Claude Code and Rust from the fastest source for you, set up the evaluator), **Models** (connect a service by base URL and API key, then give each agent its own model), **Tasks** (start, watch, stop, resume and delete tasks, and clean up their folders), **Agent activity** (filter by role, expand calls and results, manage tool approvals or open the live terminal), **Decisions** (what only you can decide, and approving the contract), **Overview** (verdict, milestones, five layers, findings), **Timeline** (every evaluation, every blocked action, every hand-off between roles) and **History** (the saved versions of the project, what changed in each, and going back to one).
 
 ![Claude Code directing the role agents in the Terminal page](docs/terminal.png)
 

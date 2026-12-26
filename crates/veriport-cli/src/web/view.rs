@@ -12,7 +12,7 @@ use veriport_core::launch::{self, Detection, Progress, Run, State, Tool};
 use veriport_core::prefs::{self, short_path};
 use veriport_core::report::{layer_note, percent, ratio, status_label, Summary, Verdict};
 use veriport_core::setup::{self, Job};
-use veriport_core::{lang, t, tf};
+use veriport_core::{lang, t, tf, tidy};
 
 use super::app::{wsl, App};
 
@@ -53,7 +53,7 @@ pub fn state(app: &App) -> Value {
         "testing": app.testing,
         "tested": app.tested.as_ref().map(outcome),
         "job": app.job.as_ref().map(|job| self::job(job)),
-        "runs": app.runs.iter().map(run).collect::<Vec<_>>(),
+        "runs": app.runs.iter().map(|one| run(one, app.projects.contains_key(&one.0.id))).collect::<Vec<_>>(),
         "desk": {
             "items": app.items.iter().map(item).collect::<Vec<_>>(),
             "draft": app.draft.as_ref().map(draft),
@@ -151,7 +151,8 @@ fn job(job: &Job) -> Value {
     })
 }
 
-fn run((run, state, progress): &(Run, State, Progress)) -> Value {
+/// `has_project`：看得出它做的是哪个项目，可以“看结果”。
+fn run((run, state, progress): &(Run, State, Progress), has_project: bool) -> Value {
     let running = *state == State::Running;
     let color = match state {
         State::Running => "blue",
@@ -176,7 +177,7 @@ fn run((run, state, progress): &(Run, State, Progress)) -> Value {
         "label": state.label(),
         "color": color,
         "elapsed": run.elapsed_text(),
-        "project": run.project().is_some(),
+        "project": has_project,
         "recent": if running { recent } else { Vec::new() },
         "result": progress.result,
         "errors": if matches!(state, State::Failed(_) | State::Lost) { progress.errors.as_str() } else { "" },
@@ -191,6 +192,25 @@ fn run((run, state, progress): &(Run, State, Progress)) -> Value {
         "agent": run.config.agent,
         "models": models(&run.config),
         "crew": run.crew(),
+    })
+}
+
+/// 一个任务留下的东西，给删除面板用。
+pub fn leftovers(plan: &tidy::Plan) -> Value {
+    let name = |path: &std::path::Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    json!({
+        "records": tidy::size_text(plan.records),
+        "attempts": plan.attempts,
+        "cache": if plan.cache() > 0 { tidy::size_text(plan.cache()) } else { String::new() },
+        "projects": plan.ports.iter().map(|port| json!({
+            "path": port.root,
+            "name": name(&port.root),
+            "short": short_path(&port.root),
+            "size": tidy::size_text(port.bytes()),
+            "parts": port.folders.iter().skip(1).map(|folder| tf!("{} ({}, {})", "{}（{}，{}）", name(&folder.path), folder.part.label(), tidy::size_text(folder.bytes))).collect::<Vec<_>>(),
+            "others": port.others,
+            "problem": port.problem(),
+        })).collect::<Vec<_>>(),
     })
 }
 

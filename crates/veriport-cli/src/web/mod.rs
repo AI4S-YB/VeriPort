@@ -208,6 +208,7 @@ impl Site {
             "/api/events" => Response::json(200, &view::events(&shared.refreshed(false))),
             "/api/history" => Response::json(200, &history::list(&shared.history_project(None)?)),
             "/api/rollback" => Response::json(200, &history::preview(&shared.history_project(Some(request.query("dir")))?, request.query("id"))?),
+            "/api/leftovers" => Response::json(200, &view::leftovers(&shared.leftovers(request.query("run"))?)),
             "/api/source" => Response::json(200, &json!({"text": shared.source(request.query("id"))?})),
             "/api/dirs" => Response::json(200, &directories(request.query("path"))?),
             "/api/log" => {
@@ -323,6 +324,11 @@ impl Site {
                 said = json!(shared.start(text("request"), text("permissionMode"), hours, body.get("confirmContract").and_then(Value::as_bool).unwrap_or(false), parallel)?);
             }
             "/api/stop" => shared.stop(text("run"))?,
+            "/api/delete" => {
+                let projects = body.get("projects").and_then(Value::as_array).into_iter().flatten().map(|path| path.as_str().map(PathBuf::from).context("projects")).collect::<Result<Vec<_>>>()?;
+                said = json!(shared.delete(text("dir"), text("run"), &projects)?);
+            }
+            "/api/clean" => said = json!(shared.clean(text("dir"), text("run"))?),
             "/api/say" => shared.say(text("run"), text("text"))?,
             "/api/decide" => said = json!(shared.record(text("dir"), text("id"), text("decision"), text("by"), text("note"))?),
             "/api/approve" => said = json!(shared.approve(text("dir"), text("by"))?),

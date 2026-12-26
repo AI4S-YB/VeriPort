@@ -117,6 +117,10 @@ pub fn run(job: Job) -> Result<()> {
                 last_tries += usize::from(over);
             }
         }
+        // 等模型回答的时候任务可能已经被删掉：不再留下一个没有主人的文件。
+        if !job.run.exists() {
+            return Ok(());
+        }
         brief.write(&path)?;
         if over {
             if brief.problem.is_empty() {

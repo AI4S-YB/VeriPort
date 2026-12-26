@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::events::{self, EvalBrief};
 use crate::guard::{self, Op};
+use crate::owners::{self, canonical, Survey};
 use crate::project::{self, Project, State};
 use crate::{attest, branches, checks, launch, lock, shadow};
 
@@ -718,21 +719,14 @@ pub struct Rollback {
     pub after: Option<String>,
 }
 
-/// 正在往这个项目里写东西的运行。
+/// 有运行正在（或者可能正要）往这个项目里写东西时，说明是哪一次。
 fn live_run(project: &Project) -> Option<String> {
-    let canonical = |path: PathBuf| path.canonicalize().unwrap_or(path);
-    let mut mine = vec![canonical(project.root.clone())];
+    let mut mine = vec![canonical(&project.root)];
     // 对照副本由原项目的那次运行一起管。
-    mine.extend(shadow::origin(&project.root).map(canonical));
-    mine.push(canonical(branches::home(project).root));
+    mine.extend(shadow::origin(&project.root).map(|main| canonical(&main)));
+    mine.push(canonical(&branches::home(project).root));
     let workdirs = [project.root.parent().map(Path::to_path_buf), Some(project.root.clone())];
-    workdirs
-        .into_iter()
-        .flatten()
-        .filter(|dir| dir.join(launch::RUNS_DIR).is_dir())
-        .flat_map(|dir| launch::list(&dir))
-        .find(|run| run.state() == launch::State::Running && run.project().is_some_and(|dir| mine.contains(&canonical(dir))))
-        .map(|run| run.id)
+    workdirs.into_iter().flatten().filter(|dir| dir.join(launch::RUNS_DIR).is_dir()).find_map(|dir| owners::busy(&Survey::new(&dir).ok()?, &mine))
 }
 
 /// 退回会动哪些文件，不真的动手。
@@ -754,8 +748,8 @@ pub fn rollback(project: &Project, actor: &str, id: &str) -> Result<Rollback> {
     // 先确认能读懂要动的范围，再动手。
     let scope = Scope::new(project, true)?;
     let target = find(project, id)?;
-    if let Some(run) = live_run(project) {
-        bail!("{}", tf!("a run is working on this project ({run}); stop it first, or its agents will write over the restored files", "有一次运行正在做这个项目（{run}）；先停下它，否则它的 Agent 会改写退回来的文件"));
+    if let Some(reason) = live_run(project) {
+        bail!("{}", tf!("{reason}. Otherwise its agents would write over the restored files", "{reason}。否则它的 Agent 会改写退回来的文件"));
     }
     // 现在的样子必须先存好，存不成就不退。
     let before = snapshot(project, Kind::BeforeRollback, &target.id, None).context(t!("the current state could not be saved, so nothing was rolled back", "没能存下现在的样子，所以没有退回"))?;

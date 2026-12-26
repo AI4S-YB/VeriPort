@@ -5830,6 +5830,7 @@ dependencies = [
  "globset",
  "include_dir",
  "libc",
+ "objc2-foundation 0.3.2",
  "p256",
  "serde",
  "serde_json",

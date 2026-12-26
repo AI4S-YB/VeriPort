@@ -1,6 +1,6 @@
 //! 网页背后的状态和动作。做的事和桌面界面一样，用的也是 veriport-core 里的同一套代码。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use veriport_core::report::{self, Summary};
 use veriport_core::setup::{self, Job};
 use veriport_core::transcript::{Follower, Kind, Line};
 use veriport_core::tty::{Link, Message};
-use veriport_core::{history, prefs, t, tf, Project};
+use veriport_core::{history, owners, prefs, t, tf, tidy, Project};
 
 /// “运行”页最多列出几次运行。
 const RUNS_SHOWN: usize = 6;
@@ -42,6 +42,8 @@ pub struct App {
     pub tested: Option<Result<String, String>>,
     pub job: Option<Arc<Job>>,
     pub runs: Vec<(Run, State, Progress)>,
+    /// 每次运行（按编号）做的是哪个项目。
+    pub projects: BTreeMap<String, PathBuf>,
     check: Option<CheckReport>,
     pub view: Result<Summary, String>,
     pub events: Vec<Event>,
@@ -119,6 +121,7 @@ impl App {
             tested: None,
             job: None,
             runs: Vec::new(),
+            projects: BTreeMap::new(),
             check: None,
             view: Err(String::new()),
             events: Vec::new(),
@@ -147,11 +150,12 @@ impl App {
             .iter()
             .filter(|(_, state, _)| *state == State::Running)
             .map(|(run, ..)| run)
-            .find(|run| run.project().and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| dir == here))
+            .find(|run| self.projects.get(&run.id).and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| dir == here))
     }
 
     fn refresh(&mut self, full: bool) {
         self.runs = launch::list(&self.workdir).into_iter().take(RUNS_SHOWN).map(|run| (run.state(), run.progress(), run)).map(|(state, progress, run)| (run, state, progress)).collect();
+        self.projects = owners::projects_of_runs(&self.workdir);
         if Project::discover(&self.dir).is_err() {
             // 还没有项目可看时，留意运行有没有把项目建出来。
             if let Some(dir) = launch::projects(&self.workdir).into_iter().next() {
@@ -528,6 +532,41 @@ impl Shared {
         self.run(id)?.stop()?;
         drop(self.refreshed(true));
         Ok(())
+    }
+
+    /// 删掉这个任务会动什么。统计大小要走遍文件夹，不占着状态的锁。
+    pub fn leftovers(&self, id: &str) -> Result<tidy::Plan> {
+        let workdir = self.app().workdir.clone();
+        tidy::plan(&workdir, id)
+    }
+
+    /// 页面上显示的是哪个工作目录，就只动哪个工作目录。
+    fn workdir_shown(&self, shown: &str) -> Result<PathBuf> {
+        let app = self.app();
+        if Path::new(shown) != app.workdir {
+            bail!("{}", t!("the page was showing another directory; look again before you delete", "页面上显示的是另一个工作目录，请看清楚再删"));
+        }
+        Ok(app.workdir.clone())
+    }
+
+    /// 把任务的记录和选中的项目移到废纸篓。
+    pub fn delete(&self, shown: &str, id: &str, projects: &[PathBuf]) -> Result<String> {
+        let workdir = self.workdir_shown(shown)?;
+        let moved = tidy::delete(&workdir, id, projects);
+        // 中途失败也可能已经移走了一部分，所以先换掉已经不在的项目再报错。
+        let mut app = self.app();
+        if !app.dir.is_dir() {
+            app.dir = launch::projects(&app.workdir).into_iter().next().unwrap_or_else(|| app.workdir.clone());
+            app.check = None;
+        }
+        drop(app);
+        drop(self.refreshed(true));
+        Ok(tf!("Moved to the trash ({})", "已移到废纸篓（{}）", tidy::size_text(moved?)))
+    }
+
+    pub fn clean(&self, shown: &str, id: &str) -> Result<String> {
+        let freed = tidy::clean(&self.workdir_shown(shown)?, id)?;
+        Ok(tf!("Build cache deleted, {} freed", "已清掉构建缓存，腾出 {}", tidy::size_text(freed)))
     }
 
     pub fn record(&self, shown: &str, id: &str, decision: &str, by: &str, note: &str) -> Result<String> {

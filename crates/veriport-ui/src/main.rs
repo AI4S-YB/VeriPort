@@ -22,6 +22,7 @@ mod setup;
 mod sidebar;
 mod style;
 mod terminal;
+mod tidy;
 
 use std::fs;
 use std::path::PathBuf;
@@ -83,6 +84,8 @@ struct Dashboard {
     /// 检测还没回来时换了语言：回来之后再检测一次，出错说明才是新语言的。
     detect_again: bool,
     runs: Vec<(Run, State, Progress, usize)>,
+    /// 每次运行（按编号）做的是哪个项目。
+    projects: std::collections::BTreeMap<String, PathBuf>,
     new_task: bool,
     task_filter: Option<bool>,
     resume_error: Option<(String, String)>,
@@ -112,6 +115,7 @@ struct Dashboard {
     terminal: terminal::Terminal,
     desk: decide::Desk,
     past: history::Past,
+    removal: tidy::Removal,
     /// 上一次点“启动”或“停止”的结果。
     notice: String,
     check: Option<CheckReport>,
@@ -186,6 +190,7 @@ impl Dashboard {
             detecting: false,
             detect_again: false,
             runs: Vec::new(),
+            projects: Default::default(),
             new_task: false,
             task_filter: None,
             resume_error: None,
@@ -206,6 +211,7 @@ impl Dashboard {
             terminal: terminal::Terminal::new(),
             desk: decide::Desk::new(cx),
             past: Default::default(),
+            removal: Default::default(),
             notice: String::new(),
             workdir,
             check: None,
@@ -264,6 +270,7 @@ impl Dashboard {
         self.workdir = workdir;
         self.task_filter = None;
         self.resume_error = None;
+        self.removal = Default::default();
         (self.check, self.terminal) = (None, terminal::Terminal::new());
         self.desk.clear();
         self.notice.clear();
@@ -351,6 +358,7 @@ impl Dashboard {
             })
             .collect();
         self.runs.sort_by_key(|(_, state, ..)| *state != State::Running);
+        self.projects = veriport_core::owners::projects_of_runs(&self.workdir);
         // 还没有项目可看时，留意运行有没有把项目建出来。
         if Project::discover(&self.dir).is_err() {
             if let Some(dir) = launch::projects(&self.workdir).into_iter().next() {

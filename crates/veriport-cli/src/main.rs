@@ -20,7 +20,7 @@ use veriport_core::report::{self, status_label, Summary, Verdict};
 use veriport_core::worth::{self, Gate};
 use veriport_core::lang::Lang;
 use veriport_core::{t, tf};
-use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, launch, lock, refissue, shadow, steady, template, Project};
+use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, launch, lock, owners, refissue, shadow, steady, template, tidy, Project};
 
 #[derive(Parser)]
 #[command(name = "veriport", version, about = "Verifiably rewrite existing scientific software in Rust")]
@@ -153,7 +153,7 @@ enum Command {
         #[arg(long, value_name = "N", default_value_t = branches::DEFAULT_PARALLEL, value_parser = positive)]
         parallel: usize,
     },
-    /// List the runs started from this working directory; runs stop <id> stops one
+    /// List the runs started from this working directory; runs stop <id> stops one, runs delete <id> removes one
     Runs {
         #[command(subcommand)]
         command: Option<RunsCommand>,
@@ -462,6 +462,18 @@ enum RunsCommand {
     Stop { id: String },
     /// Say something to the supervisor of a running pi run; it reads it after its current step
     Say { id: String, text: String },
+    /// Delete a task that is no longer running: its record goes to the trash, and with --project its folders too
+    Delete {
+        id: String,
+        /// Also move this project of the task to the trash, with its second implementation and milestone branches (repeatable)
+        #[arg(long = "project", value_name = "DIR")]
+        projects: Vec<PathBuf>,
+        /// Only show what the task left behind and how large it is
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete the build cache (target/) of the projects a task worked on. This is not moved to the trash; compiling again brings it back
+    Clean { id: String },
 }
 
 fn print_detection(detection: &launch::Detection) {
@@ -495,7 +507,26 @@ fn print_detection(detection: &launch::Detection) {
     }
 }
 
-fn print_run(run: &launch::Run) {
+/// 任务留下了什么，各占多大。
+fn print_leftovers(plan: &tidy::Plan) {
+    println!("{}", tf!("Task: {}", "任务：{}", plan.request));
+    println!("{}", tf!("  record and conversations  {}  (runs: {})", "  记录和会话  {}  （共运行 {} 次）", tidy::size_text(plan.records), plan.attempts));
+    for port in &plan.ports {
+        for folder in &port.folders {
+            let cache = if folder.cache > 0 { tf!(", build cache {}", "，其中构建缓存 {}", tidy::size_text(folder.cache)) } else { String::new() };
+            println!("  {}  {}{cache}  {}", folder.part.label(), tidy::size_text(folder.bytes), folder.path.display());
+        }
+        for other in &port.others {
+            println!("{}", tf!("    another task also worked on it: {other}", "    另有任务也做过它：{other}"));
+        }
+        let problem = port.problem();
+        if !problem.is_empty() {
+            println!("{}", tf!("    cannot be deleted: {problem}", "    不能删：{problem}"));
+        }
+    }
+}
+
+fn print_run(run: &launch::Run, project: Option<&PathBuf>) {
     let state = run.state();
     let elapsed = run.elapsed_text();
     let model = if run.config.model.is_empty() { t!("default model", "默认模型") } else { &run.config.model };
@@ -519,7 +550,7 @@ fn print_run(run: &launch::Run) {
     if state != launch::State::Running && state != launch::State::Finished && !progress.errors.is_empty() {
         println!("    {}", progress.errors.replace('\n', "\n    "));
     }
-    if let Some(project) = run.project() {
+    if let Some(project) = project {
         println!("{}", tf!("    project: {}", "    项目：{}", project.display()));
     }
 }
@@ -897,7 +928,10 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             let runs = launch::list(dir);
             match command {
                 None if runs.is_empty() => println!("{}", t!("No runs have been started from this directory yet (veriport launch)", "这个目录下还没有启动过运行（veriport launch）")),
-                None => runs.iter().for_each(print_run),
+                None => {
+                    let projects = owners::projects_of_runs(dir);
+                    runs.iter().for_each(|run| print_run(run, projects.get(&run.id)));
+                }
                 Some(RunsCommand::Stop { id }) => {
                     let Some(run) = runs.iter().find(|run| &run.id == id) else {
                         bail!("{}", tf!("no run with id {id}", "没有编号为 {id} 的运行"));
@@ -911,6 +945,21 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                     };
                     run.tell(text)?;
                     println!("{}", t!("Sent. The supervisor reads it after its current step.", "已发送。监督者做完当前这一步后会看到。"));
+                }
+                Some(RunsCommand::Delete { id, dry_run: true, .. }) => print_leftovers(&tidy::plan(dir, id)?),
+                Some(RunsCommand::Delete { id, projects, .. }) => {
+                    let projects: Vec<PathBuf> = projects.iter().map(|project| dir.join(project)).collect();
+                    let left = tidy::plan(dir, id)?.ports.into_iter().map(|port| port.root).filter(|root| !projects.iter().any(|project| project.canonicalize().is_ok_and(|project| project == *root)));
+                    let left: Vec<PathBuf> = left.collect();
+                    let moved = tidy::delete(dir, id, &projects)?;
+                    println!("{}", tf!("Moved to the trash ({})", "已移到废纸篓（{}）", tidy::size_text(moved)));
+                    for root in left {
+                        println!("{}", tf!("Kept the project {}", "项目还留着：{}", root.display()));
+                    }
+                }
+                Some(RunsCommand::Clean { id }) => {
+                    let freed = tidy::clean(dir, id)?;
+                    println!("{}", tf!("Build cache deleted, {} freed", "已清掉构建缓存，腾出 {}", tidy::size_text(freed)));
                 }
             }
             Ok(ExitCode::SUCCESS)

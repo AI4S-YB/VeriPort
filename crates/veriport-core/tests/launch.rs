@@ -23,7 +23,7 @@ fn fake_claude(dir: &Path, body: &str) -> Detection {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}/args.txt\"\nenv | grep -E '^(ANTHROPIC|CLAUDE|VERIPORT_RESEARCHER)' | sort > \"{0}/env.txt\"\n\
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}/args.txt\"\nenv | grep -E '^(ANTHROPIC|CLAUDE|VERIPORT_RESEARCHER|VERIPORT_RUN_ID)' | sort > \"{0}/env.txt\"\n\
          echo '{{\"type\":\"system\",\"subtype\":\"thinking_tokens\",\"estimated_tokens\":1}}'\n\
          echo '{{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"veriport worth\"}}}}]}}}}'\n{body}\n",
         dir.display()
@@ -88,6 +88,8 @@ fn a_run_starts_detached_reports_progress_and_finishes() {
     }
     // 环境变量只给这一个进程：网关、模型、独立的配置目录。
     let env = fs::read_to_string(dir.join("env.txt")).unwrap();
+    // 这次运行里的每条 veriport 命令都知道自己属于哪次运行。
+    assert!(env.contains(&format!("VERIPORT_RUN_ID={}\n", run.id)), "{env}");
     assert!(env.contains("ANTHROPIC_BASE_URL=http://127.0.0.1:3425\n"), "{env}");
     assert!(env.contains("ANTHROPIC_MODEL=deepseek/deepseek-flash"));
     assert!(env.contains("CLAUDE_CODE_SUBAGENT_MODEL=kimi/k3"));

@@ -1144,6 +1144,7 @@ exit "$status"
     // Agent 的提示词引用的是英文输出：不管启动它的人在终端里用什么语言，这次会话里 veriport 都说英文。
     // 报告的语言是项目自己的设置，不受影响。
     command.env(crate::lang::ENV, "en");
+    command.env(crate::events::RUN_ENV, &id);
     command.env("VERIPORT_RUN_SECONDS", seconds.to_string());
     command.env("VERIPORT_RUN_EXIT", &exit);
     command.env("VERIPORT_RUN_LOG", &log);
@@ -1431,9 +1432,10 @@ impl Run {
         self.conversation().is_some()
     }
 
-    /// 这次运行建立或续跑的项目：工作目录本身，或它下面有 `veriport/guard.json` 的子目录，取最近改动的。
+    /// 这次运行做的项目，见 [`crate::owners`]；刚启动还看不出来时为空。
+    /// 要读全部项目的事件日志：一次要问好几个运行时用 [`crate::owners::projects_of_runs`]。
     pub fn project(&self) -> Option<PathBuf> {
-        projects(&self.workdir).into_iter().next()
+        crate::owners::projects_of_runs(&self.workdir).remove(&self.id)
     }
 
     pub fn progress(&self) -> Progress {

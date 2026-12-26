@@ -18,7 +18,7 @@ impl Dashboard {
                     cx.notify();
                 })));
         }
-        let page = div().flex().flex_col().gap_5().child(head);
+        let page = div().flex().flex_col().gap_5().child(head).children(self.removal_outcome(cx));
         if !creating {
             let running = self.runs.iter().filter(|(_, state, ..)| *state == State::Running).count();
             let total = self.runs.len();
@@ -308,7 +308,7 @@ impl Dashboard {
                 this.show_terminal(target.clone(), cx);
                 cx.notify();
             })));
-            if let Some(project) = run.project() {
+            if let Some(project) = self.projects.get(&run.id).cloned() {
                 top = top.child(pill(("open", index), t!("Results", "看结果"), false).on_click(cx.listener(move |this, _, _, cx| {
                     this.dir = project.clone();
                     this.desk.clear();
@@ -316,6 +316,9 @@ impl Dashboard {
                     this.refresh(true);
                     cx.notify();
                 })));
+            }
+            if !running {
+                top = top.child(self.remove_button(run, cx));
             }
             let mut body = div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(top);
             let started = run.started_at.get(..16).unwrap_or(&run.started_at).replace('T', " ");
@@ -354,6 +357,7 @@ impl Dashboard {
             if matches!(state, State::Failed(_) | State::Lost) && !progress.errors.is_empty() {
                 body = body.child(note(progress.errors.clone(), RED));
             }
+            body = body.children(self.removal_card(run, cx));
             list = list.child(line(first).child(body));
             first = false;
         }

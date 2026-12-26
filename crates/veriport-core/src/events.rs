@@ -16,6 +16,8 @@ use crate::eval::Layer;
 use crate::project::Project;
 
 pub const EVENTS: &str = "veriport/events.jsonl";
+/// 启动器交给一次运行的编号，这次运行里的每条 veriport 命令都继承它。
+pub const RUN_ENV: &str = "VERIPORT_RUN_ID";
 /// hook 放行一条 veriport 命令时留下的记号：是哪个角色在运行。命令行据此给事件署名。
 pub const ACTOR_MARK: &str = "veriport/.actor";
 /// 记号的有效期。命令在 hook 放行后立刻启动，几秒足够；过期的记号不能套到后来的命令上。
@@ -127,6 +129,9 @@ pub struct Event {
     pub iteration: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eval: Option<EvalBrief>,
+    /// 哪一次运行里发生的（运行编号）；研究者自己在终端或界面里做的为空。删除任务时靠它认出任务做的是哪个项目。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub run: String,
 }
 
 impl Event {
@@ -198,6 +203,7 @@ pub fn current_actor(project: &Project) -> String {
 
 /// 追加一条事件。时间和迭代轮数自动填写。
 pub fn append(project: &Project, mut event: Event) -> Result<()> {
+    event.run = std::env::var(RUN_ENV).unwrap_or_default();
     event.time = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     // 里程碑分支里发生的事记进主项目的日志：研究者只看一条时间线。
     let home = crate::branches::home(project);

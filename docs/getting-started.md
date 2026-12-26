@@ -324,7 +324,7 @@ veriport-ui ~/ports --launch     # the desktop app
 veriport -C ~/ports web          # or in the browser (Linux, WSL, macOS)
 ```
 
-On desktop, Setup and Models handle installation and configuration. Start, watch, stop and resume tasks on Tasks. Open Agent activity to review each role’s log and respond to command requests. Overview and Timeline show project results and events; History shows the saved versions. Use the button at the bottom left to switch languages.
+On desktop, Setup and Models handle installation and configuration. Start, watch, stop and resume tasks on Tasks. *Delete…* next to a finished task shows what it left behind; what you choose goes to the trash, or only the build cache is deleted. Open Agent activity to review each role’s log and respond to command requests. Overview and Timeline show project results and events; History shows the saved versions. Use the button at the bottom left to switch languages.
 
 ### 5.4 Or inside interactive Claude Code
 

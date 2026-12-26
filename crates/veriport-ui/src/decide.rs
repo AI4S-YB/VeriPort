@@ -59,7 +59,7 @@ impl Dashboard {
     /// 当前项目正在进行的运行。
     pub fn live_run(&self) -> Option<&Run> {
         let here = self.dir.canonicalize().ok();
-        self.runs.iter().find(|(run, state, ..)| *state == State::Running && run.project().and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| Some(dir) == here)).map(|(run, ..)| run)
+        self.runs.iter().find(|(run, state, ..)| *state == State::Running && self.projects.get(&run.id).and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| Some(dir) == here)).map(|(run, ..)| run)
     }
 
     pub fn read_decisions(&mut self) {
