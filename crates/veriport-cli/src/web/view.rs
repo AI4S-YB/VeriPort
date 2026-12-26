@@ -12,7 +12,7 @@ use veriport_core::launch::{self, Detection, Progress, Run, State, Tool};
 use veriport_core::prefs::{self, short_path};
 use veriport_core::report::{layer_note, percent, ratio, Summary, Verdict};
 use veriport_core::setup::{self, Job};
-use veriport_core::{lang, owners, t, tf, tidy};
+use veriport_core::{lang, owners, retro, t, tf, tidy};
 
 use super::app::{wsl, App};
 
@@ -59,7 +59,7 @@ pub fn state(app: &App) -> Value {
         "testing": app.testing,
         "tested": app.tested.as_ref().map(outcome),
         "job": app.job.as_ref().map(|job| self::job(job)),
-        "runs": app.runs.iter().map(|one| run(one, app.projects.contains_key(&one.0.id))).collect::<Vec<_>>(),
+        "runs": app.runs.iter().map(|one| run(one, app.projects.contains_key(&one.0.id), app.rounds.get(&one.0.id).copied().unwrap_or(1))).collect::<Vec<_>>(),
         "desk": {
             "items": app.items.iter().map(item).collect::<Vec<_>>(),
             "draft": app.draft.as_ref().map(draft),
@@ -158,8 +158,13 @@ fn job(job: &Job) -> Value {
 }
 
 /// `has_project`：看得出它做的是哪个项目，可以“看结果”。
-fn run((run, state, progress): &(Run, State, Progress), has_project: bool) -> Value {
+fn run((run, state, progress): &(Run, State, Progress), has_project: bool, round: usize) -> Value {
     let running = *state == State::Running;
+    // 这一轮的总结，和下一轮的建议。
+    let review = (!running).then(|| retro::Retro::of(run)).flatten().map(|retro| {
+        json!({"ready": retro.ready(), "at": retro.at, "model": retro.model, "summary": retro.summary, "lessons": retro.lessons, "direction": retro.direction.label(),
+            "why": retro.why, "prompt": retro.prompt, "later": retro.later, "problem": retro.problem})
+    });
     let color = match state {
         State::Running => "blue",
         State::Finished => "green",
@@ -195,6 +200,10 @@ fn run((run, state, progress): &(Run, State, Progress), has_project: bool) -> Va
             let brief = run.brief().unwrap_or_default();
             json!({"text": brief.reports.last().map(|report| &report.text), "at": brief.reports.last().map(|report| &report.at), "problem": brief.problem})
         }),
+        "round": round,
+        "review": review,
+        "reviewing": !running && retro::writing(run),
+        "reviewProblem": retro::problem(run),
         "agent": run.config.agent,
         "models": models(&run.config),
         "crew": run.crew(),

@@ -41,7 +41,7 @@ function patch(old, next) {
   for (const { name } of [...old.attributes]) if (!next.hasAttribute(name)) old.removeAttribute(name);
   for (const { name, value } of [...next.attributes]) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
   for (const name of EVENTS) old[name] = next[name];
-  if (old.nodeName === "INPUT" && old.value !== next.value) old.value = next.value;
+  if (["INPUT", "TEXTAREA"].includes(old.nodeName) && old.value !== next.value) old.value = next.value;
   if (old.hasAttribute("data-keep")) return;
   const [before, after] = [[...old.childNodes], [...next.childNodes]];
   after.forEach((child, at) => (before[at] ? patch(before[at], child) : old.append(child)));
@@ -103,6 +103,7 @@ const ui = {
   group: "", actor: "", newest: false, open: new Set(),
   folders: null,
   back: null, returned: null, remove: null, removed: null,
+  after: null,
 };
 let token = localStorage.getItem("veriport-token") || "";
 
@@ -150,7 +151,7 @@ function accept(state) {
   if (!before || before.workdir !== S.workdir) {
     ui.request = S.config.request;
     if (!before) Object.assign(ui, { mode: S.config.permission_mode, hours: S.config.max_hours, confirm: S.config.confirm_contract, parallel: S.config.parallel, name: S.desk.researcher });
-    Object.assign(ui, { target: null, pick: null, reading: null, outcome: null, remove: null });
+    Object.assign(ui, { target: null, pick: null, reading: null, outcome: null, remove: null, after: null });
   } else if (before.dir !== S.dir) {
     Object.assign(ui, { pick: null, reading: null, outcome: null, open: new Set() });
   }
@@ -492,9 +493,45 @@ const wholeFromOne = (text) => /^[1-9]\d{0,3}$/.test(String(text).trim());
 async function start() {
   if (ui.busy) return;
   set({ busy: "start" });
-  const id = await act("start", { request: ui.request, permissionMode: ui.mode, maxHours: ui.hours, confirmContract: ui.confirm, parallel: Number(ui.parallel) });
+  const id = await act("start", { request: ui.request, permissionMode: ui.mode, maxHours: ui.hours, confirmContract: ui.confirm, parallel: Number(ui.parallel), after: ui.after?.id || "" });
   ui.busy = "";
-  if (id) { ui.target = id; go("terminal"); } else render();
+  if (id) { ui.after = null; ui.target = id; go("terminal"); } else render();
+}
+
+/** The request is one paragraph, but the one suggested for a next round is too long for a single line. */
+function requestInput() {
+  const hint = T("One sentence, e.g. rewrite fastx_trimmer in Rust", "一句话，例如：用 Rust 重写 fastx_trimmer");
+  const width = [...(ui.request || "")].reduce((sum, letter) => sum + (letter.charCodeAt(0) > 255 ? 2 : 1), 0);
+  return h("textarea.large", { rows: String(Math.min(8, Math.max(1, Math.ceil(width / 72)))), spellcheck: "false", placeholder: hint, "aria-label": hint, value: ui.request ?? "",
+    onkeydown: (event) => event.key === "Enter" && !event.isComposing && event.preventDefault(),
+    oninput: (event) => set({ request: event.target.value.replace(/\s*\n\s*/g, " ") }) });
+}
+
+/** Start the next round from a run: fill in the suggested request, which the user can still change. */
+function nextRound(run) {
+  set({ after: { id: run.id, round: run.round + 1 }, request: run.review?.prompt || run.request });
+  document.querySelector("textarea.large")?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+/** What came of a round that has ended, and what to do next. */
+function reviewCard(run) {
+  if (run.running) return null;
+  if (run.reviewing) return h("div.muted", T("Writing the review of this round; this takes a few minutes…", "正在写这一轮的总结，要几分钟…"));
+  const review = run.review;
+  const failed = review?.problem && h("div.note.amber", T(`The review could not be written: ${review.problem}`, `总结没有写成：${review.problem}`));
+  if (!review?.ready) return failed || null;
+  const list = (name, items) => items.length > 0 && h("div", h("div.strong", name), h("ul", items.map((item) => h("li", item))));
+  return h("div.review.col.close",
+    h("div", review.summary),
+    list(T("Learned", "经验"), review.lessons),
+    h("div", h("span.strong", T(`Next round: ${review.direction}. `, `下一轮：${review.direction}。`)), review.why),
+    h("div.suggested", review.prompt),
+    list(T("Left for later rounds", "留给后面几轮"), review.later),
+    failed,
+    h("div.row.wrap", primary(T("Use this request for the next round", "用这个任务做下一轮"), () => nextRound(run)),
+      pill(T("Copy", "复制"), () => copy(review.prompt)),
+      !run.reviewProblem && pill(T("Write it again", "重新总结"), () => act("review", { run: run.id })),
+      h("span.muted", T(`Written by ${review.model} from the log, ${review.at}. It does not count toward the verdict.`, `${review.model} 根据记录写成，${review.at}。不影响结论。`))));
 }
 
 function startCard() {
@@ -503,7 +540,11 @@ function startCard() {
   if (!wholeFromOne(ui.parallel)) problems.push(T("milestones at the same time: write a whole number from 1 up", "同时做几个里程碑：写一个不小于 1 的整数"));
   const mode = (value, name, what, color) => h("button.mode", { class: ui.mode === value ? "on" : "", "aria-pressed": String(ui.mode === value), onclick: () => set({ mode: value }) }, h("span.strong", name), h("span.note", { class: ui.mode === value ? color : "" }, what));
   return h("div.card.big",
-    textInput("request", T("One sentence, e.g. rewrite fastx_trimmer in Rust", "一句话，例如：用 Rust 重写 fastx_trimmer"), { class: "large" }),
+    ui.after && h("div.row.next", h("div.grow",
+      h("div.strong", T(`Round ${ui.after.round}`, `第 ${ui.after.round} 轮`)),
+      h("div.muted", T("Continues the task below. The new supervisor gets a handoff: how far it got, what was learned, what is still open. Change the request as you like.", "接着之前的任务做。新的监督者会收到一份交接：上一轮做到哪里、学到了什么、还有什么没解决。任务可以随意改。"))),
+      pill(T("Start from scratch instead", "不接了，从头开始"), () => set({ after: null }))),
+    requestInput(),
     field(T("Directory", "工作目录"), h("div.row", h("span.mono.cut", S.workdirShort), pill(T("Choose…", "选择…"), () => openFolders(S.workdir))),
       S.workdirSlow && h("div.note.amber", T("This is on the Windows disk, which is several times slower from WSL. A directory under ~ is better.", "这个目录在 Windows 磁盘上，从 WSL 里读写会慢好几倍。放在 ~ 下面更好。"))),
     field(T("Models", "模型"), h("div.row", modelsLine(S.models), pill(T("Change", "更改"), () => go("models")))),
@@ -580,14 +621,17 @@ function removeCard({ id, plan, chosen, working }) {
 function runsCard() {
   return h("div.col.close", h("h2", T("Runs in this directory", "这个目录里的运行")),
     h("div.panel", S.runs.map((run) => h("div.line", { "data-key": run.id }, h("div.grow.col.close",
-      h("div.row.small", badge(run.label, run.color), h("span.grow.cut.strong", run.request), h("span.muted", run.elapsed),
+      h("div.row.small", badge(run.label, run.color), run.round > 1 && badge(T(`Round ${run.round}`, `第 ${run.round} 轮`), "blue"), h("span.grow.cut.strong", run.request), h("span.muted", run.elapsed),
         run.running && stop(run.id),
         pill(run.running ? T("Watch", "看进展") : T("Log", "看记录"), () => { ui.target = run.id; go("terminal"); }),
         run.project && pill(T("Results", "看结果"), async () => { if (await act("project", { run: run.id })) go("overview"); }),
+        !run.running && !run.review?.ready && !run.reviewing && !run.reviewProblem && pill(T("Review", "总结"), () => act("review", { run: run.id })),
+        !run.running && !run.review?.ready && pill(T("Next round", "下一轮"), () => nextRound(run)),
         !run.running && pill(T("Delete…", "删除…"), () => askRemove(run.id))),
       run.recent.map((step) => h("div.row.small", step.who && chip(step.who), h("span.grow.cut.muted", step.text))),
       run.result && h("div.muted", run.result),
       run.errors && h("div.note.red", { style: "white-space:pre-wrap" }, run.errors),
+      reviewCard(run),
       ui.remove?.id === run.id && removeCard(ui.remove))))));
 }
 

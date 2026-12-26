@@ -89,6 +89,18 @@ During a run, a separate model call reads the run's log about every 10 minutes a
 - It needs the model gateway. With the agent's own sign-in there is no interface to call directly.
 - The reports are for people only. They are not part of the acceptance report and do not affect the verdict; `veriport report` decides that.
 
+## When a round falls short: review it, then start the next
+
+When a run ends without meeting its contract (time limit, stopped, an error, or it stopped by itself halfway), VeriPort writes a review of the round: what happened, where the time went, what was learned, and how to go on: keep going, do a smaller part first, or decide a few things yourself first. It includes a request you can use as it is. The review appears under the task on the Tasks page (the Run page on the web); on the command line, use `veriport runs review <id>`.
+
+"Use this request for the next round" fills in the start page. Change the request if you like; nothing starts until you press Start. On the command line it is `veriport launch --after <id>`; without `--request` it uses the request from the review. The new supervisor first reads a handoff, `<id>.handoff.md`: how far the last round got, the open differences, what is waiting for you, the lessons from the review, and an outline of the rounds before that.
+
+- **Same scope**, or the contract is not approved yet: the work continues in the same project.
+- **Different scope** and the old contract is approved: a new project is created beside the old one. It takes over the profile, the reference software, the probe inputs and the code that is still useful; the old project stays as it is. Only what is ported gets smaller, not the acceptance criteria. The code has to pass the new project's checks again, and decisions you made in the old project have to be made again.
+- This is not the same as Resume. Resume goes on in the original conversation and suits a run that was interrupted. The next round is a new conversation that has only the handoff, and suits a change of approach.
+
+A review costs one call to the supervisor's model. It is not written automatically for runs under 10 minutes, runs that met the contract or stopped at the first gate, or when progress reports are off; in those cases press Review yourself. It is written by a model from the log, is not part of the acceptance report and does not affect the verdict. With the agent's own sign-in there is no review, but you can still start a next round; its handoff has only the facts computed by the program.
+
 ## Trial run and real run
 
 pi has no mode that asks before acting, so the two permission modes mean this:
@@ -112,6 +124,8 @@ In `<working directory>/.veriport-runs/`:
 |---|---|
 | `<id>.jsonl` | pi's JSON event stream, without the token-by-token updates |
 | `<id>.brief.json` | the progress reports |
+| `<id>.retro.json` | the review of this round |
+| `<id>.handoff.md` | the handoff this round received from the one before |
 | `<id>.err`, `<id>.exit` | Error output and the exit code |
 | `pi-sessions/` | pi's own session files: the supervisor's and one per role agent call |
 | `pi-config/` | The pi configuration directory of gateway runs |

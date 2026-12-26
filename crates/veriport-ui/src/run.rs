@@ -14,6 +14,7 @@ impl Dashboard {
             head = head.child(pill("toggle-create", if creating { t!("Back to tasks", "返回任务列表") } else { t!("New task", "新建任务") }, !creating)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.new_task = !creating;
+                    this.config.after.clear();
                     this.notice.clear();
                     cx.notify();
                 })));
@@ -169,6 +170,7 @@ impl Dashboard {
         card()
             .p_5()
             .gap_4()
+            .children(self.round_banner(cx))
             .child(div().text_size(px(16.)).child(self.request_input.clone()))
             .child(field(
                 t!("Directory", "工作目录"),
@@ -234,6 +236,7 @@ impl Dashboard {
         let detection = self.detection.clone().unwrap_or_default();
         match launch::start(&self.workdir, &self.config, &detection) {
             Ok(run) => {
+                self.config.after.clear();
                 self.notice.clear();
                 self.new_task = false;
                 self.task_filter = None;
@@ -297,6 +300,7 @@ impl Dashboard {
                 .child(if running && self.terminal.target.as_ref() == Some(&target) && self.terminal.needs_attention(cx) {
                     badge(t!("Review", "待确认"), AMBER)
                 } else { badge(state.label(), run_color(*state)) })
+                .children(Some(self.reviews.round(&run.id)).filter(|round| *round > 1).map(|round| badge(tf!("Round {round}", "第 {round} 轮"), BLUE)))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(run.config.request.clone()))
                 .child(muted(run.elapsed_text()).flex_none());
             if running {
@@ -315,7 +319,7 @@ impl Dashboard {
                 })));
             }
             if !running {
-                top = top.child(self.remove_button(run, cx));
+                top = top.children(self.review_buttons(run, cx)).child(self.remove_button(run, cx));
             }
             let mut body = div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(top);
             let started = run.started_at.get(..16).unwrap_or(&run.started_at).replace('T', " ");
@@ -353,6 +357,9 @@ impl Dashboard {
             }
             if matches!(state, State::Failed(_) | State::Lost) && !progress.errors.is_empty() {
                 body = body.child(note(progress.errors.clone(), RED));
+            }
+            if !running {
+                body = body.children(self.review_card(run, cx));
             }
             body = body.children(self.removal_card(run, cx));
             list = list.child(line(first).child(body));

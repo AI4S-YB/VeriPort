@@ -20,7 +20,7 @@ use veriport_core::report::{self, status_label, Summary, Verdict};
 use veriport_core::worth::{self, Gate};
 use veriport_core::lang::Lang;
 use veriport_core::{t, tf};
-use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, launch, lock, owners, refissue, shadow, steady, template, tidy, Project};
+use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, launch, lock, owners, refissue, retro, shadow, steady, template, tidy, Project};
 
 #[derive(Parser)]
 #[command(name = "veriport", version, about = "Verifiably rewrite existing scientific software in Rust")]
@@ -107,9 +107,12 @@ enum Command {
     Narrate,
     /// Launch a port: headless Claude Code loads the plugin, starts from /veriport:port and runs in the background. -C is the working directory
     Launch {
-        /// One sentence, e.g. "rewrite fastx_trimmer in Rust"
-        #[arg(long)]
-        request: String,
+        /// One sentence, e.g. "rewrite fastx_trimmer in Rust". With --after it may be left out: the request suggested by that run's review is used
+        #[arg(long, required_unless_present = "after")]
+        request: Option<String>,
+        /// Start the next round of a run that ended without meeting its contract: the new supervisor gets a handoff with its facts and its review (see runs review)
+        #[arg(long, value_name = "RUN")]
+        after: Option<String>,
         /// The agent that does the work: pi (default, https://pi.dev) or claude (Claude Code)
         #[arg(long, default_value = launch::AGENTS[0])]
         agent: String,
@@ -462,6 +465,13 @@ enum RunsCommand {
     Stop { id: String },
     /// Say something to the supervisor of a running pi run; it reads it after its current step
     Say { id: String, text: String },
+    /// Review a run that has ended: what happened, what was learned, and a request for the next round. Written once automatically when a run of 10 minutes or more ends without meeting its contract; otherwise this asks the supervisor's model once
+    Review {
+        id: String,
+        /// Write it again even if there is one
+        #[arg(long)]
+        again: bool,
+    },
     /// Delete a task that is no longer running: its record goes to the trash, and with --project its folders too
     Delete {
         id: String,
@@ -526,7 +536,33 @@ fn print_leftovers(plan: &tidy::Plan) {
     }
 }
 
-fn print_run(run: &launch::Run, project: Option<&PathBuf>) {
+fn find_run(runs: &[launch::Run], id: &str) -> Result<launch::Run> {
+    runs.iter().find(|run| run.id == id).cloned().with_context(|| tf!("no run with id {id}", "没有编号为 {id} 的运行"))
+}
+
+/// 一轮的总结和下一轮的建议。
+fn print_review(run: &launch::Run, retro: &retro::Retro, dir: &Path) {
+    println!("{}", tf!("{} after {} ({})", "{}，用了 {}（{}）", retro::ending(run), run.elapsed_text(), run.config.request));
+    println!("{}", retro.summary);
+    let list = |title: &str, items: &[String]| {
+        if !items.is_empty() {
+            println!("\n{title}");
+            items.iter().for_each(|item| println!("  - {item}"));
+        }
+    };
+    list(t!("Learned", "经验"), &retro.lessons);
+    println!("\n{}", tf!("Next round: {}", "下一轮：{}", retro.direction.label()));
+    println!("  {}", retro.why);
+    println!("\n{}\n  {}", t!("Suggested request", "建议的任务"), retro.prompt);
+    list(t!("Left for later rounds", "留给后面几轮"), &retro.later);
+    println!("\n{}", tf!(
+        "Written by {} from the log; it does not count toward any verdict. To start the next round with this request (add --request to change it, and the options you used before):\n  veriport -C {} launch --after {} --model {} --permission-mode {}",
+        "由 {} 根据记录写成，不影响任何结论。用这个任务开始下一轮（想改任务就加 --request，其他选项照上次的加）：\n  veriport -C {} launch --after {} --model {} --permission-mode {}",
+        retro.model, dir.display(), run.id, run.config.model, run.config.permission_mode
+    ));
+}
+
+fn print_run(run: &launch::Run, project: Option<&PathBuf>, round: usize) {
     let state = run.state();
     let elapsed = run.elapsed_text();
     let model = if run.config.model.is_empty() { t!("default model", "默认模型") } else { &run.config.model };
@@ -539,6 +575,13 @@ fn print_run(run: &launch::Run, project: Option<&PathBuf>) {
         if !brief.problem.is_empty() {
             println!("{}", tf!("    the last progress report failed: {}", "    最近一次进度汇报没有做成：{}", brief.problem));
         }
+    }
+    if round > 1 {
+        println!("{}", tf!("    round {round}, continues {}", "    第 {round} 轮，接着 {}", run.config.after));
+    }
+    if let Some(retro) = retro::Retro::of(run).filter(retro::Retro::ready) {
+        println!("{}", tf!("    next round ({}): {}", "    下一轮（{}）：{}", retro.direction.label(), retro.prompt));
+        println!("{}", tf!("    whole review: veriport runs review {}", "    完整的总结：veriport runs review {}", run.id));
     }
     let progress = run.progress();
     for line in &progress.recent {
@@ -892,10 +935,19 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             veriport_core::narrate::run(serde_json::from_str(&job)?)?;
             Ok(ExitCode::SUCCESS)
         })(),
-        Command::Launch { request, agent, model, subagent_model, role_models, summary_model, thinking, context, max_output, gateway, own_login, permission_mode, max_hours, confirm_contract, parallel } => (|| {
+        Command::Launch { request, after, agent, model, subagent_model, role_models, summary_model, thinking, context, max_output, gateway, own_login, permission_mode, max_hours, confirm_contract, parallel } => (|| {
+            let after = after.clone().unwrap_or_default();
+            let request = match request {
+                Some(request) => request.clone(),
+                None => {
+                    let previous = find_run(&launch::list(dir), &after)?;
+                    retro::Retro::of(&previous).filter(retro::Retro::ready).map(|retro| retro.prompt).with_context(|| tf!("{after} has no review yet: run veriport runs review {after}, or give --request", "{after} 还没有总结：先运行 veriport runs review {after}，或者用 --request 写明任务"))?
+                }
+            };
             let mut config = launch::Config {
                 agent: agent.clone(),
-                request: request.clone(),
+                request,
+                after,
                 model: model.clone(),
                 subagent_model: subagent_model.clone(),
                 role_models: role_models.iter().cloned().collect(),
@@ -914,6 +966,9 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             println!("{}", tf!("Started {} (process {}), running in the background", "已启动 {}（进程 {}），在后台运行", run.id, run.pid));
             for model in config.models_used().into_iter().filter(|_| config.tunable()) {
                 println!("{model}: {}", config.effective(&detection, model).text());
+            }
+            if !config.after.is_empty() {
+                println!("{}", tf!("Round {}: {}", "第 {} 轮：{}", retro::round(&launch::list(dir), &run), config.request));
             }
             println!("{}", tf!("Step-by-step log: {}", "逐条记录：{}", run.log.display()));
             println!("{}", tf!("View: veriport -C {} runs  Stop: veriport -C {} runs stop {}", "查看：veriport -C {} runs　停止：veriport -C {} runs stop {}", dir.display(), dir.display(), run.id));
@@ -934,7 +989,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                 None if runs.is_empty() => println!("{}", t!("No runs have been started from this directory yet (veriport launch)", "这个目录下还没有启动过运行（veriport launch）")),
                 None => {
                     let projects = owners::projects_of_runs(dir);
-                    runs.iter().for_each(|run| print_run(run, projects.get(&run.id)));
+                    runs.iter().for_each(|run| print_run(run, projects.get(&run.id), retro::round(&runs, run)));
                 }
                 Some(RunsCommand::Stop { id }) => {
                     let Some(run) = runs.iter().find(|run| &run.id == id) else {
@@ -949,6 +1004,17 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                     };
                     run.tell(text)?;
                     println!("{}", t!("Sent. The supervisor reads it after its current step.", "已发送。监督者做完当前这一步后会看到。"));
+                }
+                Some(RunsCommand::Review { id, again }) => {
+                    let run = find_run(&runs, id)?;
+                    let retro = match retro::Retro::of(&run).filter(|retro| retro.ready() && !again) {
+                        Some(retro) => retro,
+                        None => {
+                            println!("{}", tf!("Asking {} once; this can take a few minutes…", "正在问一次 {}，可能要几分钟…", run.config.model));
+                            retro::write(&run)?
+                        }
+                    };
+                    print_review(&run, &retro, dir);
                 }
                 Some(RunsCommand::Delete { id, dry_run: true, .. }) => print_leftovers(&tidy::plan(dir, id)?),
                 Some(RunsCommand::Delete { id, projects, .. }) => {

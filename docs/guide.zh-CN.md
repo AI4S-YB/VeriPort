@@ -85,6 +85,8 @@ veriport -C <目录> web              # 在浏览器里打开同样的界面（L
 | `veriport doctor` | 检测 Claude Code、veriport、插件目录、模型网关和可用的模型 |
 | `veriport launch --request "…" --model … [--permission-mode …] [--max-hours N]` | 启动一次移植：无头的 Claude Code 加载插件，在后台从 `/veriport:port` 开始；`-C` 是工作目录 |
 | `veriport runs` / `veriport runs stop <编号>` | 列出从这个工作目录启动的运行和它们最近在做什么；停止其中一个 |
+| `veriport runs review <编号> [--again]` | 看这一轮的总结：怎么了、学到了什么、下一轮建议的任务；还没有就让监督者的模型写一份，`--again` 重写 |
+| `veriport launch --after <编号> [--request "…"]` | 带着上一轮的交接做下一轮；不写 `--request` 就用总结里建议的任务 |
 | `veriport runs delete <编号> [--project <目录>]… [--dry-run]` | 删除一个已经结束的任务：记录和会话移到废纸篓；点名的项目连同对照副本和里程碑分支一起移走。`--dry-run` 只列出它留下了什么、各占多大。只能由研究者运行 |
 | `veriport runs clean <编号>` | 清掉这个任务的项目里的构建缓存（`target/`），直接删除，重新编译就有 |
 | `veriport worth` | 第一道关口：值不值得重写。显示评估和关口状态，应当停下时返回非零 |
@@ -155,6 +157,10 @@ veriport-ui ~/ports            # 同样的事在界面里做；目录下已有�
 不想用的模型可以排除：在配置目录（默认 `~/.config/veriport/`，或 `VERIPORT_HOME`）的 `launch.json` 里写 `{"blocked_models": ["deepseek-v4-pro"]}`，或者设环境变量 `VERIPORT_BLOCKED_MODELS`。被排除的模型在列表里显示为灰色，命令行和界面都启动不了它。
 
 `launch` 和 `runs` 会花模型额度，只能由你本人运行：hook 不让任何 Agent 调用它们。
+
+### 一轮没做完，接着做下一轮
+
+没有达标就结束的运行，会有一份总结和一句建议的任务，下一轮带着交接开始。见 [pi 的说明](pi.zh-CN.md#一轮没做完总结再做下一轮)，用 Claude Code 时也一样。
 
 ### 删除任务、清理文件夹
 

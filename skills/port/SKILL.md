@@ -21,6 +21,22 @@ Talk to the user in the language of their request. The tool prints English; `val
 3. Otherwise create `<reference-software-name>-rs/` under the current directory and run `veriport -C <dir> init --request "<the user's exact words>"`. From then on all work happens inside this directory.
 4. Look at `veriport/evaluator.yaml`. Empty `public_keys` and `remote` mean the independent evaluation environment is not configured yet: tell the user that they need to run `veriport keygen` on the evaluator and put the public key and address into this file (it is locked together with the contract, so it must be filled in before approval), then carry on with the work that does not depend on it. Without an independent evaluation environment you can advance until local evaluation passes completely, but the report will not give "meets the contract".
 
+### A further round
+
+When the request ends with a bracketed note from VeriPort that names a handoff file, this is the next round of an earlier attempt that did not meet its contract. The note is not part of the user's words: leave it out of `init --request`. Read the file before anything else. Its facts come from the tool; its review was written by a model from the log, so check a statement before you build on it. The request decides what this round does; the handoff only says what is already known.
+
+First decide which project to work in:
+
+- **The request asks for the same scope as the previous project's contract, or that contract is not approved yet:** continue in the project directory the handoff names, as in step 2 above. If the request changes the scope of a contract that is not approved yet, have the spec-writer revise the draft first.
+- **The request asks for a different scope and the previous contract is approved:** an approved contract cannot be changed. Create a new project beside the old one, `<reference-software-name>-rs-r<round>/`, and leave the old one as it is. Then take over what still holds, instead of finding it out again:
+  - Run `veriport -C <old project> corpus export`, so that the validator can import the old project's probe inputs into the new one. If it fails, go on without them.
+  - Name the old `veriport/profile.md` and `references/` in the profiler's task. It confirms the version, reuses the measurements that still hold, and records `veriport worth set` itself.
+  - Name the old contract and `specs/` in the spec-writer's task. Only what is ported gets smaller. Thresholds, independent evaluation, holdout data and the cross-check stay as strict as they were; the lower bounds on thickness follow the size of the new scope. The first milestone must already let the user run something useful on real data.
+  - The implementer may start from the old `src/` where it covers the new scope; name that directory in its task. Old code counts for nothing until it passes the checks of this project. The agent of the second implementation is not told about it.
+  - The researcher's decisions in the old project do not carry over. Put the questions that matter for this scope into the new `decisions/queue.md`.
+
+In both cases, put the lessons and notes that concern a role into that role's task, do not repeat an approach the handoff says failed without a reason to expect a different result, and write a first ledger entry: which round this is, what was taken over, what is done differently.
+
 ## 1. Profile
 
 Call `veriport:profiler`. It obtains and builds the reference software and fills in `veriport/profile.md`; the nondeterminism probes in it (repeated runs, a different thread count, a different random seed) must actually have been run.

@@ -433,6 +433,12 @@ impl Dashboard {
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(run.config.request.clone()))
                 .children(running.then(|| self.quiet(run)).flatten())
                 .child(muted(run.elapsed_text()).flex_none())
+                .children((!running && self.reviews.ready(&run.id)).then(|| {
+                    pill("term-review", t!("Review and next round", "总结与下一轮"), false).on_click(cx.listener(|this, _, _, cx| {
+                        this.new_task = false;
+                        this.go(Tab::Launch, cx);
+                    }))
+                }))
                 .children((!running && run.resumable()).then(|| self.resume_button(run, cx)))
                 .children((running && self.terminal.screen.is_some()).then(|| {
                     segmented([("role-view", false, t!("Role activity", "角色活动")), ("term-view", true, t!("Live terminal", "实时终端"))].map(|(id, raw, label)| {

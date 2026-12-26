@@ -2,7 +2,7 @@
 //!
 //! 干活的 Agent（pi 或 Claude Code）只管派工和交接，不为汇报花回合，也不占它的上下文。
 //! 启动器另起一个 `veriport narrate` 进程，它只读运行记录，隔一段时间把新增的活动交给模型，
-//! 写下一到三句话；运行结束时再写最后一次。
+//! 写下一到三句话；运行结束时再写最后一次。没有达标的，接着写这一轮的总结（[`crate::retro`]）。
 //!
 //! 汇报只给人看：不进报告，不影响结论，也不交回给 Agent。它出错不影响运行。
 
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::launch::{self, Run, State};
 use crate::project::Project;
+use crate::retro;
 use crate::transcript::{Entry, Follower, Kind};
 
 /// 启动器把任务放在这个环境变量里交给 `veriport narrate`。
@@ -74,9 +75,23 @@ impl Brief {
     }
 }
 
-/// `veriport narrate`：跟着一次运行汇报，直到它结束。
+/// `veriport narrate`：跟着一次运行汇报，直到它结束；没有达标就再写一份总结。
 pub fn run(job: Job) -> Result<()> {
     let run: Run = serde_json::from_str(&fs::read_to_string(&job.run).with_context(|| job.run.display().to_string())?)?;
+    let reported = follow(&job, &run);
+    // 最后一次汇报没做成不妨碍写总结；任务已经删掉就什么都不留。
+    if job.run.exists() && retro::due(&run) {
+        for attempt in 1..=LAST_TRIES {
+            if retro::write(&run).is_ok() || attempt == LAST_TRIES || !job.run.exists() {
+                break;
+            }
+            std::thread::sleep(RETRY.min(Duration::from_secs(job.every_seconds.max(1))));
+        }
+    }
+    reported
+}
+
+fn follow(job: &Job, run: &Run) -> Result<()> {
     let path = run.brief_path();
     let every = Duration::from_secs(job.every_seconds.max(1));
     let mut brief = Brief { model: job.model.clone(), ..Brief::default() };
@@ -92,7 +107,7 @@ pub fn run(job: Job) -> Result<()> {
             std::thread::sleep(Duration::from_secs(1).min(every));
             continue;
         }
-        pending.extend(reader.read(&run));
+        pending.extend(reader.read(run));
         // 没有新的活动就没有可说的，不花这次调用。
         if pending.is_empty() {
             if over {
@@ -102,7 +117,7 @@ pub fn run(job: Job) -> Result<()> {
             continue;
         }
         let previous = brief.reports.last().map(|report| report.text.clone()).unwrap_or_default();
-        match launch::ask(&run.config.gateway, &job.model, &instructions(), &material(&run, state, &previous, &pending)) {
+        match launch::ask(&run.config.gateway, &job.model, &instructions(), &material(run, state, &previous, &pending), 4000, 180) {
             Ok(answer) => {
                 brief.input_tokens += answer.input_tokens;
                 brief.output_tokens += answer.output_tokens;
@@ -136,12 +151,12 @@ pub fn run(job: Job) -> Result<()> {
 
 /// 一次运行的全部记录：主会话的，和 Claude Code 单独存放的各个角色的。
 #[derive(Default)]
-struct Reader {
+pub(crate) struct Reader {
     followers: BTreeMap<PathBuf, Follower>,
 }
 
 impl Reader {
-    fn read(&mut self, run: &Run) -> Vec<Entry> {
+    pub(crate) fn read(&mut self, run: &Run) -> Vec<Entry> {
         let Some(log) = run.transcript() else { return Vec::new() };
         let mut entries = drain(self.followers.entry(log.clone()).or_insert_with(|| Follower::new(&log)));
         if run.session.is_some() {
@@ -168,13 +183,13 @@ fn drain(follower: &mut Follower) -> Vec<Entry> {
     }
 }
 
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() <= max { text } else { text.chars().take(max).collect::<String>() + "…" }
 }
 
 /// 活动记录压成一行一条。太长时先去掉较早的命令，再去掉较早的话。
-fn digest(entries: &[Entry], limit: usize) -> String {
+pub(crate) fn digest(entries: &[Entry], limit: usize) -> String {
     let mut lines: Vec<(bool, String)> = entries
         .iter()
         .map(|entry| {
@@ -233,7 +248,7 @@ fn material(run: &Run, state: State, previous: &str, entries: &[Entry]) -> Strin
 }
 
 /// 进展到哪里由程序算，不让模型从对话里猜。不含留出数据的任何结果。
-fn facts(run: &Run) -> Option<String> {
+pub(crate) fn facts(run: &Run) -> Option<String> {
     let project = Project::discover(&run.project()?).ok()?;
     let summary = crate::report::summarize(&project).ok()?;
     let mut text = format!("verdict: {}\nworth gate: {}\nmilestones passed: {} of {}\n", summary.verdict.label(), summary.gate.label(), summary.milestones_passed, summary.milestones.len());

@@ -15,7 +15,7 @@ use veriport_core::report::{self, Summary};
 use veriport_core::setup::{self, Job};
 use veriport_core::transcript::{Follower, Kind, Line};
 use veriport_core::tty::{Link, Message};
-use veriport_core::{history, owners, prefs, t, tf, tidy, Project};
+use veriport_core::{history, owners, prefs, retro, t, tf, tidy, Project};
 
 /// “运行”页最多列出几次运行。
 const RUNS_SHOWN: usize = 6;
@@ -48,6 +48,8 @@ pub struct App {
     pub choices: Vec<PathBuf>,
     /// 已经跟着换过项目的那次运行，见 [`owners::to_follow`]。
     followed: String,
+    /// 每次运行（按编号）是第几轮，见 [`retro`]。
+    pub rounds: BTreeMap<String, usize>,
     check: Option<CheckReport>,
     pub view: Result<Summary, String>,
     pub events: Vec<Event>,
@@ -128,6 +130,7 @@ impl App {
             projects: BTreeMap::new(),
             choices: Vec::new(),
             followed: String::new(),
+            rounds: BTreeMap::new(),
             check: None,
             view: Err(String::new()),
             events: Vec::new(),
@@ -156,7 +159,9 @@ impl App {
     }
 
     fn refresh(&mut self, full: bool) {
-        self.runs = launch::list(&self.workdir).into_iter().take(RUNS_SHOWN).map(|run| (run.state(), run.progress(), run)).map(|(state, progress, run)| (run, state, progress)).collect();
+        let all = launch::list(&self.workdir);
+        self.rounds = all.iter().map(|run| (run.id.clone(), retro::round(&all, run))).collect();
+        self.runs = all.into_iter().take(RUNS_SHOWN).map(|run| (run.state(), run.progress(), run)).map(|(state, progress, run)| (run, state, progress)).collect();
         self.projects = owners::projects_of_runs(&self.workdir);
         self.choices = owners::choices(&self.workdir);
         if Project::discover(&self.dir).is_err() {
@@ -524,7 +529,7 @@ impl Shared {
         self.app().refresh(true);
     }
 
-    pub fn start(&self, request: &str, permission_mode: &str, max_hours: f64, confirm_contract: bool, parallel: usize) -> Result<String> {
+    pub fn start(&self, request: &str, permission_mode: &str, max_hours: f64, confirm_contract: bool, parallel: usize, after: &str) -> Result<String> {
         let mut app = self.app();
         app.config.request = request.trim().to_string();
         app.config.permission_mode = permission_mode.to_string();
@@ -532,7 +537,9 @@ impl Shared {
         app.config.confirm_contract = confirm_contract;
         app.config.parallel = parallel;
         let found = app.detection.clone().context(t!("still checking this computer", "正在检查这台电脑"))?;
-        let run = launch::start(&app.workdir, &app.config, &found)?;
+        // 接着哪一轮做只对这一次有效，不留在设置里。
+        let config = Config { after: after.to_string(), ..app.config.clone() };
+        let run = launch::start(&app.workdir, &config, &found)?;
         prefs::remember_workdir(&run.workdir);
         drop(app);
         drop(self.refreshed(true));
@@ -556,6 +563,28 @@ impl Shared {
 
     pub fn stop(&self, id: &str) -> Result<()> {
         self.run(id)?.stop()?;
+        drop(self.refreshed(true));
+        Ok(())
+    }
+
+    /// 写这一轮的总结。要问一次模型，放在后台；没写成的原因记在总结里。
+    pub fn review(&self, id: &str) -> Result<()> {
+        let run = self.run(id)?;
+        let problem = retro::problem(&run);
+        if !problem.is_empty() {
+            bail!("{problem}");
+        }
+        let work = std::thread::spawn({
+            let run = run.clone();
+            move || drop(retro::write(&run))
+        });
+        // 等它占住总结再回答，网页马上就能显示“正在写”。
+        for _ in 0..50 {
+            if work.is_finished() || retro::writing(&run) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         drop(self.refreshed(true));
         Ok(())
     }

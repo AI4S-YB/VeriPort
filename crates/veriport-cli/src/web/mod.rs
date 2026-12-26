@@ -329,9 +329,10 @@ impl Site {
                     None | Some(Value::Null) => branches::DEFAULT_PARALLEL,
                     Some(count) => count.as_u64().filter(|count| (1..=9999).contains(count)).context("parallel")? as usize,
                 };
-                said = json!(shared.start(text("request"), text("permissionMode"), hours, body.get("confirmContract").and_then(Value::as_bool).unwrap_or(false), parallel)?);
+                said = json!(shared.start(text("request"), text("permissionMode"), hours, body.get("confirmContract").and_then(Value::as_bool).unwrap_or(false), parallel, text("after"))?);
             }
             "/api/stop" => shared.stop(text("run"))?,
+            "/api/review" => shared.review(text("run"))?,
             "/api/delete" => {
                 let projects = body.get("projects").and_then(Value::as_array).into_iter().flatten().map(|path| path.as_str().map(PathBuf::from).context("projects")).collect::<Result<Vec<_>>>()?;
                 said = json!(shared.delete(text("dir"), text("run"), &projects)?);

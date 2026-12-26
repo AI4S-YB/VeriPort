@@ -546,10 +546,10 @@ pub struct Answer {
 }
 
 /// 问模型一句话，不带工具，不经过任何 Agent。
-pub fn ask(url: &str, model: &str, system: &str, text: &str) -> Result<Answer> {
-    // 会先思考的模型把思考也算在上限里，所以留得比回答本身宽。
-    let body = serde_json::json!({"model": model.trim(), "max_tokens": 4000, "system": system, "messages": [{"role": "user", "content": text}]});
-    let (value, _) = message(url, &body, 180)?;
+/// 会先思考的模型把思考也算在 `max_tokens` 里，要留得比回答本身宽。
+pub fn ask(url: &str, model: &str, system: &str, text: &str, max_tokens: u32, seconds: u32) -> Result<Answer> {
+    let body = serde_json::json!({"model": model.trim(), "max_tokens": max_tokens, "system": system, "messages": [{"role": "user", "content": text}]});
+    let (value, _) = message(url, &body, seconds)?;
     let text = value["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "text").filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n");
     if text.trim().is_empty() {
         bail!("{}", t!("the model answered without any text", "模型的回答里没有文字"));
@@ -643,6 +643,9 @@ pub struct Config {
     pub confirm_contract: bool,
     /// 同时做几个里程碑，至少 1；见 [`crate::branches`]。
     pub parallel: usize,
+    /// 接着哪一次运行做下一轮（运行编号）；空表示从头开始。见 [`crate::retro`]。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub after: String,
 }
 
 impl Default for Config {
@@ -661,6 +664,7 @@ impl Default for Config {
             terminal: false,
             confirm_contract: false,
             parallel: crate::branches::DEFAULT_PARALLEL,
+            after: String::new(),
         }
     }
 }
@@ -776,7 +780,9 @@ pub fn load_config(workdir: &Path) -> Config {
 fn save_config(workdir: &Path, config: &Config) -> Result<()> {
     let dir = workdir.join(RUNS_DIR);
     fs::create_dir_all(&dir)?;
-    fs::write(dir.join("last.json"), serde_json::to_string_pretty(config)? + "\n")?;
+    // 接着哪一轮做只对这一次启动有效，不带到下一个任务。
+    let config = Config { after: String::new(), ..config.clone() };
+    fs::write(dir.join("last.json"), serde_json::to_string_pretty(&config)? + "\n")?;
     Ok(())
 }
 
@@ -994,6 +1000,9 @@ fn launch(workdir: &Path, config: &Config, detection: &Detection, resume: Option
     let id = format!("{}-{}", stamp.format("%Y%m%d-%H%M%S%6f"), slug(&config.model));
     let (log, errors, exit) = (runs.join(format!("{id}.jsonl")), runs.join(format!("{id}.err")), runs.join(format!("{id}.exit")));
 
+    // 新的一轮带着上一轮的交接；接着原来的对话做时不用，它自己都记得。
+    let from_before = if resume.is_none() && !config.after.is_empty() { crate::retro::pass_on(&workdir, &runs, &config.after, &id)? } else { String::new() };
+
     // pi 的角色模型经环境变量交给扩展，不需要改写角色定义。
     let per_role = !with_pi && config.role_models.values().any(|model| !model.is_empty());
     let plugin = if per_role { plugin_with_models(plugin, config, &id)? } else { plugin.clone() };
@@ -1051,12 +1060,12 @@ exit "$status"
     let home = if with_pi && config.via_gateway() { runs.join("pi-config").join(slug(&config.model)) } else { home };
     let mut arguments = vec![if with_pi && resume.is_none() {
         // 入口技能经 --skill 载入，/skill:port 强制使用它。
-        format!("/skill:port {}", config.request.trim())
+        format!("/skill:port {}{from_before}", config.request.trim())
     } else if resume.is_some() {
         t!("Continue the interrupted VeriPort task in this conversation. Check the existing project, veriport/ledger.md and veriport status first. Keep all pending approval and decision requirements.",
            "继续本会话中中断的 VeriPort 任务。先核对已有项目、veriport/ledger.md 和 veriport status，从上次进度接着做，保留所有待审批和待决定事项。").to_string()
     } else {
-        format!("/veriport:port {}", config.request.trim())
+        format!("/veriport:port {}{from_before}", config.request.trim())
     }];
     let text = |path: PathBuf| path.to_string_lossy().into_owned();
     if with_pi {

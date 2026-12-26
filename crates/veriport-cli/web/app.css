@@ -75,8 +75,11 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .field { display: flex; align-items: flex-start; gap: 12px; }
 .field > label { flex: none; width: 96px; padding-top: 6px; color: var(--muted); }
 input:is([type=text], [type=number]), input[type=password] { width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); }
-input.large { padding: 9px 12px; font-size: 16px; }
-input:focus { outline: 2px solid #2563c955; border-color: var(--blue); }
+textarea.large { display: block; width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); font: inherit; font-size: 16px; line-height: 1.5; resize: none; field-sizing: content; }
+.next, .review { padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.review ul { margin: 2px 0 0; padding-left: 18px; }
+.suggested { padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); }
+input:focus, textarea:focus { outline: 2px solid #2563c955; border-color: var(--blue); }
 .avatar { flex: none; display: inline-flex; border-radius: 6px; }
 .avatar svg, .logo svg, .nav svg { display: block; }
 .chip { flex: none; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; }

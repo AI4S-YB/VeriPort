@@ -16,6 +16,7 @@ mod decide;
 mod history;
 mod input;
 mod models;
+mod retro;
 mod run;
 mod screen;
 mod setup;
@@ -120,6 +121,7 @@ struct Dashboard {
     desk: decide::Desk,
     past: history::Past,
     removal: tidy::Removal,
+    reviews: retro::Reviews,
     /// 上一次点“启动”或“停止”的结果。
     notice: String,
     check: Option<CheckReport>,
@@ -218,6 +220,7 @@ impl Dashboard {
             desk: decide::Desk::new(cx),
             past: Default::default(),
             removal: Default::default(),
+            reviews: Default::default(),
             notice: String::new(),
             workdir,
             check: None,
@@ -277,6 +280,7 @@ impl Dashboard {
         self.followed.clear();
         self.task_filter = None;
         self.resume_error = None;
+        self.config.after.clear();
         self.removal = Default::default();
         (self.check, self.terminal) = (None, terminal::Terminal::new());
         self.desk.clear();
@@ -379,6 +383,7 @@ impl Dashboard {
             })
             .collect();
         self.runs.sort_by_key(|(_, state, ..)| *state != State::Running);
+        self.read_reviews();
         self.projects = owners::projects_of_runs(&self.workdir);
         self.choices = owners::choices(&self.workdir);
         // 新任务建出了项目就换过去看它。正在做决定或看历史时不换，免得点到另一个项目上；离开那一页再换。

@@ -55,6 +55,7 @@ pub mod project;
 pub mod refissue;
 pub mod rulings;
 pub mod report;
+pub mod retro;
 pub mod sandbox;
 pub mod setup;
 pub mod shadow;
