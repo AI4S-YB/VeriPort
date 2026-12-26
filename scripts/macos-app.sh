@@ -28,7 +28,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$built/veriport" "$built/veriport-ui" "$app/Contents/MacOS/"
-cp -R .claude-plugin agents skills hooks scripts examples LICENSE "$app/Contents/Resources/"
+cp -R .claude-plugin agents skills hooks scripts pi examples LICENSE "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

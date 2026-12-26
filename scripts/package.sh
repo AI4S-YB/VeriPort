@@ -95,6 +95,8 @@ if [ "$smoke" = "--smoke" ]; then
     unset VERIPORT_PLUGIN_DIR
     if [ "$exe" = ".exe" ]; then test -s "$check/$name/bin/veriport-ui.exe"; fi
     "$program" --version
+    # The desktop app carries its own copy of the plugin, pi's extension included.
+    if [ -d "$check/$name/VeriPort.app" ]; then test -f "$check/$name/VeriPort.app/Contents/Resources/pi/veriport.ts"; fi
     # doctor exits with an error when Claude Code is missing, which is the case on a build machine; only the plugin line matters here.
     report=$("$program" doctor 2>&1 || true)
     printf '%s\n' "$report" | sed -n '1,3p'
