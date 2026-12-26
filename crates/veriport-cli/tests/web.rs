@@ -155,3 +155,20 @@ fn the_page_lists_the_history_and_rolls_back_only_the_project_it_shows() {
     assert_eq!(fs::read_to_string(work.join("port/src/main.rs")).unwrap(), "fn main() {}\n");
     assert_eq!(get("/api/history")["rows"].as_array().unwrap().len(), 4);
 }
+
+#[test]
+fn model_settings_are_saved_and_wrong_ones_refused() {
+    let page = Page::open("tune");
+    let token = page.enter().1["token"].as_str().unwrap().to_string();
+    let tune = |key: &str, value: &str| page.ask("POST", "/api/tune", "localhost", &token, &json!({"model": "kimi/k3", "key": key, "value": value}).to_string());
+    let saved = || serde_json::from_str::<Value>(&fs::read_to_string(page.home.join(".config/veriport/connection.json")).unwrap()).unwrap()["tuning"].clone();
+    assert_eq!(tune("thinking", "max").0, 200);
+    assert_eq!(tune("context", "200000").0, 200);
+    assert_eq!(saved(), json!({"kimi/k3": {"thinking": "max", "context": 200000, "output": 0}}));
+    assert_ne!(tune("thinking", "huge").0, 200);
+    assert_ne!(tune("speed", "1").0, 200);
+    for key in ["thinking", "context"] {
+        assert_eq!(tune(key, "").0, 200);
+    }
+    assert_eq!(saved(), json!({}));
+}

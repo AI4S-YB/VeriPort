@@ -48,6 +48,7 @@ pub fn state(app: &App) -> Value {
         },
         "config": app.config,
         "models": models(&app.config),
+        "tuning": found.filter(|found| found.gateway.reachable).map(|found| tuning(&app.config, found)),
         "problems": problems,
         "testing": app.testing,
         "tested": app.tested.as_ref().map(outcome),
@@ -125,6 +126,18 @@ fn models(config: &launch::Config) -> Value {
     models.insert("main".to_string(), json!(config.model));
     models.insert(launch::NARRATOR.to_string(), json!(config.narrator_model().unwrap_or_default()));
     Value::Object(models)
+}
+
+/// 用到的每个模型怎样运行；不由我们设时为空。
+fn tuning(config: &launch::Config, detection: &Detection) -> Value {
+    let used = config.models_used().into_iter().filter(|_| config.tunable());
+    Value::Object(
+        used.map(|model| {
+            let (rows, note) = config.tuning_rows(detection, model);
+            (model.to_string(), json!({"text": config.effective(detection, model).text(), "rows": rows, "note": note}))
+        })
+        .collect(),
+    )
 }
 
 fn job(job: &Job) -> Value {

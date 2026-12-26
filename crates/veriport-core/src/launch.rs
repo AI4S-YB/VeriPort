@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::attest::config_dir;
 use crate::project::Project;
+use crate::tuning::Tunings;
 
 /// 运行记录放在工作目录下的这个子目录里。
 pub const RUNS_DIR: &str = ".veriport-runs";
@@ -66,6 +67,13 @@ pub struct Model {
     pub name: String,
     /// 被用户排除（`blocked_models`）：列出来但不能选。
     pub blocked: bool,
+    /// 能不能思考。`None`：服务方没有说。
+    pub reasoning: Option<bool>,
+    /// 服务方接受的思考档位，例如 low、high、max。
+    pub reasoning_levels: Vec<String>,
+    /// 上下文和单次输出的上限（token）。0：服务方没有说。
+    pub context: u64,
+    pub output: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -77,6 +85,13 @@ pub struct Gateway {
     pub problem: String,
     /// 查询成功时用的认证方式。
     pub auth: Auth,
+}
+
+impl Gateway {
+    /// 列表里的这个模型；没有列出的只知道名字。
+    pub fn model(&self, id: &str) -> Model {
+        self.models.iter().find(|model| model.id == id).cloned().unwrap_or_else(|| Model { id: id.to_string(), name: id.to_string(), ..Default::default() })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -302,7 +317,21 @@ pub fn parse_models(text: &str, blocked: &[String]) -> Result<Vec<Model>> {
         .filter_map(|item| {
             let id = item.get("id")?.as_str()?.to_string();
             let name = item.get("display_name").and_then(|name| name.as_str()).unwrap_or(&id).to_string();
-            Some(Model { blocked: is_blocked(&id, blocked), id, name })
+            let number = |keys: [&str; 2]| keys.iter().find_map(|key| item.get(*key)?.as_u64()).unwrap_or(0);
+            let reasoning_levels: Vec<String> = item
+                .get("reasoning_levels")
+                .and_then(|levels| levels.as_array())
+                .map(|levels| levels.iter().filter_map(|level| level.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            Some(Model {
+                blocked: is_blocked(&id, blocked),
+                reasoning: item.get("reasoning").and_then(|reasoning| reasoning.as_bool()),
+                reasoning_levels,
+                context: number(["context_window", "context_length"]),
+                output: number(["max_output_tokens", "max_tokens"]),
+                id,
+                name,
+            })
         })
         .collect();
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -345,6 +374,7 @@ pub struct Connection {
     pub subagent_model: String,
     pub role_models: BTreeMap<String, String>,
     pub summary_model: String,
+    pub tuning: Tunings,
 }
 
 impl std::fmt::Debug for Connection {
@@ -600,6 +630,8 @@ pub struct Config {
     pub role_models: BTreeMap<String, String>,
     /// 写进度汇报的模型；空表示与主会话相同，[`NO_SUMMARY`] 表示不汇报。
     pub summary_model: String,
+    /// 对各个模型的思考档位和上限的调整；没有列出的按自动。
+    pub tuning: Tunings,
     /// 模型网关的地址；空表示用用户自己的 Claude Code 登录和配置。
     pub gateway: String,
     pub permission_mode: String,
@@ -620,6 +652,7 @@ impl Default for Config {
             subagent_model: String::new(),
             role_models: BTreeMap::new(),
             summary_model: String::new(),
+            tuning: Tunings::new(),
             gateway: DEFAULT_GATEWAY.to_string(),
             permission_mode: PERMISSION_MODES[0].to_string(),
             max_hours: 3.0,
@@ -703,6 +736,7 @@ impl Config {
                 problems.push(tf!("model {model} is excluded (blocked_models)", "模型 {model} 已被排除（blocked_models）"));
             }
         }
+        problems.extend(self.tuning_problems(detection));
         if !PERMISSION_MODES.contains(&self.permission_mode.as_str()) {
             problems.push(tf!("the permission mode must be {}", "权限模式只能是 {}", PERMISSION_MODES.join(" | ")));
         }
@@ -722,6 +756,8 @@ pub fn load_config(workdir: &Path) -> Config {
     }
     let mut config = last.clone().unwrap_or_default();
     if let Some(saved) = load_connection() {
+        // 模型的设置跟着模型走，不分工作目录。
+        config.tuning = saved.tuning;
         if last.is_none() || config.gateway.trim_end_matches('/') != saved.base_url {
             (config.gateway, config.model, config.subagent_model) = (saved.base_url, saved.model, saved.subagent_model);
             config.role_models = saved.role_models;
@@ -1036,6 +1072,9 @@ exit "$status"
     }
     if !config.model.is_empty() {
         arguments.extend(["--model".to_string(), config.model.clone()]);
+        if config.tunable() {
+            arguments.extend(["--thinking".to_string(), config.effective(detection, &config.model).thinking]);
+        }
     }
     if !with_pi {
         arguments.extend(["--plugin-dir".to_string(), text(plugin.clone()), "--permission-mode".to_string(), config.permission_mode.clone()]);
@@ -1118,9 +1157,7 @@ exit "$status"
             // 只对这一个进程生效：独立的配置目录，用户平时的 pi 登录、设置和扩展不会被带进来，也不会被改动。
             fs::create_dir_all(&home)?;
             let (key, _) = credentials(&config.gateway);
-            let mut models: Vec<&str> = roles.values().copied().chain([config.model.as_str()]).filter(|model| !model.is_empty()).collect();
-            models.sort();
-            models.dedup();
+            let models: Vec<serde_json::Value> = config.models_used().into_iter().map(|id| detection.gateway.model(id).for_pi(&config.tuning_of(id))).collect();
             command
                 .env("PI_CODING_AGENT_DIR", &home)
                 .env("VERIPORT_PI_BASE_URL", config.gateway.trim_end_matches('/'))
@@ -1749,6 +1786,11 @@ mod tests {
         assert_eq!(models.iter().filter(|model| model.blocked).map(|model| model.id.as_str()).collect::<Vec<_>>(), ["deepseek/deepseek-v4-pro"]);
         assert_eq!(models[1].name, "deepseek/deepseek-flash");
         assert!(parse_models("<html>", &[]).is_err());
+        // 来源说了的能力要读出来；没说的留空。
+        let text = r#"{"data":[{"id":"a","reasoning":true,"reasoning_levels":["low","high"],"context_window":1048576,"max_output_tokens":131072},{"id":"b"}]}"#;
+        let models = parse_models(text, &[]).unwrap();
+        assert_eq!((models[0].reasoning, models[0].reasoning_levels.len(), models[0].context, models[0].output), (Some(true), 2, 1048576, 131072));
+        assert_eq!((models[1].reasoning, models[1].context), (None, 0));
     }
 
     #[test]

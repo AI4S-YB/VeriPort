@@ -186,6 +186,7 @@ impl App {
         self.connection.subagent_model = self.config.subagent_model.clone();
         self.connection.role_models = self.config.role_models.clone();
         self.connection.summary_model = self.config.summary_model.clone();
+        self.connection.tuning = self.config.tuning.clone();
         launch::save_connection(&self.connection)
     }
 
@@ -416,6 +417,13 @@ impl Shared {
         let mut app = self.app();
         app.config.pick(role, model.trim().to_string());
         app.tested = None;
+        app.save_connection()
+    }
+
+    /// 改一个模型的思考档位或上限；值为空表示恢复自动。
+    pub fn tune(&self, model: &str, key: &str, value: &str) -> Result<()> {
+        let mut app = self.app();
+        app.config.tune(model, key, value)?;
         app.save_connection()
     }
 

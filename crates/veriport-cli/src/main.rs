@@ -123,6 +123,15 @@ enum Command {
         /// Model that reports every 10 minutes how far the project is, separately from the agent; defaults to the main session's model, off turns it off. Needs the gateway
         #[arg(long, default_value = "")]
         summary_model: String,
+        /// Thinking level: off, low, medium, high, max… as far as the model offers it. For one model write MODEL=LEVEL; repeat for others. Default: what the gateway says the model supports. This and the next two apply to pi through the gateway
+        #[arg(long, value_name = "[MODEL=]LEVEL")]
+        thinking: Vec<String>,
+        /// Context window in tokens, e.g. 200k; for one model MODEL=TOKENS. Default: the model's own
+        #[arg(long, value_name = "[MODEL=]TOKENS")]
+        context: Vec<String>,
+        /// Most tokens in one response, e.g. 32k; for one model MODEL=TOKENS. Default: the model's own, up to 64000
+        #[arg(long, value_name = "[MODEL=]TOKENS")]
+        max_output: Vec<String>,
         /// Address of the model gateway
         #[arg(long, default_value_t = launch::default_gateway())]
         gateway: String,
@@ -811,23 +820,28 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             veriport_core::narrate::run(serde_json::from_str(&job)?)?;
             Ok(ExitCode::SUCCESS)
         })(),
-        Command::Launch { request, agent, model, subagent_model, role_models, summary_model, gateway, own_login, permission_mode, max_hours, confirm_contract } => (|| {
-            let config = launch::Config {
+        Command::Launch { request, agent, model, subagent_model, role_models, summary_model, thinking, context, max_output, gateway, own_login, permission_mode, max_hours, confirm_contract } => (|| {
+            let mut config = launch::Config {
                 agent: agent.clone(),
                 request: request.clone(),
                 model: model.clone(),
                 subagent_model: subagent_model.clone(),
                 role_models: role_models.iter().cloned().collect(),
                 summary_model: summary_model.clone(),
+                tuning: Default::default(),
                 gateway: if *own_login { String::new() } else { gateway.clone() },
                 permission_mode: permission_mode.clone(),
                 max_hours: *max_hours,
                 terminal: false,
                 confirm_contract: *confirm_contract,
             };
+            tune(&mut config, [("thinking", thinking), ("context", context), ("output", max_output)])?;
             let detection = launch::detect(gateway);
             let run = launch::start(dir, &config, &detection)?;
             println!("{}", tf!("Started {} (process {}), running in the background", "已启动 {}（进程 {}），在后台运行", run.id, run.pid));
+            for model in config.models_used().into_iter().filter(|_| config.tunable()) {
+                println!("{model}: {}", config.effective(&detection, model).text());
+            }
             println!("{}", tf!("Step-by-step log: {}", "逐条记录：{}", run.log.display()));
             println!("{}", tf!("View: veriport -C {} runs  Stop: veriport -C {} runs stop {}", "查看：veriport -C {} runs　停止：veriport -C {} runs stop {}", dir.display(), dir.display(), run.id));
             if config.permission_mode == "bypassPermissions" {
@@ -986,6 +1000,28 @@ fn guard_hook() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// 命令行上对模型的调整：`<模型>=<值>` 只改这个模型，单写一个值改这次用到的所有模型；前者优先。
+fn tune(config: &mut launch::Config, settings: [(&str, &Vec<String>); 3]) -> Result<()> {
+    if !config.tunable() && settings.iter().any(|(_, values)| !values.is_empty()) {
+        bail!("{}", t!("--thinking, --context and --max-output apply only to pi running through the gateway", "--thinking、--context 和 --max-output 只对经网关运行的 pi 有效"));
+    }
+    let used: Vec<String> = config.models_used().into_iter().map(str::to_string).collect();
+    for (key, values) in settings {
+        for value in values.iter().filter(|value| !value.contains('=')) {
+            for model in &used {
+                config.tune(model, key, value)?;
+            }
+        }
+        for (model, value) in values.iter().filter_map(|value| value.rsplit_once('=')) {
+            if !used.iter().any(|own| own == model) {
+                bail!("{}", tf!("this run does not use the model {model}; it uses {}", "这次运行没有用到模型 {model}；用到的有 {}", used.join(", ")));
+            }
+            config.tune(model, key, value)?;
+        }
+    }
+    Ok(())
 }
 
 fn role_model(text: &str) -> Result<(String, String), String> {

@@ -238,6 +238,42 @@ impl Dashboard {
             .child(options)
             .child(actions)
             .children(result)
+            .children(self.tuning_block(detection, cx))
+    }
+
+    /// 选中的模型怎样运行：思考档位、上下文、单次输出。改动对用这个模型的所有角色有效。
+    fn tuning_block(&self, detection: &Detection, cx: &mut Context<Self>) -> Option<Div> {
+        let model = self.effective_model().to_string();
+        if self.own_login || self.picking == Some(launch::NARRATOR) || model.is_empty() {
+            return None;
+        }
+        let block = div().flex().flex_col().gap_2().pt_3().border_t_1().border_color(rgb(BORDER));
+        if !self.config.tunable() {
+            return Some(block.child(muted(t!("With Claude Code, thinking and context size are up to Claude Code.", "用 Claude Code 时，思考和上下文大小由 Claude Code 决定。"))));
+        }
+        // 没连上时不知道模型的能力，显示保守值会让人以为它真的不能思考。
+        if !detection.gateway.reachable {
+            return Some(block.child(muted(t!("How this model runs is shown once the model service is connected.", "连上模型服务后，这里显示这个模型怎么运行。"))));
+        }
+        let (rows, unknown) = self.config.tuning_rows(detection, &model);
+        let block = block
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t!("How this model runs", "这个模型怎么运行")))
+            .child(muted(tf!("{model}: applies to every role that uses it, from the next run on.", "{model}：对用它的每个角色都有效，从下一次运行开始。")));
+        let block = rows.into_iter().fold(block, |block, row| {
+            let key = row.key;
+            let choices = segmented(row.choices.into_iter().enumerate().map(|(index, choice)| {
+                let (model, value) = (model.clone(), choice.value);
+                segment((key, index), choice.label, choice.chosen).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Err(error) = this.config.tune(&model, key, &value) {
+                        this.tested = Some(Err(format!("{error:#}")));
+                    }
+                    this.save_connection();
+                    cx.notify();
+                }))
+            }));
+            block.child(field(row.name, choices))
+        });
+        Some(block.children(unknown.map(|text| note(text, AMBER))))
     }
 
     fn connection_card(&self, cx: &mut Context<Self>) -> Div {

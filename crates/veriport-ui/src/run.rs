@@ -80,12 +80,14 @@ impl Dashboard {
             }
         }
         div().flex().flex_wrap().items_center().gap_x_4().gap_y_2().children(groups.into_iter().map(|(model, roles)| {
+            // 思考开没开、上下文多大，启动之前就要看得到。
+            let how = self.detection.as_ref().filter(|detection| detection.gateway.reachable && self.config.tunable() && !model.is_empty()).map(|detection| muted(self.config.effective(detection, &model).text()));
             let name = match (model.is_empty(), self.own_login) {
                 (false, _) => mono(model),
                 (true, true) => muted(tf!("{}'s default", "{} 的默认模型", launch::agent_label(&self.config.agent))),
                 (true, false) => note(t!("not chosen yet", "还没有选"), AMBER),
             };
-            div().flex().items_center().gap_1().children(roles.into_iter().map(|role| cast::avatar(role, 24.))).child(div().pl_1().child(name))
+            div().flex().items_center().gap_1().children(roles.into_iter().map(|role| cast::avatar(role, 24.))).child(div().pl_1().child(name).children(how))
         }))
     }
 

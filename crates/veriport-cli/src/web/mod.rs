@@ -309,6 +309,7 @@ impl Site {
             "/api/agent" => shared.set_agent(text("agent"))?,
             "/api/model" => shared.pick_model(body.get("role").and_then(Value::as_str), text("model"))?,
             "/api/model-all" => shared.pick_for_all(text("model"))?,
+            "/api/tune" => shared.tune(text("model"), text("key"), text("value"))?,
             "/api/test" => shared.test_model(text("model")),
             "/api/workdir" => shared.set_workdir(text("path"))?,
             "/api/project" => shared.show_project(text("run"))?,

@@ -65,7 +65,12 @@ done
         veriport: Tool { path: Some(PathBuf::from(env!("CARGO_BIN_EXE_veriport"))), version: "test".into() },
         git: Tool { path: Some("/usr/bin/git".into()), version: "fake".into() },
         plugin: Some(dir.to_path_buf()),
-        gateway: Gateway { url: "http://127.0.0.1:1".into(), reachable: true, ..Default::default() },
+        gateway: Gateway {
+            url: "http://127.0.0.1:1".into(),
+            reachable: true,
+            models: vec![launch::Model { id: "kimi/k3".into(), reasoning: Some(true), reasoning_levels: vec!["low".into(), "high".into()], context: 1_048_576, output: 131_072, ..Default::default() }],
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
@@ -80,6 +85,8 @@ fn pi_is_the_default_agent_and_runs_with_the_veriport_extension() {
     let mut config = Config { request: "rewrite x in Rust".into(), model: "deepseek/deepseek-flash".into(), gateway: "http://127.0.0.1:3425/".into(), summary_model: launch::NO_SUMMARY.into(), ..Default::default() };
     assert_eq!(config.agent, "pi");
     config.role_models.insert("implementer".into(), "kimi/k3".into());
+    config.tune("kimi/k3", "thinking", "low").unwrap();
+    config.tune("kimi/k3", "context", "200k").unwrap();
     let run = launch::start(&work, &config, &detection).unwrap();
     assert_eq!(wait_for(&run, |state| state != State::Running), State::Finished);
 
@@ -105,8 +112,17 @@ fn pi_is_the_default_agent_and_runs_with_the_veriport_extension() {
     let env = fs::read_to_string(dir.join("env.txt")).unwrap();
     assert!(env.contains("VERIPORT_PI_BASE_URL=http://127.0.0.1:3425\n"), "{env}");
     assert!(env.contains("VERIPORT_PI_ROLE_MODELS={") && env.contains("\"implementer\":\"kimi/k3\"") && env.contains("\"profiler\":\"deepseek/deepseek-flash\""), "{env}");
-    // 模型来源里登记了这次用到的每一个模型。
-    assert!(env.contains("VERIPORT_PI_MODELS=[\"deepseek/deepseek-flash\",\"kimi/k3\"]\n"), "{env}");
+    // 这次用到的每一个模型都登记了，连同它会怎样运行；来源没列出的取保守值。
+    let models = env.lines().find_map(|line| line.strip_prefix("VERIPORT_PI_MODELS=")).unwrap();
+    let models: serde_json::Value = serde_json::from_str(models).unwrap();
+    assert_eq!(
+        models,
+        serde_json::json!([
+            {"id":"deepseek/deepseek-flash","reasoning":false,"levels":[],"thinking":"off","context":200000,"output":16384},
+            {"id":"kimi/k3","reasoning":true,"levels":["low","high"],"thinking":"low","context":200000,"output":64000}
+        ])
+    );
+    assert_eq!(after("--thinking"), "off");
     // 默认是试运行：扩展拦下命令。独立的 pi 配置目录在工作目录下面。
     assert!(env.contains("VERIPORT_PI_NO_COMMANDS=1\n"), "{env}");
     assert!(env.contains(&format!("PI_CODING_AGENT_DIR={}", work.canonicalize().unwrap().join(".veriport-runs/pi-config").display())), "{env}");

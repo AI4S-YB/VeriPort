@@ -53,6 +53,33 @@ veriport -C ~/ports launch --request "rewrite fastx_trimmer in Rust" --own-login
 
 `--role-model implementer=<model>` gives one role its own model, with either agent.
 
+### Thinking and context size
+
+In a run through the gateway, whether each model can think, which thinking levels it accepts, and its context and output limits all come from the gateway's model list (`reasoning`, `reasoning_levels`, `context_window` and `max_output_tokens` in `/v1/models`).
+
+- Unless you choose otherwise, the thinking level is `medium`. A model without that level gets the next higher one it supports: one that offers low, high and max runs at `high`.
+- Unless you choose otherwise, one response is limited to 64,000 tokens. It never exceeds half the context.
+- What the gateway does not say falls back to cautious values: no thinking, a context of 200,000, an output of 16,384.
+- The Tasks page (Run in the web version) and `veriport launch` show the values each model will run with.
+
+To change them, choose a model on the Models page and set its thinking, context and output limit there. The setting belongs to the model: every role that uses it runs that way, from the next run on, in every working directory. On the command line:
+
+```bash
+veriport launch --request "..." --model kimi/k3 --thinking low --context 200k --max-output 32k
+```
+
+A plain value applies to every model of the run; `--thinking deepseek/deepseek-flash=off` applies to one, and the option can be repeated. The command line does not use the settings from the Models page. A value the model does not support is refused before the run starts.
+
+The level actually used is recorded in the session files in `pi-sessions/` (`thinking_level_change`).
+
+With pi's own login, pi decides all of this; with Claude Code, Claude Code does.
+
+## An agent that goes round in circles
+
+Some models run the same few commands again and again. The extension looks at each agent's latest tool calls: when the last 8 consist of only one or two different calls, or the last 12 of three, those calls are no longer run and the agent is told to take a different step. Once it has done something else, it may run them again.
+
+An agent that keeps sending the refused calls, or falls into one loop after another without changing a file, is stopped. When a role is stopped, the supervisor is told and can call it again with a fresh context; when the supervisor itself is stopped, the run ends.
+
 ## Progress reports
 
 During a run, a separate model call reads the run's log about every 10 minutes and says in one to three sentences how far the project is, and once more when the run ends. It does not go through pi: the agent that does the work only hands out tasks and spends no turns on reporting. The reports appear on the Agent activity page (the Terminal page on the web) and in `veriport runs`.
@@ -102,6 +129,8 @@ Tested on macOS with pi 1.4.0, through a gateway:
 - pi continues a session given with `--session`, which is what resuming a task relies on.
 - Live text: what the supervisor and a role are writing shows up word by word in the desktop app and on the web page.
 - Messages to a running run: text sent from the web page's box and with `veriport runs say` reached the supervisor after the passage it was writing, and it acted on it.
+- Thinking: in a trial run with kimi-k3.1-pro, the supervisor and the roles ran at level `high`, and their sessions contain thinking.
+- Loop check: with a fake model that keeps alternating two commands, the 8th call was refused, the role was stopped at the 14th, and the supervisor was told.
 
 Messages and live text rely on pi's RPC mode (`pi --mode rpc`), driven by `veriport drive`; this is used on macOS and Linux only. On Windows pi still runs with `--mode json` and has neither.
 

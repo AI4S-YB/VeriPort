@@ -46,6 +46,7 @@ pub mod launch;
 pub mod lock;
 pub mod narrate;
 pub mod drive;
+pub mod tuning;
 pub mod prefs;
 pub mod project;
 pub mod refissue;

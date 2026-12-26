@@ -459,16 +459,31 @@ function picker() {
       !own && pill(S.testing ? T("Testing…", "测试中…") : T("Test this model", "测试这个模型"), () => act("test", { model: effective }), { disabled: S.testing || !effective }),
       ui.picking && ui.picking !== P.narrator && picked && pill(T("Use it for all six roles", "六个角色都用它"), () => act("model-all", { model: picked })),
       separate && pill(T("Everyone same as the supervisor", "全部改回同监督者"), () => act("model-all", { model: "" }))),
-    S.tested && h("div.note", { class: S.tested.ok ? "green" : "red" }, (S.tested.ok ? "✓ " : "✗ ") + S.tested.text));
+    S.tested && h("div.note", { class: S.tested.ok ? "green" : "red" }, (S.tested.ok ? "✓ " : "✗ ") + S.tested.text),
+    !own && ui.picking !== P.narrator && effective && tuningBlock(effective));
+}
+
+// How the chosen model runs: thinking level, context, output limit. A change applies to every role that uses the model.
+function tuningBlock(model) {
+  if (!withPi()) return h("div.tuning", h("div.muted", T("With Claude Code, thinking and context size are up to Claude Code.", "用 Claude Code 时，思考和上下文大小由 Claude Code 决定。")));
+  const how = S.tuning?.[model];
+  if (!how) return h("div.tuning", h("div.muted", T("How this model runs is shown once the model service is connected.", "连上模型服务后，这里显示这个模型怎么运行。")));
+  return h("div.tuning",
+    h("div.strong", T("How this model runs", "这个模型怎么运行")),
+    h("div.muted", T(`${model}: applies to every role that uses it, from the next run on.`, `${model}：对用它的每个角色都有效，从下一次运行开始。`)),
+    how.rows.map((row) => field(row.name, segments(row.choices.map((choice) => [choice.value, choice.label]), row.choices.find((choice) => choice.chosen)?.value, (value) => act("tune", { model, key: row.key, value })))),
+    how.note && h("div.note.amber", how.note));
 }
 
 // ───────────── run ─────────────
 
 function modelsLine(models) {
+  // Whether thinking is on and how large the context is has to be visible before the start.
+  const how = (model) => S.tuning?.[model] && h("div.muted", S.tuning[model].text);
   const groups = new Map();
   for (const role of ["main", ...P.roles]) groups.set(models[role], [...(groups.get(models[role]) || []), role]);
   return h("div.row.wrap.grow", [...groups].map(([model, roles]) => h("span.row.small", roles.map((role) => avatar(role)),
-    model ? h("span.mono", model) : S.connection.ownLogin ? h("span.muted", T(`${agentName()}'s default`, `${agentName()} 的默认模型`)) : h("span.note.amber", T("not chosen yet", "还没有选")))));
+    model ? h("span", h("span.mono", model), how(model)) : S.connection.ownLogin ? h("span.muted", T(`${agentName()}'s default`, `${agentName()} 的默认模型`)) : h("span.note.amber", T("not chosen yet", "还没有选")))));
 }
 
 async function start() {

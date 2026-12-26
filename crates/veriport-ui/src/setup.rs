@@ -264,6 +264,7 @@ impl Dashboard {
         self.connection.subagent_model = self.config.subagent_model.clone();
         self.connection.role_models = self.config.role_models.clone();
         self.connection.summary_model = self.config.summary_model.clone();
+        self.connection.tuning = self.config.tuning.clone();
         if let Err(error) = launch::save_connection(&self.connection) {
             self.tested = Some(Err(tf!("not saved: {error:#}", "没有保存：{error:#}")));
         }

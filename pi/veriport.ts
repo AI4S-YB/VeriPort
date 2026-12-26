@@ -2,11 +2,12 @@
  * VeriPort for pi (https://pi.dev): the same separation of duties that the Claude Code plugin enforces
  * with hooks and subagents.
  *
- * It does three things:
+ * It does four things:
  * - asks `veriport guard` before every tool call and blocks what the role may not do;
+ * - refuses calls that an agent repeats in circles, and stops the agent if it goes on (loops.ts);
  * - gives the main session a `veriport_role` tool that runs a role agent (profiler, spec-writer,
  *   validator, implementer, triager, perf) in its own pi process, with the role's prompt from `agents/`;
- * - registers the model source that `veriport launch` passed in, if any.
+ * - registers the model source that `veriport launch` passed in, if any (models.ts).
  *
  * `veriport launch --agent pi` loads it; by hand: `pi -e <this file> --skill <plugin>/skills/port`.
  */
@@ -18,6 +19,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { LoopCheck, STOPPED } from "./loops.ts";
+import { modelEntry, parseModels } from "./models.ts";
 
 const ROLES = ["profiler", "spec-writer", "validator", "implementer", "triager", "perf"];
 const ROLE_TOOL = "veriport_role";
@@ -142,16 +145,6 @@ function plainVeriport(command: string): boolean {
 	return /^\s*veriport(\.exe)?(\s|$)/.test(command) && !/[;&|<>`$()\n\r]/.test(command);
 }
 
-/** The models of this run, as `veriport launch` lists them (a JSON array). */
-function modelIds(): string[] {
-	try {
-		const parsed = JSON.parse(process.env.VERIPORT_PI_MODELS || "[]");
-		return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string" && id.trim()) : [];
-	} catch {
-		return [];
-	}
-}
-
 function roleModels(): Record<string, string> {
 	try {
 		const parsed = JSON.parse(process.env.VERIPORT_PI_ROLE_MODELS || "{}");
@@ -164,31 +157,30 @@ function roleModels(): Record<string, string> {
 export default function (pi: ExtensionAPI) {
 	// ── Model source ──
 	const baseUrl = (process.env.VERIPORT_PI_BASE_URL || "").trim();
+	const models = parseModels(process.env.VERIPORT_PI_MODELS);
 	if (baseUrl) {
-		const ids = modelIds();
 		pi.registerProvider("veriport", {
 			name: "VeriPort model source",
 			baseUrl,
 			apiKey: "$VERIPORT_PI_API_KEY",
 			api: process.env.VERIPORT_PI_API || "anthropic-messages",
 			authHeader: process.env.VERIPORT_PI_AUTH !== "api-key",
-			models: ids.map((id) => ({
-				type: "chat",
-				id,
-				name: id,
-				reasoning: false,
-				input: ["text"],
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-				contextWindow: 200_000,
-				maxTokens: 16_384,
-			})),
+			models: models.map(modelEntry),
 		} as never);
 	}
 
 	// ── Guard ──
 	const noCommands = process.env.VERIPORT_PI_NO_COMMANDS === "1";
+	const loops = new LoopCheck();
 	pi.on("tool_call", async (event, ctx) => {
 		const name = event.toolName;
+		const verdict = loops.next(name, event.input);
+		if (verdict.kind === "stop") {
+			// The supervisor's process looks for this line and reports it instead of a failure.
+			if (ownRole) console.error(verdict.reason);
+			ctx.abort();
+		}
+		if (verdict.kind !== "ok") return { block: true, reason: verdict.reason };
 		if (![...BASE_TOOLS, "powershell", ROLE_TOOL].includes(name)) {
 			return { block: true, reason: `veriport: the tool ${name} is not part of a VeriPort session` };
 		}
@@ -256,6 +248,8 @@ export default function (pi: ExtensionAPI) {
 			if (model) {
 				if (baseUrl) args.push("--provider", "veriport");
 				args.push("--model", model);
+				const thinking = models.find((info) => info.id === model)?.thinking;
+				if (baseUrl && thinking) args.push("--thinking", thinking);
 			}
 			args.push("--append-system-prompt", promptFile, `Task: ${params.task}`);
 
@@ -366,6 +360,14 @@ export default function (pi: ExtensionAPI) {
 					}
 				});
 				if (signal?.aborted) throw new Error(`The ${role} agent was stopped.`);
+				if (stderr.includes(STOPPED)) {
+					const text =
+						`VeriPort stopped the ${role} agent: it kept repeating the same few tool calls without getting further. What it wrote to the project is still there.\n\n` +
+						"Look at what it left behind (`veriport status`, the files of this milestone), then call the role again. It starts with an empty memory, so give it the findings below and one concrete next step, such as the first file to write. " +
+						"If it is stopped again on the same step, split the step up; if that does not help either, write it into the ledger as a blocker.\n\n" +
+						`Its last message: ${report || "(none)"}`;
+					return { content: [{ type: "text", text }], details: { role, turns, calls, usage, stopped: "repeating" } };
+				}
 				if (exitCode !== 0 || (!report && failure)) {
 					throw new Error(`The ${role} agent failed (exit code ${exitCode}). ${failure || clip(stderr, 800) || "No output."}`);
 				}
