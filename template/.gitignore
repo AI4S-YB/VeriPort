@@ -10,3 +10,5 @@ node_modules/
 /.veriport-runs/
 .DS_Store
 /veriport/.actor
+/veriport/.*.busy
+/veriport/branch.json

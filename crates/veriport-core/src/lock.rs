@@ -197,6 +197,8 @@ pub fn approve(project: &Project, by: &str) -> Result<LockFile> {
             t!("the milestone ladder is empty; finish veriport/milestones.yaml before approving", "里程碑阶梯为空，先完成 veriport/milestones.yaml 再批准")
         );
     }
+    // 依赖写错了，批准之后就改不了了。
+    project.needs()?;
     lock.version = 1;
     lock.contract = Some(ContractLock {
         approved_by: by.to_string(),
@@ -209,6 +211,7 @@ pub fn approve(project: &Project, by: &str) -> Result<LockFile> {
 
 /// 研究者修改契约或验收标准后重新锁定：契约组和全部证据文件都按当前内容重算。
 pub fn relock(project: &Project, by: &str) -> Result<LockFile> {
+    let _alone = project.exclusive("lock")?;
     let mut evidence = BTreeMap::new();
     for rel in evidence_files(project)? {
         let hash = hash_file(&project.path(&rel))?;
@@ -229,6 +232,7 @@ pub fn relock(project: &Project, by: &str) -> Result<LockFile> {
 
 /// 封存新增的证据文件，返回本次新封存的路径。已封存的条目不会被更新。
 pub fn seal(project: &Project) -> Result<Vec<String>> {
+    let _alone = project.exclusive("lock")?;
     let mut lock = load(project)?;
     let mut added = Vec::new();
     for rel in evidence_files(project)? {

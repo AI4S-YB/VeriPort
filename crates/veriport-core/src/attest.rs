@@ -325,6 +325,8 @@ pub fn evaluate_submission(home: &Path, submission: &[u8], key: &Path, sandbox: 
             include_holdout: true,
             sandbox: sandbox.to_string(),
             keep_work: false,
+            // 评估方不看项目这边的进度，全部运行。
+            skip: Default::default(),
         })?;
         let body = Body {
             version: 1,
@@ -358,6 +360,7 @@ pub fn evaluate_local(project: &Project, sandbox: &str, keep_work: bool) -> Resu
         include_holdout: true,
         sandbox: sandbox.to_string(),
         keep_work,
+        skip: crate::branches::not_due(project),
     })?;
     let body = Body {
         version: 1,

@@ -28,7 +28,7 @@ Native ConPTY sessions work without WSL. Evaluation and benchmarks still depend 
 Download the macOS archive, unpack it and double-click `VeriPort.app`. The first time, it opens on the Setup tab:
 
 1. **Set up everything** installs what is missing. For Claude Code and Rust it first measures how fast each download source (mirrors in China and the official ones) is from where you are, and starts with the fastest; a source that stalls or fails is replaced by the next one, continuing from what has been downloaded. You can also choose the source for Claude Code yourself. The evaluator is set up as a folder on this computer. If the build tools are missing, macOS shows its own install window for you to confirm.
-2. **Models** page: enter the base URL and API key your provider gave you, press *Save and connect* and choose a model from the list; if the provider does not list its models, type the name. *Test this model* confirms that it answers. Each of the six agents can have its own model; those you leave alone use the supervisor's. All of them come from the one base URL, so mixing providers needs an address that serves several. You can also sign in with a Claude account instead.
+2. **Models** page: enter the base URL and API key your provider gave you, press *Save and connect* and choose a model from the list; if the provider does not list its models, type the name. *Test this model* confirms that it answers. Each of the seven agents can have its own model; those you leave alone use the supervisor's. All of them come from the one base URL, so mixing providers needs an address that serves several. You can also sign in with a Claude account instead.
 
    ![Models](models.png)
 
@@ -307,6 +307,7 @@ Common options:
 | `--subagent-model` | Model of the role agents; defaults to the main session's model |
 | `--own-login` | Bypass the gateway and use your own Claude Code login |
 | `--max-hours` | Time limit, 3 hours by default; the process is ended when it is reached. 0 means no limit |
+| `--parallel` | How many milestones are worked on at the same time, 2 by default; any number from 1 up. More finish sooner and use up the model quota faster |
 | `--gateway` | Address of the gateway |
 
 The run continues in the background after you close the terminal. To watch and stop it:

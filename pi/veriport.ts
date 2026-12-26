@@ -6,7 +6,7 @@
  * - asks `veriport guard` before every tool call and blocks what the role may not do;
  * - refuses calls that an agent repeats in circles, and stops the agent if it goes on (loops.ts);
  * - gives the main session a `veriport_role` tool that runs a role agent (profiler, spec-writer,
- *   validator, implementer, triager, perf) in its own pi process, with the role's prompt from `agents/`;
+ *   validator, implementer, reviewer, triager, perf) in its own pi process, with the role's prompt from `agents/`;
  * - registers the model source that `veriport launch` passed in, if any (models.ts).
  *
  * `veriport launch --agent pi` loads it; by hand: `pi -e <this file> --skill <plugin>/skills/port`.
@@ -22,7 +22,7 @@ import { Type } from "typebox";
 import { LoopCheck, STOPPED } from "./loops.ts";
 import { modelEntry, parseModels } from "./models.ts";
 
-const ROLES = ["profiler", "spec-writer", "validator", "implementer", "triager", "perf"];
+const ROLES = ["profiler", "spec-writer", "validator", "implementer", "reviewer", "triager", "perf"];
 const ROLE_TOOL = "veriport_role";
 /** The tools a VeriPort session may use. Everything else stays off, so no call bypasses the guard's view. */
 const BASE_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -220,7 +220,7 @@ export default function (pi: ExtensionAPI) {
 			description: Type.String({ description: "A few words for the event log, e.g. \"Implement milestone m1\"" }),
 			task: Type.String({ description: "The complete task for the role agent" }),
 			cwd: Type.String({
-				description: "The project directory the role agent works in: the one that contains veriport/ (for a second implementer, the shadow copy). Absolute path.",
+				description: "The project directory the role agent works in: the one that contains veriport/ (for work on a milestone, the branch directory printed by `veriport branch start`). Absolute path.",
 			}),
 		}),
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {

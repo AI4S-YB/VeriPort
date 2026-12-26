@@ -341,6 +341,7 @@ pub fn create(project: &Project, title: &str, class: Class) -> Result<PathBuf> {
     if title.trim().is_empty() {
         bail!("{}", t!("a finding needs a title", "发现记录需要标题"));
     }
+    let _alone = project.exclusive("records")?;
     let next = finding_files(project)?
         .iter()
         .filter_map(|path| {
@@ -419,11 +420,20 @@ pub struct Sync {
 /// 每一项未通过的检查都必须有一条发现记录。没有的自动建一条“未分类”，
 /// 这样差异不会因为没人记录而从报告里消失。
 pub fn sync_from_eval(project: &Project, outcome: &EvalOutcome) -> Result<Sync> {
+    sync_due(project, outcome, &crate::branches::not_due(project))
+}
+
+/// 同上，由调用者说明哪些里程碑的检查现在不算。
+pub fn sync_due(project: &Project, outcome: &EvalOutcome, later: &std::collections::BTreeSet<String>) -> Result<Sync> {
     let existing = load_all(project)?;
     let mut sync = Sync::default();
     let quote = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
 
     for result in &outcome.results {
+        // 还没有合并的里程碑没有代码，它的检查本来就过不了。
+        if later.contains(&result.milestone) {
+            continue;
+        }
         let source = format!("eval:{}", result.key());
         let open: Vec<&Finding> =
             existing.iter().filter(|f| f.source == source && f.status == Status::Open).collect();

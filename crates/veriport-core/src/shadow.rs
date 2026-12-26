@@ -41,10 +41,11 @@ fn private(rel: &str) -> bool {
         || rel.starts_with("validation/crosscheck/")
         || (rel.starts_with("validation/findings/") && name.starts_with('F'))
         || rel.starts_with("tests/regression/xc-")
-        || matches!(rel, "validation/REPORT.md" | "veriport/events.jsonl" | "veriport/.actor" | MARK)
+        || matches!(rel, "validation/REPORT.md" | "veriport/events.jsonl" | "veriport/.actor" | crate::branches::FILE | MARK)
+        || rel.ends_with(".busy")
 }
 
-fn files(root: &Path) -> Result<Vec<String>> {
+pub(crate) fn files(root: &Path) -> Result<Vec<String>> {
     fn visit(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
         for entry in fs::read_dir(dir).with_context(|| tf!("Cannot read {}", "无法读取 {}", dir.display()))? {
             let path = entry?.path();
@@ -65,7 +66,7 @@ fn files(root: &Path) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn copy(from: &Path, to: &Path, rel: &str) -> Result<bool> {
+pub(crate) fn copy(from: &Path, to: &Path, rel: &str) -> Result<bool> {
     let (source, target) = (from.join(rel), to.join(rel));
     if target.is_file() && lock::hash_file(&source)? == lock::hash_file(&target)? {
         return Ok(false);

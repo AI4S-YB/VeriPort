@@ -246,6 +246,7 @@ pub fn create(project: &Project, new: &New) -> Result<PathBuf> {
     }
     let dir = project.path(ISSUES_DIR);
     fs::create_dir_all(&dir)?;
+    let _alone = project.exclusive("records")?;
     let next = load_all(project)?
         .iter()
         .filter_map(|issue| issue.id.trim_start_matches('R').parse::<u32>().ok())

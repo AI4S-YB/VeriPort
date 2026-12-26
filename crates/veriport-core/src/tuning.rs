@@ -220,7 +220,7 @@ impl Config {
         self.agent == "pi" && self.via_gateway()
     }
 
-    /// 监督者和六个角色会用到的模型，不重复。
+    /// 监督者和七个角色会用到的模型，不重复。
     pub fn models_used(&self) -> Vec<&str> {
         let mut models: Vec<&str> = crate::launch::ROLES.iter().map(|role| self.model_of(role)).chain([self.model.as_str()]).filter(|model| !model.is_empty()).collect();
         models.sort();

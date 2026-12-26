@@ -99,6 +99,23 @@ impl Dashboard {
                 cx.notify();
             }))
         }));
+        // 减、数字、加：几个都行，没有上限。
+        let step = |id: &'static str, label: &'static str, to: usize| {
+            segment(id, label, false).on_click(cx.listener(move |this, _, _, cx| {
+                this.config.parallel = to.max(1);
+                cx.notify();
+            }))
+        };
+        let parallel = self.config.parallel;
+        let parallel = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(segmented([step("parallel-less", "−", parallel.saturating_sub(1)), segment("parallel", parallel.to_string(), true), step("parallel-more", "+", parallel + 1)]))
+            .child(div().flex_1().min_w_0().child(muted(t!(
+                "Up to this many are worked on side by side, each on its own git branch, and merged one at a time after a review. More finish sooner and use up the model quota faster.",
+                "最多同时做这么多个，各在自己的 git 分支上，审查之后一个一个合并。数字越大越快，额度也用得越快。"
+            ))));
         let approval = div().flex().flex_col().gap_1().child(segmented([("contract-auto", false, t!("Approved automatically", "自动批准")), ("contract-me", true, t!("Wait for me", "等我批准"))].map(|(id, mine, text)| {
             segment(id, text, self.config.confirm_contract == mine).on_click(cx.listener(move |this, _, _, cx| {
                 this.config.confirm_contract = mine;
@@ -177,6 +194,7 @@ impl Dashboard {
             .child(field(t!("Mode", "方式"), modes))
             .child(field(t!("Contract", "契约"), approval))
             .child(field(t!("Time limit", "时间上限"), limits))
+            .child(field(t!("Milestones at once", "同时做的里程碑"), parallel))
             .child(field(
                 "",
                 div()

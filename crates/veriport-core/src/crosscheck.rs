@@ -854,8 +854,18 @@ pub fn run(options: Options) -> Result<Record> {
     if let Some(unknown) = options.only.iter().find(|id| !all.iter().any(|probe| &probe.id == *id)) {
         bail!("{}", tf!("No probe {unknown}", "没有探测 {unknown}"));
     }
-    let probes: Vec<&Probe> =
-        all.iter().filter(|probe| options.only.is_empty() || options.only.contains(&probe.id)).collect();
+    // 还没有合并的里程碑没有代码可比，两边都合并了才比。点名要跑的照跑。
+    let mut later = crate::branches::not_due(&project);
+    if let Some(peer) = options.peer.as_ref().and_then(|path| fs::canonicalize(path).ok()).filter(|path| path.join(crate::project::GUARD).is_file()) {
+        later.extend(crate::branches::not_due(&Project { root: peer }));
+    }
+    let probes: Vec<&Probe> = all
+        .iter()
+        .filter(|probe| if options.only.is_empty() { !later.contains(&probe.milestone) } else { options.only.contains(&probe.id) })
+        .collect();
+    if probes.is_empty() {
+        bail!("{}", t!("Every probe belongs to a milestone that is not merged yet", "全部探测都属于还没有合并的里程碑"));
+    }
 
     let peer = match &options.peer {
         Some(path) => {

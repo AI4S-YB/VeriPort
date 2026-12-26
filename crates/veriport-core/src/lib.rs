@@ -29,6 +29,7 @@ macro_rules! tf {
 pub mod advice;
 pub mod attest;
 pub mod bench;
+pub mod branches;
 pub mod cast;
 pub mod checks;
 pub mod compare;

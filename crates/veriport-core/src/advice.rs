@@ -238,6 +238,7 @@ pub fn create(project: &Project, new: &New) -> Result<PathBuf> {
     }
     let dir = project.path(ADVICE_DIR);
     fs::create_dir_all(&dir)?;
+    let _alone = project.exclusive("records")?;
     let next = load_all(project)?
         .iter()
         .filter_map(|advice| advice.id.trim_start_matches('A').parse::<u32>().ok())

@@ -47,25 +47,33 @@ When the draft is complete:
 
 ## 3. Milestone loop
 
-Advance one milestone at a time in the order of `veriport/milestones.yaml`; move on to the next only after the previous one has passed. For each milestone:
+Milestones that do not build on each other are worked on at the same time, each on its own git branch in its own directory. `veriport branch` shows what is open and its next step, what can start now, what is waiting for what, and which milestones have no acceptance cases yet. How many may be open at once is set by the user (2 unless they chose otherwise) and enforced by the tool. **Keep that many going**: whenever `veriport branch` says another can start, start it.
 
-1. `veriport milestone <id> in_progress`.
-2. Call `veriport:validator`: it collects the reference results for this milestone, writes the verification list and the probes, imports the inputs left by other ports from the probe library (`veriport corpus import`), and runs `veriport seal`.
-3. **Shadow copy** (when the contract has `require_crosscheck: true`, or the user asks for two implementations): run `veriport shadow ../<project-name>-shadow`. For the first milestone, set it up before any implementation is written; for every later milestone, run the same command to sync the newly sealed acceptance evidence over.
-4. Call `veriport:implementer`: it implements this milestone until `veriport eval` passes completely on the development data. When there is a shadow copy, call a second `veriport:implementer` at the same time to work in the copy's directory, and give it a different model if conditions allow; the two task descriptions are the same and neither mentions the other's approach.
-5. Run `veriport submit` to hand the current code to the independent evaluation environment. The holdout data runs there, and checks that fail are automatically filed as untriaged findings.
-6. Run the cross-check: `veriport crosscheck --peer ../<project-name>-shadow` when there is a shadow copy, `veriport crosscheck` when there is not (the implementation is compared directly with the reference software, which is slower). Inputs that diverge are reduced, saved, and filed as untriaged findings.
-7. Call `veriport:validator` again: it reviews the results of the evaluation and the cross-check, adds findings, checks the verification list for gaps, and turns each "the spec does not match the actual behavior" entry that the agents of the two implementations left in their own `decisions/queue.md` into a probe or a case. If anything was added, seal again and go back to step 6 to run the cross-check once more.
-8. When there are untriaged findings, call `veriport:triager` to locate the cause of each one and classify it.
-9. If unresolved bugs remain, go back to step 4 and give the finding ids to the implementer. When the cross-check shows that the shadow implementation is wrong, give the reproduction to the implementer in the copy: the more the shadow implementation gets wrong, the less it can reveal.
-10. When the result of `veriport submit` passes completely, the cross-check shows no divergence against the current code, and this milestone has no unresolved bugs and no untriaged findings: `veriport milestone <id> passed`.
+For each milestone:
+
+1. **Acceptance list.** Call `veriport:validator` in the project directory: it collects the reference results for the milestone, writes the verification list and the probes, imports the inputs left by other ports from the probe library (`veriport corpus import`), and runs `veriport seal`. Do this ahead of time: whenever implementers are at work, have a validator prepare the milestones `veriport branch` lists as having no cases, in the same response as the implementer calls. One milestone per validator call.
+2. **Start the branch.** `veriport branch start <id>` creates `../<project-name>-<id>` from the merged code and the sealed evidence, and sets the milestone to in_progress.
+3. **Shadow copy** (when the contract has `require_crosscheck: true`, or the user asks for two implementations): run `veriport shadow ../<project-name>-shadow`. For the first milestone, set it up before any implementation is written; later, run the same command to sync the newly sealed acceptance evidence over. The shadow copy has its own branches: `veriport -C ../<project-name>-shadow branch start <id>`.
+4. **Implement.** Call `veriport:implementer` with the branch directory as its working directory (name that directory in the description too): it implements the milestone until `veriport eval` passes there. When there is a shadow copy, call a second `veriport:implementer` at the same time in the shadow's branch, and give it a different model if conditions allow; the two task descriptions are the same and neither mentions the other's approach. Issue the calls for all open milestones in one response.
+5. **Review.** Call `veriport:reviewer` in the branch directory. It answers one question, whether the milestone's requirements are met, and records the answer itself. When something is unmet, give the points to the implementer as they are, then review once more. **There are at most two rounds, and the tool refuses a third.** What is still unmet after the second becomes a finding: have the implementer fix it, then merge; the acceptance checks decide. Shadow branches are not reviewed. Do not ask any agent for further opinions on the code.
+6. **Merge.** `veriport branch merge <id>`, one at a time. The tool first brings the code merged meanwhile into the branch and runs every check of the merged milestones and this one on the combined code; only if all pass does the project change. On a conflict or a failing check nothing is merged: give the output to the implementer in the same branch and merge again; no new review is needed. Then start the next milestone that became possible.
+7. Run `veriport submit` to hand the merged code to the independent evaluation environment. The holdout data runs there, and checks that fail are automatically filed as untriaged findings; those of milestones that are not merged yet are not.
+8. Run the cross-check: `veriport crosscheck --peer ../<project-name>-shadow` when there is a shadow copy and the milestone is merged there too, `veriport crosscheck` when there is no shadow copy (the implementation is compared directly with the reference software, which is slower). Inputs that diverge are reduced, saved, and filed as untriaged findings.
+9. Call `veriport:validator` again: it reviews the results of the evaluation and the cross-check, adds findings, checks the verification list for gaps, and turns each "the spec does not match the actual behavior" entry that the agents of the two implementations left in their own `decisions/queue.md` into a probe or a case. If anything was added, seal again and go back to step 8 to run the cross-check once more.
+10. When there are untriaged findings, call `veriport:triager` to locate the cause of each one and classify it.
+11. If unresolved bugs remain, open the milestone's branch again (`veriport branch start <id>` works on a merged milestone), give the finding ids to the implementer there, and merge again; a fix is not reviewed. When the cross-check shows that the shadow implementation is wrong, do the same in the shadow copy: the more the shadow implementation gets wrong, the less it can reveal.
+12. When the result of `veriport submit` passes completely for this milestone, the cross-check shows no divergence against the current code, and the milestone has no unresolved bugs and no untriaged findings: `veriport milestone <id> passed`.
+
+Steps 7 to 12 look at the project, not at one branch, so one pass can cover several milestones that were merged in the meantime, and they do not hold up the next branch: a milestone that needs this one can start as soon as it is merged. When newly sealed cases concern a branch that is already open, `veriport branch update <id>` brings them in.
+
+If a milestone turns out not to be workable now, `veriport branch drop <id>` frees its place; the content stays in git.
 
 Before the last milestone passes, check two more things:
 
 - `veriport corpus status` exits with status 1, which means the probe library still has inputs that can be imported: have the validator import them, seal, and run the cross-check once more. Pitfalls that other ports have already hit should not be avoided by luck this time.
 - When "Differences found only outside the acceptance list" in `veriport thickness` is not 0, have the validator confirm that every one of them has been turned into a case.
 
-After each round, run `veriport tick` and append an entry to `veriport/ledger.md`: time, milestone, what was done, acceptance result, next step.
+After each merge, run `veriport tick` and append an entry to `veriport/ledger.md`: time, milestone, what was done, acceptance result, next step.
 
 ## 4. Performance
 
@@ -133,4 +141,4 @@ Stop when any of the following occurs, and always generate the report before sto
 - When `veriport submit` is rejected by the evaluator, tell the user the reason exactly as given; do not try to work around it.
 - Task descriptions for role agents must be self-contained: milestone id, relevant spec files, ids of the relevant findings. Do not relay the content of the holdout data to the implementer.
 - Do not relay one implementation's approach, its code, or its agent's report to the agent of the other implementation. Cross-check findings may be passed on: those are facts the reference software has ruled on.
-- When a milestone makes no progress for three consecutive rounds, mark the milestone `blocked`, write in the ledger where it is stuck, keep trying other work that does not depend on it, and in the end reflect this truthfully in the report.
+- When a milestone makes no progress for three consecutive rounds, mark the milestone `blocked` (its branch then no longer counts toward the limit), write in the ledger where it is stuck, keep trying other work that does not depend on it, and in the end reflect this truthfully in the report.

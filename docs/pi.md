@@ -4,7 +4,7 @@
 
 [pi](https://pi.dev) is an open-source coding agent (MIT, [earendil-works/pi](https://github.com/earendil-works/pi)). `veriport launch` drives it by default; Claude Code remains available with `--agent claude`.
 
-Both agents run the same workflow: the same entry skill (`skills/port`), the same six role prompts (`agents/`), the same guard rules, the same independent evaluator and the same report. What differs is the plumbing that connects the agent to them.
+Both agents run the same workflow: the same entry skill (`skills/port`), the same seven role prompts (`agents/`), the same guard rules, the same independent evaluator and the same report. What differs is the plumbing that connects the agent to them.
 
 | | pi (default) | Claude Code (`--agent claude`) |
 |---|---|---|

@@ -120,7 +120,7 @@ fn detection(found: &Detection) -> Value {
     })
 }
 
-/// 监督者和六个角色实际会用的模型。
+/// 监督者和七个角色实际会用的模型。
 fn models(config: &launch::Config) -> Value {
     let mut models: serde_json::Map<String, Value> = launch::ROLES.iter().map(|role| (role.to_string(), json!(config.model_of(role)))).collect();
     models.insert("main".to_string(), json!(config.model));

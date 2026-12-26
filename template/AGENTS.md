@@ -22,6 +22,7 @@ and its result is signed; the holdout data exists only there.
 | `veriport/profile.md` | Profile of the reference software | The profiler |
 | `veriport/evaluator.yaml` | Address of the independent evaluation environment and the trusted public keys | The researcher only |
 | `veriport/state.json` | Current status of each milestone | The main session |
+| `veriport/branches.json` | Which milestones are on a branch, their review rounds and merges | **May only be written by `veriport branch`** |
 | `veriport/ledger.md` | Progress ledger, append-only | The main session |
 | `veriport/events.jsonl` | Event log, for looking back over the timeline | **May only be appended to by veriport commands and hooks** |
 | `specs/` | Specs of algorithms and formats; `specs/performance.md` is the performance design (which kernels process in batches, how memory is laid out, the direction for SIMD), and the implementation follows its structure from the first version on | The spec-writer |
@@ -53,6 +54,7 @@ and its result is signed; the holdout data exists only there.
 10. **First ask whether the rewrite is worth doing.** What is worth rewriting is software that is inefficient, or that nobody maintains. The profiler records the facts (`veriport worth set`) and the tool derives the conclusion; when it is "not recommended", the contract cannot be approved and the workflow stops, and it continues only if the researcher in person runs `veriport decide W --decision proceed`. Do not rewrite the facts to get past the gate.
 11. **The tool counts the thickness of the acceptance list.** How many cases, checks, probes and cross-check inputs there are, and how many differences were found only outside the five verification layers, are all counted by `veriport thickness` from the sealed files and the evaluation records, and written next to the report's verdict. The contract may set lower bounds (`acceptance.thickness`), which are locked together with the contract.
 12. **The two implementations do not look at each other.** The cross-check relies on a second implementation written independently. An agent working in a shadow copy (a directory that has `veriport/shadow.json`) must not read the original project's `src/`, and the same holds the other way round.
+13. **A milestone is implemented on its own branch.** `veriport branch start <id>` creates a git worktree next to the project (a directory with `veriport/branch.json`). Only the implementation is merged from it; specs, acceptance checks and records are written in the project itself. The reviewer checks once whether the requirements are met, at most two rounds; `veriport branch merge` then merges only if the combined code passes every check of the milestones merged so far.
 
 ## Common commands
 

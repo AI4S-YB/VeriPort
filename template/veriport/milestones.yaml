@@ -1,9 +1,13 @@
-# Milestone ladder. The next level is entered only after the previous level has passed acceptance.
+# Milestones. One can start as soon as everything in its `needs` is merged; milestones that do not need each other are
+# worked on side by side, each on its own git branch (veriport branch).
 # Every level must have its own reference results; if only the final output can be compared, add dump statements to the reference software's source code to export intermediate state.
 # Defined here and locked together with the contract; the current status is recorded in veriport/state.json.
 milestones:
   - id: M1
     title: ""
+    # Ids of the milestones whose code this one builds on; [] when it needs none.
+    # Leave the field out and it needs the milestone listed before it.
+    needs: []
     # Source of the reference results: the final output files, or intermediate state exported from the reference source code
     oracle: ""
     # Which checks in tests/acceptance/ this corresponds to

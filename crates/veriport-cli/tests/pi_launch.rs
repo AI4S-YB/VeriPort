@@ -129,6 +129,7 @@ fn pi_is_the_default_agent_and_runs_with_the_veriport_extension() {
     assert!(!env.contains("VERIPORT_ROLE=") && !env.contains("VERIPORT_DRIVE_JOB"), "{env}");
     // 扩展据此把角色还没写完的话也送过来。
     assert!(env.contains("VERIPORT_PI_STREAM=1\n"), "{env}");
+    assert!(env.contains("VERIPORT_PARALLEL=2\n"), "{env}");
 
     // 逐字增量和普通工具的输出片段不进记录；角色的每一步留着。
     let log = fs::read_to_string(&run.log).unwrap();

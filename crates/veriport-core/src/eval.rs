@@ -179,7 +179,14 @@ pub struct EvalOutcome {
     pub cases_run: usize,
     /// 因为本地没有留出数据或没有要求运行而跳过的留出用例数。
     pub holdout_skipped: usize,
+    /// 属于还没有合并的里程碑、因此没有运行的用例数，见 [`crate::branches::not_due`]。
+    #[serde(skip_serializing_if = "is_zero")]
+    pub not_due: usize,
     pub sandbox: String,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl EvalOutcome {
@@ -204,6 +211,8 @@ pub struct EvalOptions {
     /// `auto`、`none`、`sandbox-exec` 或 `bwrap`。
     pub sandbox: String,
     pub keep_work: bool,
+    /// 不运行这些里程碑的用例：它们的代码还没有合并进来。
+    pub skip: std::collections::BTreeSet<String>,
 }
 
 /// 采集参考结果时的运行记录，保存为 `RUN.json`。
@@ -776,6 +785,10 @@ fn evaluate(runner: &Runner, options: &EvalOptions) -> Result<EvalOutcome> {
 
     let mut tally = Tally::default();
     for case in &checks.cases {
+        if options.skip.contains(&case.milestone) {
+            outcome.not_due += 1;
+            continue;
+        }
         let available = runner.evidence.join(&case.input).is_dir();
         if case.is_holdout() && (!options.include_holdout || !available) {
             outcome.holdout_skipped += 1;

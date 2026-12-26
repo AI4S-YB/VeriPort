@@ -427,7 +427,7 @@ impl Shared {
         app.save_connection()
     }
 
-    /// 六个角色都用同一个模型；空表示都同监督者。
+    /// 七个角色都用同一个模型；空表示都同监督者。
     pub fn pick_for_all(&self, model: &str) -> Result<()> {
         let mut app = self.app();
         app.config.subagent_model.clear();
@@ -494,12 +494,13 @@ impl Shared {
         self.app().refresh(true);
     }
 
-    pub fn start(&self, request: &str, permission_mode: &str, max_hours: f64, confirm_contract: bool) -> Result<String> {
+    pub fn start(&self, request: &str, permission_mode: &str, max_hours: f64, confirm_contract: bool, parallel: usize) -> Result<String> {
         let mut app = self.app();
         app.config.request = request.trim().to_string();
         app.config.permission_mode = permission_mode.to_string();
         app.config.max_hours = max_hours;
         app.config.confirm_contract = confirm_contract;
+        app.config.parallel = parallel;
         let found = app.detection.clone().context(t!("still checking this computer", "正在检查这台电脑"))?;
         let run = launch::start(&app.workdir, &app.config, &found)?;
         prefs::remember_workdir(&run.workdir);

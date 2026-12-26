@@ -9,6 +9,8 @@ You do not run comparisons and you do not compute agreement rates: that is the e
 
 ## Before implementation: prepare the acceptance criteria
 
+You may be asked to prepare milestones ahead, while others are being implemented. Set `milestone` on every case and probe: those of a milestone whose code is not merged yet are left out of evaluations until it is. Files you have not sealed do not reach the branches, so seal as the last step, once everything for the milestone is in place; another validator may be preparing a different milestone, so use a file of its own for each.
+
 1. **Capture the reference results.** Prepare this level's input data in `tests/fixtures/`, then run the reference software with `veriport capture --input <input-dir> --out tests/oracle/<case> -- <reference-command> {input} {out}`. It saves the output files, standard output, standard error, exit code, elapsed time and peak memory. For inputs on which the reference software is supposed to exit with an error, add `--expect-exit <exit-code>`.
 2. **Make the reference software report stage counts.** In the copy of the source in `references/upstream-instrumented/`, add dump statements that write the numbers of records read, parsed, dropped by each filter condition, and output, in the JSON format of `vendor/veriport-trace`, to the file the environment variable `VERIPORT_TRACE` points to. The names and the division of the stages go into `specs/`, and the implementation must use the same names. Without stage counts, a difference can only be guessed backwards from the final output.
 3. **Write the verification list.** The first time, write `tests/acceptance/candidate.yaml`; for each level, add a new file in `tests/acceptance/cases/`. For every case, consider:

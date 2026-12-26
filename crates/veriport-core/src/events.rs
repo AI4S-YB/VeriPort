@@ -117,7 +117,7 @@ pub struct Event {
     /// 本地时间，RFC 3339。
     pub time: String,
     /// init | approve | relock | seal | capture | eval | submit | rejected | milestone |
-    /// finding | tick | report | rollback | denied | delegate | returned
+    /// finding | tick | report | rollback | branch | review | merge | denied | delegate | returned
     pub kind: String,
     /// 角色名（main、implementer、validator……），或 terminal（不经 Agent，直接在终端运行）。
     pub actor: String,
@@ -132,7 +132,7 @@ pub struct Event {
 impl Event {
     pub fn group(&self) -> Group {
         match self.kind.as_str() {
-            "eval" | "submit" => Group::Eval,
+            "eval" | "submit" | "merge" => Group::Eval,
             "denied" | "rejected" => Group::Denied,
             "delegate" | "returned" => Group::Agent,
             _ => Group::Progress,
@@ -160,6 +160,7 @@ pub fn actor_label(actor: &str) -> String {
         "validator" => t!("validator", "验证 Agent").to_string(),
         "triager" => t!("triager", "分类 Agent").to_string(),
         "perf" => t!("perf agent", "性能 Agent").to_string(),
+        "reviewer" => t!("reviewer", "审查 Agent").to_string(),
         "terminal" | "" => t!("terminal", "终端").to_string(),
         // researcher、evaluator 等没有单独称呼的名字原样返回。
         other => other.to_string(),
@@ -198,6 +199,12 @@ pub fn current_actor(project: &Project) -> String {
 /// 追加一条事件。时间和迭代轮数自动填写。
 pub fn append(project: &Project, mut event: Event) -> Result<()> {
     event.time = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    // 里程碑分支里发生的事记进主项目的日志：研究者只看一条时间线。
+    let home = crate::branches::home(project);
+    if let Some(mark) = crate::branches::mark(&project.root) {
+        event.title = format!("[{}] {}", mark.milestone, event.title);
+    }
+    let project = &home;
     event.iteration = project.state().map(|state| state.iteration).unwrap_or(0);
     let mut line = serde_json::to_string(&event)?;
     line.push('\n');
@@ -238,7 +245,7 @@ pub fn record_as(
 
 /// 读取全部事件，按写入顺序。无法解析的行跳过。
 pub fn load(project: &Project) -> Vec<Event> {
-    fs::read_to_string(project.path(EVENTS))
+    fs::read_to_string(crate::branches::home(project).path(EVENTS))
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())

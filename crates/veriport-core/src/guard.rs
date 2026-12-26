@@ -100,6 +100,11 @@ fn mentions_path(command: &str, name: &str) -> bool {
 /// 命令里调用的 veriport 子命令。只看 `veriport` 之后的第一个非选项词，
 /// 引号里的自由文本（标题、说明）不算：`advice new --cost "需要研究者 relock"` 不是在运行 relock。
 fn veriport_subcommands(command: &str) -> Vec<String> {
+    veriport_calls(command).into_iter().map(|(sub, _)| sub).collect()
+}
+
+/// 同上，连同这条命令里子命令后面的全部词。
+fn veriport_calls(command: &str) -> Vec<(String, Vec<String>)> {
     // Windows 的绝对路径也可能写成反斜杠形式。
     #[cfg(windows)]
     let command = command.replace('\\', "/");
@@ -152,7 +157,8 @@ fn veriport_subcommands(command: &str) -> Vec<String> {
             } else if word.starts_with('-') {
                 index += 1;
             } else {
-                found.push(word.clone());
+                let rest = words[index + 1..].iter().take_while(|(word, _)| word != ";").map(|(word, _)| word.clone()).collect();
+                found.push((word.clone(), rest));
                 break;
             }
         }
@@ -284,6 +290,33 @@ impl GuardConfig {
                 .to_string(),
             );
         }
+        for (_, words) in veriport_calls(command).iter().filter(|(sub, _)| sub == "branch") {
+            // 动作前面可能插着选项（`branch -C 目录 merge`），所以找第一个认得的词，不只看紧跟着的那个。
+            let action = words.iter().find(|word| ["start", "update", "diff", "review", "merge", "drop"].contains(&word.as_str()));
+            let owner = match action.map(String::as_str) {
+                Some("review") => REVIEWER,
+                Some("start" | "merge" | "drop") => "main",
+                _ => continue,
+            };
+            if role != owner {
+                return Decision::Deny(if owner == REVIEWER {
+                    t!(
+                        "veriport: only the reviewer may record a review (veriport branch review); the agent that wrote the code and the supervisor cannot pass it themselves",
+                        "veriport：审查结论只能由审查 Agent 记录（veriport branch review），写代码的 Agent 和监督者都不能自己判通过"
+                    )
+                    .to_string()
+                } else {
+                    t!(
+                        "veriport: branches are started, merged and dropped by the supervisor; report what you finished and end your turn",
+                        "veriport：分支由监督者建立、合并和放弃；说明做完了什么，然后结束这一轮"
+                    )
+                    .to_string()
+                });
+            }
+        }
+        if command.contains(crate::branches::PARALLEL_ENV) || mentions_path(command, crate::branches::FILE) || mentions_path(command, crate::branches::MARK) {
+            return branches_denied();
+        }
         if command.contains(KEY_FILE) {
             return key_denied();
         }
@@ -306,6 +339,17 @@ impl GuardConfig {
             }
         }
         Decision::Allow
+    }
+}
+
+impl GuardConfig {
+    /// 命令里提到的路径，实现 Agent 看不到的，审查 Agent 也看不到。
+    fn reads_like_implementer(&self, locked: bool, command: &str) -> Decision {
+        let hidden = self.rules.iter().filter(|rule| rule.applies("implementer", Op::Read, locked));
+        hidden
+            .flat_map(|rule| rule.paths.iter().map(move |pattern| (rule, literal_prefix(pattern).trim_end_matches('/'))))
+            .find(|(_, name)| mentions_path(command, name))
+            .map_or(Decision::Allow, |(rule, name)| rule.deny(name))
     }
 }
 
@@ -388,6 +432,36 @@ pub(crate) const KEY_FILE: &str = "evaluator.key";
 
 /// 研究者决定的记录文件名。
 const RULINGS_FILE: &str = "rulings.json";
+
+/// 只读的审查角色。规则写在这里而不只在 `guard.json` 里：契约批准之后规则文件就不能改了，
+/// 以前建的项目也要能用它。
+const REVIEWER: &str = "reviewer";
+
+fn branches_denied() -> Decision {
+    Decision::Deny(
+        t!(
+            "veriport: how many milestones run at the same time is set by the user, and the record of branches and review rounds is kept by veriport branch; no agent may change either. veriport branch shows the current state",
+            "veriport：同时做几个里程碑由用户设定，分支和审查轮数由 veriport branch 记录，任何 Agent 都不能改。运行 veriport branch 看现在的情况"
+        )
+        .to_string(),
+    )
+}
+
+/// 里程碑分支里不能写的：这些只认主项目里的，写了也不会合并。
+fn branch_only_code(project: &Project, config: &GuardConfig, rel: &str) -> Decision {
+    let Some(mark) = crate::branches::mark(&project.root) else { return Decision::Allow };
+    let shared = ["veriport/", "specs/", "validation/", "tests/regression/", "references/"].iter().any(|dir| rel.starts_with(dir))
+        || lock::glob_set(&config.lock.evidence).map_or(true, |set| set.is_match(rel));
+    if !shared {
+        return Decision::Allow;
+    }
+    Decision::Deny(tf!(
+        "veriport: this directory is the branch of milestone {}, and only the implementation is merged from it. Specs, acceptance checks and records are written in the project itself: {} ({rel})",
+        "veriport：这里是里程碑 {} 的分支，只有实现会合并回去。规格、验收检查和各种记录要写在项目本身里：{}（{rel}）",
+        mark.milestone,
+        mark.of
+    ))
+}
 
 fn key_denied() -> Decision {
     Decision::Deny(
@@ -504,6 +578,15 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         report.decision = key_denied();
         return report;
     }
+    // 审查的轮数有上限：用完之后不再启动审查 Agent。
+    if matches!(tool, "Task" | "Agent") && input.hook_event_name.as_deref() != Some("PostToolUse") && role_from_agent_type(arg("subagent_type")) == REVIEWER {
+        if let Some(mark) = root.as_deref().and_then(crate::branches::mark) {
+            if let Err(reason) = crate::branches::review_allowed(&Project { root: PathBuf::from(&mark.of) }, &mark.milestone) {
+                report.decision = Decision::Deny(format!("veriport: {reason:#}"));
+                return report;
+            }
+        }
+    }
     if !matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "Read" | "Grep" | "Glob" | "Bash" | "PowerShell") {
         return report;
     }
@@ -534,7 +617,7 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         }
     };
     let locked = lock::is_locked(&project);
-    if !config.known_roles.contains(&report.role) {
+    if !config.known_roles.contains(&report.role) && report.role != REVIEWER {
         report.role = "main".to_string();
     }
     let role = report.role.as_str();
@@ -552,18 +635,31 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         }
         ("Bash" | "PowerShell", _, _) => {
             let command = arg("command").unwrap_or("");
-            match crate::guard_git::decide(&project.root, &cwd, command, &|rel| config.decide(locked, role, Op::Write, rel)) {
-                Decision::Allow => config.decide_bash(locked, role, command),
+            let write = |rel: &str| config.decide(locked, role, Op::Write, rel);
+            // 分支的版本记录存在主项目的仓库里，两边都要护住。
+            let shared = crate::branches::mark(&project.root).map(|mark| crate::guard_git::decide(Path::new(&mark.of), &cwd, command, &write)).filter(|decision| *decision != Decision::Allow);
+            match shared.unwrap_or_else(|| crate::guard_git::decide(&project.root, &cwd, command, &write)) {
+                // 审查 Agent 能看的和实现 Agent 一样多：看不到留出数据。
+                Decision::Allow => match config.decide_bash(locked, role, command) {
+                    Decision::Allow if role == REVIEWER => config.reads_like_implementer(locked, command),
+                    decided => decided,
+                },
                 denied => denied,
             }
         }
         (_, Some(op), Some(path)) => match relative(&project.root, &path) {
             Some(rel) if op == Op::Write && crate::guard_git::decide_edit(&rel) != Decision::Allow => crate::guard_git::decide_edit(&rel),
-            Some(rel) => config.decide(locked, role, op, &rel),
+            Some(rel) if op == Op::Write && (rel == crate::branches::FILE || rel == crate::branches::MARK) => branches_denied(),
+            Some(rel) if op == Op::Write && role == REVIEWER => Decision::Deny(tf!(
+                "veriport: the reviewer changes nothing; record what is unmet with veriport branch review ({rel})",
+                "veriport：审查 Agent 什么都不改；不满足的需求用 veriport branch review 记录（{rel}）"
+            )),
+            Some(rel) if op == Op::Write && branch_only_code(&project, &config, &rel) != Decision::Allow => branch_only_code(&project, &config, &rel),
+            Some(rel) => config.decide(locked, if role == REVIEWER { "implementer" } else { role }, op, &rel),
             None => Decision::Allow,
         },
         (_, None, Some(dir)) => match relative(&project.root, &dir) {
-            Some(rel) => config.decide_search(locked, role, &rel),
+            Some(rel) => config.decide_search(locked, if role == REVIEWER { "implementer" } else { role }, &rel),
             None => Decision::Allow,
         },
         _ => Decision::Allow,

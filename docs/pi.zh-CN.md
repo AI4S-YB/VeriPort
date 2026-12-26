@@ -4,7 +4,7 @@
 
 [pi](https://pi.dev) 是一个开源的编程 Agent（MIT 许可，[earendil-works/pi](https://github.com/earendil-works/pi)）。`veriport launch` 默认用它；加 `--agent claude` 仍然可以用 Claude Code。
 
-两种 Agent 跑的是同一套流程：同一个入口技能（`skills/port`）、同样的六份角色说明（`agents/`）、同样的防护规则、同一个独立评估方、同一份报告。不同的只是把 Agent 接到这些东西上的那一层。
+两种 Agent 跑的是同一套流程：同一个入口技能（`skills/port`）、同样的七份角色说明（`agents/`）、同样的防护规则、同一个独立评估方、同一份报告。不同的只是把 Agent 接到这些东西上的那一层。
 
 | | pi（默认） | Claude Code（`--agent claude`） |
 |---|---|---|

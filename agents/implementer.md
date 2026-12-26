@@ -30,6 +30,16 @@ You write the Rust implementation. Read `AGENTS.md`, the milestone the task spec
    When you find an issue in the reference software itself (a suspected bug, a crash, undefined behavior), reproduce it as is and record it with `veriport issue new`, attaching an input that reproduces it and its actual output. Do not "fix" it in passing.
 7. When you abandon an approach, keep code that looks redundant, or accommodate a special behavior of the reference software, write the reason in `decisions/`.
 
+## When working on a milestone branch
+
+A `veriport/branch.json` in the directory means you are on the branch of one milestone, next to other implementers on theirs. `veriport eval` there checks this milestone and the ones already merged.
+
+- Only the implementation is merged from here. Specs, acceptance checks and records in this directory are copies.
+- Stay within this milestone. Every file you change without need is a possible conflict with someone else's branch: do not reformat, rename or move code that belongs to another milestone.
+- When the task says the merge met conflicts, the files contain `<<<<<<< this branch` … `>>>>>>> main project` markers. Keep the behavior of both sides, remove the markers, and make `veriport eval` pass again.
+- When the task passes on unmet requirements from the review, fix exactly those, and for each one say in your delivery what you changed. If you are sure one is not a requirement, say where that is written instead of changing the code.
+- Number new entries in `decisions/queue.md` with the milestone in them (`QM3-1`), so that two branches do not use the same number. Do not commit, merge or switch branches yourself.
+
 ## When working in a shadow copy
 
 A `veriport/shadow.json` in the project means this is the copy for the shadow implementation: what you are writing is a second, independent implementation, used for comparing against the first.

@@ -47,10 +47,13 @@ flowchart LR
     W -- "not recommended" --> H1[["Researcher decides"]]
     W -- yes --> C["Contract and milestones<br/>approved, then locked"]
     C --> V
-    subgraph M ["For each milestone"]
+    subgraph M ["For each milestone, several side by side"]
         direction LR
-        V["Validator<br/>acceptance list"] --> I["Implementer<br/>Rust code"]
-        I --> E["Independent evaluator<br/>five layers, signed"]
+        V["Validator<br/>acceptance list"] --> I["Implementer<br/>on its own git branch"]
+        I --> RV["Reviewer<br/>requirements met?"]
+        RV -. "unmet, at most 2 rounds" .-> I
+        RV --> MG["Merge<br/>only if every check passes"]
+        MG --> E["Independent evaluator<br/>five layers, signed"]
         E --> T["Triager<br/>classify each difference"]
         T -. "bugs" .-> I
     end
@@ -59,6 +62,8 @@ flowchart LR
     F --> REP["Report"]
     REP --> H2[["Researcher decides"]]
 ```
+
+**Milestones run side by side.** Each milestone says which others it builds on. Those that do not need each other are worked on at the same time, two by default and as many as you set, each in its own git worktree. The reviewer only answers whether the requirements are met, at most twice per milestone. Then the tool merges one branch at a time: it first brings the merged code into the branch, runs every check on the combination, and changes the project only if all of them pass.
 
 Four things keep the loop honest:
 
@@ -82,7 +87,7 @@ On "not recommended" the workflow stops: the contract cannot be approved and not
 
 ## The cast
 
-Six role agents, a supervisor, and the two parties that are never an agent. The desktop app gives each one a face so a run can be read at a glance.
+Seven role agents, a supervisor, and the two parties that are never an agent. The desktop app gives each one a face so a run can be read at a glance.
 
 | Role | Does | Cannot |
 |---|---|---|
@@ -91,6 +96,7 @@ Six role agents, a supervisor, and the two parties that are never an agent. The 
 | **Spec-writer** | Contract, specs, milestones | Judge whether the rewrite is worth it |
 | **Implementer** | Writes the Rust implementation | See holdout data, edit specs or checks |
 | **Validator** | Declares what to check, in YAML; captures reference results | Edit the implementation |
+| **Reviewer** | Checks whether a milestone branch meets its requirements, at most two rounds | Change any file, ask for anything the requirements do not say |
 | **Triager** | Classifies every difference; records the reference software's own issues | Record a ruling on the researcher's behalf |
 | **Perf agent** | Diagnoses first, then optimizes one thing at a time with evidence | Change results without a ruling |
 | **Evaluator** | Builds, runs, compares, signs | *(a deterministic program, not a model)* |
@@ -260,7 +266,7 @@ The app is in English or Chinese: switch with the button at the top right, and i
 | `crates/veriport-ui` | The desktop app |
 | `template/` | The starting repository of every port, embedded in the binary at build time |
 | `template/vendor/veriport-trace` | A zero-dependency crate the port uses to report stage counts |
-| `agents/`, `skills/`, `hooks/`, `.claude-plugin/` | The Claude Code plugin: one entry skill, six role agents, the guard hook |
+| `agents/`, `skills/`, `hooks/`, `.claude-plugin/` | The Claude Code plugin: one entry skill, seven role agents, the guard hook |
 | `pi/` | The same guard and role agents for [pi](docs/pi.md): one extension and a note for the supervisor |
 | `examples/readstats` | A complete small example with a replayable `demo.sh` |
 | `docs/` | Getting started, the detailed guide and screenshots |

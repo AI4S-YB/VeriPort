@@ -597,8 +597,8 @@ pub fn logged_in(claude: &Path) -> Option<bool> {
 
 // ───────────────────────── 配置 ─────────────────────────
 
-/// 可以各自选模型的六个角色，按它们在一次移植里出场的顺序。
-pub const ROLES: [&str; 6] = ["profiler", "spec-writer", "validator", "implementer", "triager", "perf"];
+/// 可以各自选模型的七个角色，按它们在一次移植里出场的顺序。
+pub const ROLES: [&str; 7] = ["profiler", "spec-writer", "validator", "implementer", "reviewer", "triager", "perf"];
 
 /// 用 Claude 账号登录时可以选的模型别名。
 pub const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
@@ -641,6 +641,8 @@ pub struct Config {
     pub terminal: bool,
     /// 契约写好后停下，等研究者本人批准；否则由 Agent 批准后接着做。
     pub confirm_contract: bool,
+    /// 同时做几个里程碑，至少 1；见 [`crate::branches`]。
+    pub parallel: usize,
 }
 
 impl Default for Config {
@@ -658,6 +660,7 @@ impl Default for Config {
             max_hours: 3.0,
             terminal: false,
             confirm_contract: false,
+            parallel: crate::branches::DEFAULT_PARALLEL,
         }
     }
 }
@@ -737,6 +740,9 @@ impl Config {
             }
         }
         problems.extend(self.tuning_problems(detection));
+        if self.parallel == 0 {
+            problems.push(t!("at least one milestone has to be worked on at a time", "同时做的里程碑至少是 1 个").to_string());
+        }
         if !PERMISSION_MODES.contains(&self.permission_mode.as_str()) {
             problems.push(tf!("the permission mode must be {}", "权限模式只能是 {}", PERMISSION_MODES.join(" | ")));
         }
@@ -774,7 +780,7 @@ fn save_config(workdir: &Path, config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// 给这次运行单独准备一份插件，在六个角色的定义里写上各自的模型。
+/// 给这次运行单独准备一份插件，在七个角色的定义里写上各自的模型。
 ///
 /// 环境变量 `CLAUDE_CODE_SUBAGENT_MODEL` 只能给所有角色同一个模型；角色定义里的 `model` 才能分开，
 /// 而且可以写任意完整的模型名。副本放在配置目录，不放在模型干活的工作目录里。
@@ -1142,6 +1148,7 @@ exit "$status"
     command.env("VERIPORT_RUN_EXIT", &exit);
     command.env("VERIPORT_RUN_LOG", &log);
     command.env("VERIPORT_RUN_FILTER", if with_pi { PI_NOISE } else { r#""subtype":"thinking_tokens""# });
+    command.env(crate::branches::PARALLEL_ENV, config.parallel.to_string());
     command.env(APPROVAL_ENV, if config.confirm_contract { "1" } else { "0" });
     if with_pi {
         command.env("VERIPORT_PLUGIN_DIR", &plugin).env("VERIPORT_BIN", veriport);
@@ -1201,7 +1208,7 @@ exit "$status"
         command.env("CLAUDE_CODE_SUBAGENT_MODEL", &config.subagent_model);
     }
     if per_role {
-        // 旧版 Claude Code 里这个变量压过角色定义；六个角色都已写明，不再需要它。
+        // 旧版 Claude Code 里这个变量压过角色定义；各个角色都已写明，不再需要它。
         command.env_remove("CLAUDE_CODE_SUBAGENT_MODEL").env_remove("CLAUDE_CODE_SUBAGENT_MODEL_FORCE");
         command.env(ROLE_MODELS_ENV, "1");
     }
@@ -1474,26 +1481,33 @@ impl Run {
         if file.seek(SeekFrom::Start(size.saturating_sub(TAIL))).is_err() || file.read_to_end(&mut bytes).is_err() {
             return crew;
         }
-        let running = self.state() == State::Running;
+        // 几个角色可以同时干活，按每次调用的编号分别记。
+        let mut working: BTreeMap<String, String> = BTreeMap::new();
         for line in String::from_utf8_lossy(&bytes).lines() {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            let kind = value.get("type").and_then(|kind| kind.as_str()).unwrap_or_default();
-            let role = match kind {
-                "tool_execution_start" | "tool_execution_end" if value.get("toolName").and_then(|name| name.as_str()) == Some("veriport_role") => {
-                    value.pointer("/args/role").or_else(|| value.pointer("/result/details/role")).and_then(|role| role.as_str())
+            let text = |at: &str| value.pointer(at).and_then(|text| text.as_str()).unwrap_or_default();
+            let call = text("/toolCallId").to_string();
+            match text("/type") {
+                "tool_execution_end" if text("/toolName") == "veriport_role" => {
+                    let role = [working.remove(&call).unwrap_or_default(), text("/result/details/role").to_string()].into_iter().find(|role| !role.is_empty());
+                    if let Some(role) = role {
+                        crew.entry(role).or_insert(false);
+                    }
                 }
-                "tool_execution_update" => value.pointer("/partialResult/details/role").and_then(|role| role.as_str()),
-                _ => None,
-            };
-            if kind == "tool_execution_end" && value.get("toolName").and_then(|name| name.as_str()) == Some("veriport_role") {
-                // 交回了：不知道是谁时，全部算作停下。
-                match role {
-                    Some(role) => drop(crew.insert(role.to_string(), false)),
-                    None => crew.values_mut().for_each(|working| *working = false),
+                kind @ ("tool_execution_start" | "tool_execution_update") => {
+                    let role = if kind == "tool_execution_update" { text("/partialResult/details/role") } else if text("/toolName") == "veriport_role" { text("/args/role") } else { "" };
+                    let role = role.trim_start_matches("veriport:");
+                    if ROLES.contains(&role) {
+                        crew.insert(role.to_string(), false);
+                        working.insert(call, role.to_string());
+                    }
                 }
-            } else if let Some(role) = role.filter(|role| ROLES.contains(role)) {
-                crew.values_mut().for_each(|working| *working = false);
-                crew.insert(role.to_string(), running);
+                _ => {}
+            }
+        }
+        if self.state() == State::Running {
+            for role in working.into_values() {
+                crew.insert(role, true);
             }
         }
         crew
@@ -1534,7 +1548,8 @@ pub fn projects(workdir: &Path) -> Vec<PathBuf> {
         consider(root);
     }
     for entry in fs::read_dir(workdir).into_iter().flatten().flatten() {
-        if entry.path().is_dir() {
+        // 里程碑的分支是项目的一部分，不单独算一个项目。
+        if entry.path().is_dir() && !entry.path().join(crate::branches::MARK).is_file() {
             consider(entry.path());
         }
     }

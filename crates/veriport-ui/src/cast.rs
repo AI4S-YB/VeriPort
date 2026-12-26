@@ -62,7 +62,7 @@ mod tests {
         use veriport_core::lang::{with, Lang};
         for lang in [Lang::En, Lang::Zh] {
             with(lang, || {
-                for key in ["main", "profiler", "spec-writer", "implementer", "validator", "triager", "perf", "terminal"] {
+                for key in ["main", "profiler", "spec-writer", "implementer", "validator", "reviewer", "triager", "perf", "terminal"] {
                     assert_eq!(persona(key).name(), actor_label(key), "{key}");
                 }
                 for persona in &CAST {

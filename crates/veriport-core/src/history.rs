@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::events::{self, EvalBrief};
 use crate::guard::{self, Op};
 use crate::project::{self, Project, State};
-use crate::{attest, checks, launch, lock, shadow};
+use crate::{attest, branches, checks, launch, lock, shadow};
 
 /// 快照所在的分支。
 pub const BRANCH: &str = "veriport-snapshots";
@@ -67,24 +67,27 @@ pub fn how_to_install() -> &'static str {
     }
 }
 
-struct Git {
+pub(crate) struct Git {
     program: PathBuf,
     root: PathBuf,
+    /// 这个目录的快照存在哪条分支上：项目是 [`REF`]，里程碑的 worktree 各有自己的一条。
+    reference: String,
 }
 
 impl Git {
     /// 项目自己的仓库；还没有就是空的。
-    fn open(root: &Path) -> Result<Option<Git>> {
+    pub(crate) fn open(root: &Path) -> Result<Option<Git>> {
         let program = find_git().with_context(|| tf!("git is not installed; {}", "没有安装 git；{}", how_to_install()))?;
-        Ok(root.join(".git").exists().then(|| Git { program, root: root.to_path_buf() }))
+        let reference = branches::mark(root).map_or_else(|| REF.to_string(), |mark| branches::reference(&mark.milestone));
+        Ok(root.join(".git").exists().then(|| Git { program, root: root.to_path_buf(), reference }))
     }
 
-    fn open_or_create(root: &Path) -> Result<Git> {
+    pub(crate) fn open_or_create(root: &Path) -> Result<Git> {
         if let Some(git) = Self::open(root)? {
             return Ok(git);
         }
         let program = find_git().context("git")?;
-        let git = Git { program, root: root.to_path_buf() };
+        let git = Git { program, root: root.to_path_buf(), reference: REF.to_string() };
         // 空模板：不带示例钩子。HEAD 指向快照分支，`git log`、`git diff` 和图形客户端直接就能用。
         git.run(&["init", "-q", "--template="], None)?;
         git.run(&["symbolic-ref", "HEAD", REF], None)?;
@@ -130,7 +133,7 @@ impl Git {
         command
     }
 
-    fn run(&self, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    pub(crate) fn run(&self, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>> {
         self.run_with(args, input, None)
     }
 
@@ -160,13 +163,19 @@ impl Git {
         Ok(output.stdout)
     }
 
-    fn line(&self, args: &[&str]) -> Result<String> {
+    /// 运行一条用退出码说话的 git 命令，返回退出码和标准输出。
+    pub(crate) fn ask(&self, args: &[&str]) -> Result<(Option<i32>, Vec<u8>)> {
+        let output = self.command().args(args).stdin(Stdio::null()).output().with_context(|| tf!("cannot run {}", "无法运行 {}", self.program.display()))?;
+        Ok((output.status.code(), output.stdout))
+    }
+
+    pub(crate) fn line(&self, args: &[&str]) -> Result<String> {
         Ok(String::from_utf8_lossy(&self.run(args, None)?).trim().to_string())
     }
 
     /// 最新的快照。
     fn head(&self) -> Option<String> {
-        self.line(&["rev-parse", "--verify", "--quiet", &format!("{REF}^{{commit}}")]).ok().filter(|id| !id.is_empty())
+        self.line(&["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", self.reference)]).ok().filter(|id| !id.is_empty())
     }
 }
 
@@ -193,7 +202,7 @@ pub fn surrounding(root: &Path) -> Option<PathBuf> {
 // ───────────────────────── 哪些文件 ─────────────────────────
 
 /// 哪些文件算实现，哪些文件不进快照。
-struct Scope {
+pub(crate) struct Scope {
     sources: GlobSet,
     /// 即使匹配了 `sources` 也不算实现：验收标准和各种记录。
     kept: GlobSet,
@@ -203,7 +212,7 @@ struct Scope {
 
 impl Scope {
     /// `strict` 时验收清单读不懂就报错；存快照时不为此失败，按默认的实现范围处理。
-    fn new(project: &Project, strict: bool) -> Result<Self> {
+    pub(crate) fn new(project: &Project, strict: bool) -> Result<Self> {
         let rules = project.guard()?;
         let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
         let mut sources = checks::Candidate::default().sources;
@@ -215,7 +224,7 @@ impl Scope {
         sources.extend(owned(&["rust-toolchain", "rust-toolchain.toml", ".cargo/**", "benches/**", "examples/**"]));
         let mut kept = owned(&["veriport/**", "decisions/**", "validation/**", "specs/**", "holdout/**", "references/**", "target/**"]);
         kept.extend(rules.lock.contract.iter().chain(&rules.lock.evidence).cloned());
-        let mut private = owned(&["holdout/**", "references/**", "target/**", events::ACTOR_MARK]);
+        let mut private = owned(&["holdout/**", "references/**", "target/**", events::ACTOR_MARK, "veriport/.*.busy", branches::MARK]);
         private.push(format!("{}/**", launch::RUNS_DIR));
         // 评估方的密钥，以及建在项目里面的评估方目录（里面有留出数据），任何角色都不能看。
         private.push(format!("**/{}", guard::KEY_FILE));
@@ -229,6 +238,12 @@ impl Scope {
     fn implementation(&self, rel: &str) -> bool {
         self.sources.is_match(rel) && !self.kept.is_match(rel)
     }
+
+    /// 在里程碑分支和主项目之间来回带的文件：实现，以及随实现写的说明、许可证这些。
+    /// 契约、验收标准和各种记录只认主项目里的，见 [`crate::branches`]。
+    pub(crate) fn carried(&self, rel: &str) -> bool {
+        !self.kept.is_match(rel) && !self.private.is_match(rel) && !rel.starts_with("benchmarks/runs/") && !rel.starts_with("tests/regression/")
+    }
 }
 
 /// git 不收、或者交给它会读错的路径。
@@ -237,7 +252,7 @@ fn awkward(rel: &str) -> bool {
 }
 
 /// 把工作区现在的样子写成一棵树。返回树的编号和因为太大（或路径特殊）没有收进来的文件数。
-fn write_tree(git: &Git, scope: &Scope) -> Result<(String, usize)> {
+pub(crate) fn write_tree(git: &Git, scope: &Scope) -> Result<(String, usize)> {
     let index = TempIndex::new();
     // 索引是空的，所以列出的是全部没有被 .gitignore 排除的文件。
     let listed = git.run_with(&["ls-files", "-z", "--others", "--exclude-standard"], None, Some(&index.0))?;
@@ -311,12 +326,16 @@ pub enum Kind {
     Relock,
     BeforeRollback,
     Rollback,
+    /// 为一个里程碑建立分支之前。
+    Branch,
+    /// 一个里程碑的分支并进来之后。
+    Merge,
     /// 不是工具存的：有人在这个分支上自己提交了一次。
     Other,
 }
 
 impl Kind {
-    const ALL: [Kind; 8] = [Kind::Init, Kind::Eval, Kind::Submit, Kind::Milestone, Kind::Approve, Kind::Relock, Kind::BeforeRollback, Kind::Rollback];
+    const ALL: [Kind; 10] = [Kind::Init, Kind::Eval, Kind::Submit, Kind::Milestone, Kind::Approve, Kind::Relock, Kind::BeforeRollback, Kind::Rollback, Kind::Branch, Kind::Merge];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -328,6 +347,8 @@ impl Kind {
             Kind::Relock => "relock",
             Kind::BeforeRollback => "before-rollback",
             Kind::Rollback => "rollback",
+            Kind::Branch => "branch",
+            Kind::Merge => "merge",
             Kind::Other => "commit",
         }
     }
@@ -431,6 +452,8 @@ impl Snapshot {
             Kind::Relock => tf!("Acceptance criteria relocked by {}", "验收标准由 {} 重新锁定", self.subject),
             Kind::BeforeRollback => tf!("Just before rolling back to {}", "退回到 {} 之前", short(&self.subject)),
             Kind::Rollback => tf!("Rolled back to {}", "已退回到 {}", short(&self.subject)),
+            Kind::Branch => tf!("Branch started: {}", "建立分支：{}", self.subject),
+            Kind::Merge => tf!("Milestone {} merged: {result}", "并入里程碑 {}：{result}", self.subject),
             Kind::Other => self.subject.clone(),
         }
     }
@@ -529,9 +552,9 @@ fn commit(git: &Git, scope: &Scope, kind: Kind, subject: &str, result: Option<Ta
     }
     let id = String::from_utf8_lossy(&git.run(&args, Some(message.into_bytes()))?).trim().to_string();
     // 最后一个参数是预期的旧值：期间有别人存了一份，这里就失败重来，不会盖掉它。
-    git.run(&["update-ref", "-m", "veriport snapshot", REF, &id, parent.as_deref().unwrap_or("")], None)?;
+    git.run(&["update-ref", "-m", "veriport snapshot", &git.reference, &id, parent.as_deref().unwrap_or("")], None)?;
     // 用户没有自己的分支时，让 `git status` 和 `git diff` 相对最新的快照显示。
-    if git.line(&["symbolic-ref", "--quiet", "HEAD"]).is_ok_and(|head| head == REF) {
+    if git.line(&["symbolic-ref", "--quiet", "HEAD"]).is_ok_and(|head| head == git.reference) {
         let _ = git.run(&["read-tree", &id], None).and_then(|_| git.run(&["update-index", "-q", "--refresh"], None));
     }
     Ok(id)
@@ -580,7 +603,7 @@ fn parse_changes(raw: &[u8], scope: &Scope) -> Vec<Change> {
     changes
 }
 
-fn between(git: &Git, scope: &Scope, from: &str, to: &str) -> Result<Vec<Change>> {
+pub(crate) fn between(git: &Git, scope: &Scope, from: &str, to: &str) -> Result<Vec<Change>> {
     let raw = git.run(&["diff-tree", "-r", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "--numstat", "-z", from, to], None)?;
     Ok(parse_changes(&raw, scope))
 }
@@ -604,7 +627,7 @@ pub fn list(project: &Project, limit: usize) -> Result<Vec<Snapshot>> {
     let scope = Scope::new(project, false)?;
     let count = format!("--max-count={}", if limit == 0 { -1 } else { limit as i64 });
     let raw = git.run(
-        &["log", "--first-parent", &count, "--no-renames", "--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "--numstat", "-z", "--format=%x01veriport%x01%H%x00%cI%x00%ce%x00%B%x00", REF, "--"],
+        &["log", "--first-parent", &count, "--no-renames", "--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "--numstat", "-z", "--format=%x01veriport%x01%H%x00%cI%x00%ce%x00%B%x00", &git.reference, "--"],
         None,
     )?;
     let text = String::from_utf8_lossy(&raw);
@@ -655,7 +678,7 @@ fn resolve(git: &Git, id: &str) -> Result<String> {
         bail!("{}", no_such(id));
     }
     let full = git.line(&["rev-parse", "--verify", "--quiet", &format!("{id}^{{commit}}")]).ok().with_context(|| no_such(id))?;
-    let known = git.line(&["rev-list", "--first-parent", REF, "--"])?;
+    let known = git.line(&["rev-list", "--first-parent", &git.reference, "--"])?;
     known.lines().find(|known| *known == full).map(str::to_string).with_context(|| no_such(id))
 }
 
@@ -701,6 +724,7 @@ fn live_run(project: &Project) -> Option<String> {
     let mut mine = vec![canonical(project.root.clone())];
     // 对照副本由原项目的那次运行一起管。
     mine.extend(shadow::origin(&project.root).map(canonical));
+    mine.push(canonical(branches::home(project).root));
     let workdirs = [project.root.parent().map(Path::to_path_buf), Some(project.root.clone())];
     workdirs
         .into_iter()
@@ -754,6 +778,8 @@ pub fn rollback(project: &Project, actor: &str, id: &str) -> Result<Rollback> {
     let evaluated = attest::load_all(project)?.0.into_iter().filter(|item| item.body.candidate == candidate).map(|item| item.body.evaluated_at).collect();
     state.rollback = Some(Mark { snapshot: target.id.clone(), at: at.clone(), candidate, before: evaluated });
     project.save_state(&state)?;
+    // 退掉的里程碑不再算已经合并，要重新做。
+    branches::rolled_back(project, git.run(&["cat-file", "blob", &format!("{}:{}", target.id, branches::FILE)], None).ok().as_deref())?;
 
     let mut outcome = Rollback { target, changes, withdrawn, before, after: None };
     outcome.write_ledger(project, &at);
@@ -811,7 +837,7 @@ fn withdrawn(now: &State, then: &State) -> Vec<String> {
 }
 
 /// 取出若干个文件的内容，顺序与 `blobs` 相同。
-fn contents(git: &Git, blobs: &[&str]) -> Result<Vec<Vec<u8>>> {
+pub(crate) fn contents(git: &Git, blobs: &[&str]) -> Result<Vec<Vec<u8>>> {
     if blobs.is_empty() {
         return Ok(Vec::new());
     }
@@ -832,7 +858,7 @@ fn contents(git: &Git, blobs: &[&str]) -> Result<Vec<Vec<u8>>> {
     Ok(out)
 }
 
-fn restore(git: &Git, changes: &[Change]) -> Result<()> {
+pub(crate) fn restore(git: &Git, changes: &[Change]) -> Result<()> {
     let root = &git.root;
     for change in changes {
         let path = Path::new(&change.path);
@@ -865,7 +891,7 @@ fn restore(git: &Git, changes: &[Change]) -> Result<()> {
     Ok(())
 }
 
-fn write_file(root: &Path, path: &Path, mode: &str, content: &[u8]) -> Result<()> {
+pub(crate) fn write_file(root: &Path, path: &Path, mode: &str, content: &[u8]) -> Result<()> {
     // 上级目录里有链接的话，写进去的地方可能在项目外面。
     for dir in path.ancestors().skip(1).take_while(|dir| *dir != root) {
         if fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_symlink()) {

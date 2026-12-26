@@ -47,10 +47,13 @@ flowchart LR
     W -- "不建议" --> H1[["研究者决定"]]
     W -- "值得" --> C["契约与里程碑<br/>批准后锁定"]
     C --> V
-    subgraph M ["每个里程碑"]
+    subgraph M ["每个里程碑，几个同时进行"]
         direction LR
-        V["验证 Agent<br/>验收清单"] --> I["实现 Agent<br/>Rust 代码"]
-        I --> E["独立评估方<br/>五层验证，带签名"]
+        V["验证 Agent<br/>验收清单"] --> I["实现 Agent<br/>在自己的 git 分支上"]
+        I --> RV["审查 Agent<br/>满足需求吗？"]
+        RV -. "不满足，最多 2 轮" .-> I
+        RV --> MG["合并<br/>全部检查通过才放行"]
+        MG --> E["独立评估方<br/>五层验证，带签名"]
         E --> T["分类 Agent<br/>给每条差异定性"]
         T -. "bug" .-> I
     end
@@ -59,6 +62,8 @@ flowchart LR
     F --> REP["报告"]
     REP --> H2[["研究者决定"]]
 ```
+
+**里程碑并行推进。** 每个里程碑写明它依赖哪几个；互不依赖的同时做，默认 2 个，可以设得更多，各在自己的 git worktree 里。审查 Agent 只回答“满足需求没有”，每个里程碑最多两轮。之后由工具一个一个合并：先把已合并的代码带进分支，在合起来的代码上跑完全部检查，都通过才改动项目。
 
 让这个循环不走样的是四件事：
 
@@ -82,7 +87,7 @@ flowchart LR
 
 ## 角色
 
-六个角色 Agent、一个监督者，以及两个永远不是 Agent 的角色。桌面界面给每个角色一个形象，一眼能看出一次运行里谁做了什么。
+七个角色 Agent、一个监督者，以及两个永远不是 Agent 的角色。桌面界面给每个角色一个形象，一眼能看出一次运行里谁做了什么。
 
 | 角色 | 做什么 | 不能做什么 |
 |---|---|---|
@@ -91,6 +96,7 @@ flowchart LR
 | **规格 Agent** | 契约、规格、里程碑 | 判断值不值得重写 |
 | **实现 Agent** | 写 Rust 实现 | 看留出数据，改规格和检查 |
 | **验证 Agent** | 用 YAML 声明检查什么；采集参考结果 | 改实现 |
+| **审查 Agent** | 检查里程碑的分支是否满足需求，最多两轮 | 改任何文件，提需求里没写的要求 |
 | **分类 Agent** | 给每条差异定性；记录参考软件自身的问题 | 替研究者记下裁决 |
 | **性能 Agent** | 先诊断，再带着证据一次优化一项 | 未经裁决改变结果 |
 | **评估方** | 构建、运行、比对、签名 | （一个确定性的程序，不是模型） |
@@ -258,7 +264,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 | `crates/veriport-ui` | 桌面界面 |
 | `template/` | 每个移植项目的初始仓库，编译时嵌入程序 |
 | `template/vendor/veriport-trace` | 零依赖的小库，移植出的程序用它报告阶段计数 |
-| `agents/`、`skills/`、`hooks/`、`.claude-plugin/` | Claude Code 插件：一个入口技能、六个角色 Agent、防护 hook |
+| `agents/`、`skills/`、`hooks/`、`.claude-plugin/` | Claude Code 插件：一个入口技能、七个角色 Agent、防护 hook |
 | `pi/` | 给 [pi](docs/pi.zh-CN.md) 用的同一套防护和角色 Agent：一个扩展和一份给监督者的说明 |
 | `examples/readstats` | 一个完整的小例子，`demo.sh` 可以重放 |
 | `docs/` | 上手文档、详细说明和截图 |

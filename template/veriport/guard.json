@@ -14,7 +14,7 @@
       "holdout/**"
     ]
   },
-  "known_roles": ["profiler", "spec-writer", "implementer", "validator", "triager", "perf"],
+  "known_roles": ["profiler", "spec-writer", "implementer", "validator", "reviewer", "triager", "perf"],
   "rules": [
     {
       "paths": ["src/**", "vendor/**", "Cargo.toml", "Cargo.lock", "tests/unit/**", "tests/acceptance/**", "specs/**"],

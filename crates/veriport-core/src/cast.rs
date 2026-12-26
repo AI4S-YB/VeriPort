@@ -1,6 +1,6 @@
 //! 角色的形象：每个角色一种颜色、一个 12×12 的像素头像、一个外号和一句话的职责。桌面界面和网页共用。
 //!
-//! 六个角色 Agent 和监督者是机器人，头上的东西说明它干什么；
+//! 七个角色 Agent 和监督者是机器人，头上的东西说明它干什么；
 //! 研究者是唯一的人；评估方是一把锁，因为它在 Agent 够不着的地方；终端是一块屏幕。
 
 use crate::events::Event;
@@ -44,7 +44,7 @@ fn pick((en, zh): (&'static str, &'static str)) -> &'static str {
     }
 }
 
-pub const CAST: [Persona; 12] = [
+pub const CAST: [Persona; 13] = [
     Persona {
         key: "main",
         name: ("supervisor", "监督者"),
@@ -148,6 +148,27 @@ pub const CAST: [Persona; 12] = [
             ".##########.",
             "...#oooo#...",
             ".##oowwoo##.",
+        ],
+    },
+    Persona {
+        key: "reviewer",
+        name: ("reviewer", "审查 Agent"),
+        nick: ("Checker", "质检"),
+        duty: ("Checks once whether the requirements are met", "只看需求满足没有"),
+        color: 0xbe185d,
+        sprite: [
+            "............",
+            ".....##.....",
+            "....#G#.....",
+            ".##########.",
+            "#oooooooooo#",
+            "#o####oooo##",
+            "#o#ww#o##oo#",
+            "#o####oooo##",
+            "#ooo####ooo#",
+            ".##########.",
+            "...#oooo#...",
+            ".##owwGwo##.",
         ],
     },
     Persona {
@@ -301,7 +322,8 @@ pub const CAST: [Persona; 12] = [
 
 /// 角色名对应的形象；空串和不认识的名字算终端。
 pub fn persona(key: &str) -> &'static Persona {
-    CAST.iter().find(|persona| persona.key == key).unwrap_or(&CAST[9])
+    let named = |key: &str| CAST.iter().find(|persona| persona.key == key);
+    named(key).or_else(|| named("terminal")).unwrap_or(&CAST[0])
 }
 
 /// 一条事件算在谁头上：研究者的决定算研究者的，其余按记录的角色。

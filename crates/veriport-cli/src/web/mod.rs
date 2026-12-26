@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use veriport_core::lang::{self, Lang};
 use veriport_core::transcript::Kind;
 use veriport_core::tty::Message;
-use veriport_core::{launch, prefs, t, tf};
+use veriport_core::{branches, launch, prefs, t, tf};
 
 use app::Shared;
 use http::{Request, Response};
@@ -316,7 +316,11 @@ impl Site {
             "/api/recheck" => shared.recheck(),
             "/api/start" => {
                 let hours = body.get("maxHours").and_then(Value::as_f64).filter(|hours| (0.0..=1000.0).contains(hours)).context("maxHours")?;
-                said = json!(shared.start(text("request"), text("permissionMode"), hours, body.get("confirmContract").and_then(Value::as_bool).unwrap_or(false))?);
+                let parallel = match body.get("parallel") {
+                    None | Some(Value::Null) => branches::DEFAULT_PARALLEL,
+                    Some(count) => count.as_u64().filter(|count| (1..=9999).contains(count)).context("parallel")? as usize,
+                };
+                said = json!(shared.start(text("request"), text("permissionMode"), hours, body.get("confirmContract").and_then(Value::as_bool).unwrap_or(false), parallel)?);
             }
             "/api/stop" => shared.stop(text("run"))?,
             "/api/say" => shared.say(text("run"), text("text"))?,

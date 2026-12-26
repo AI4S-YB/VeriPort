@@ -149,7 +149,7 @@ function accept(state) {
   S = state;
   if (!before || before.workdir !== S.workdir) {
     ui.request = S.config.request;
-    if (!before) Object.assign(ui, { mode: S.config.permission_mode, hours: S.config.max_hours, confirm: S.config.confirm_contract, name: S.desk.researcher });
+    if (!before) Object.assign(ui, { mode: S.config.permission_mode, hours: S.config.max_hours, confirm: S.config.confirm_contract, parallel: S.config.parallel, name: S.desk.researcher });
     Object.assign(ui, { target: null, pick: null, reading: null, outcome: null });
   } else if (before.dir !== S.dir) {
     Object.assign(ui, { pick: null, reading: null, outcome: null });
@@ -457,7 +457,7 @@ function picker() {
     h("div.options", options),
     h("div.row.small.wrap",
       !own && pill(S.testing ? T("Testing…", "测试中…") : T("Test this model", "测试这个模型"), () => act("test", { model: effective }), { disabled: S.testing || !effective }),
-      ui.picking && ui.picking !== P.narrator && picked && pill(T("Use it for all six roles", "六个角色都用它"), () => act("model-all", { model: picked })),
+      ui.picking && ui.picking !== P.narrator && picked && pill(T("Use it for all seven roles", "七个角色都用它"), () => act("model-all", { model: picked })),
       separate && pill(T("Everyone same as the supervisor", "全部改回同监督者"), () => act("model-all", { model: "" }))),
     S.tested && h("div.note", { class: S.tested.ok ? "green" : "red" }, (S.tested.ok ? "✓ " : "✗ ") + S.tested.text),
     !own && ui.picking !== P.narrator && effective && tuningBlock(effective));
@@ -486,10 +486,12 @@ function modelsLine(models) {
     model ? h("span", h("span.mono", model), how(model)) : S.connection.ownLogin ? h("span.muted", T(`${agentName()}'s default`, `${agentName()} 的默认模型`)) : h("span.note.amber", T("not chosen yet", "还没有选")))));
 }
 
+const wholeFromOne = (text) => /^[1-9]\d{0,3}$/.test(String(text).trim());
+
 async function start() {
   if (ui.busy) return;
   set({ busy: "start" });
-  const id = await act("start", { request: ui.request, permissionMode: ui.mode, maxHours: ui.hours, confirmContract: ui.confirm });
+  const id = await act("start", { request: ui.request, permissionMode: ui.mode, maxHours: ui.hours, confirmContract: ui.confirm, parallel: Number(ui.parallel) });
   ui.busy = "";
   if (id) { ui.target = id; go("terminal"); } else render();
 }
@@ -497,6 +499,7 @@ async function start() {
 function startCard() {
   const problems = [...(S.problems || [T("still checking this computer", "正在检查这台电脑")])];
   if (!(ui.request || "").trim()) problems.push(T("say above what to port", "还没有写要移植什么"));
+  if (!wholeFromOne(ui.parallel)) problems.push(T("milestones at the same time: write a whole number from 1 up", "同时做几个里程碑：写一个不小于 1 的整数"));
   const mode = (value, name, what, color) => h("button.mode", { class: ui.mode === value ? "on" : "", "aria-pressed": String(ui.mode === value), onclick: () => set({ mode: value }) }, h("span.strong", name), h("span.note", { class: ui.mode === value ? color : "" }, what));
   return h("div.card.big",
     textInput("request", T("One sentence, e.g. rewrite fastx_trimmer in Rust", "一句话，例如：用 Rust 重写 fastx_trimmer"), { class: "large" }),
@@ -517,6 +520,8 @@ function startCard() {
         ? T("The run stops when the contract is drafted. You read it and approve it on the Decisions page.", "契约（做什么、做到什么程度）写好后停下，你在“决定”页看过再批准。")
         : T("The contract says what is ported and how good it has to be. The run goes on as soon as it is drafted.", "契约写明做什么、做到什么程度。写好后不等你，直接往下做。"))),
     field(T("Time limit", "时间上限"), segments([[1, T("1 hour", "1 小时")], [3, T("3 hours", "3 小时")], [8, T("8 hours", "8 小时")], [0, T("No limit", "不限")]], ui.hours, (hours) => set({ hours }))),
+    field(T("Milestones at once", "同时做的里程碑"), h("div.row", textInput("parallel", "2", { type: "number", min: "1", step: "1", style: "width:88px", "aria-label": T("Milestones at once", "同时做的里程碑") }),
+      h("span.muted.grow", T("Up to this many are worked on side by side, each on its own git branch, and merged one at a time after a review. More finish sooner and use up the model quota faster.", "最多同时做这么多个，各在自己的 git 分支上，审查之后一个一个合并。数字越大越快，额度也用得越快。")))),
     field("", h("div.row", primary(ui.busy === "start" ? T("Starting…", "正在启动…") : T("Start", "启动"), start, !problems.length && !ui.busy),
       h("div.grow", problems.length
         ? h("span.note.amber", T(`Cannot start yet: ${problems.join("; ")}`, `还不能启动：${problems.join("；")}`))

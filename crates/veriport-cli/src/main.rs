@@ -1,3 +1,4 @@
+mod branch;
 mod history;
 #[cfg(unix)]
 mod web;
@@ -18,7 +19,7 @@ use veriport_core::report::{self, status_label, Summary, Verdict};
 use veriport_core::worth::{self, Gate};
 use veriport_core::lang::Lang;
 use veriport_core::{t, tf};
-use veriport_core::{advice, bench, checks, corpus, crosscheck, decide, launch, lock, refissue, shadow, template, Project};
+use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, launch, lock, refissue, shadow, template, Project};
 
 #[derive(Parser)]
 #[command(name = "veriport", version, about = "Verifiably rewrite existing scientific software in Rust")]
@@ -117,7 +118,7 @@ enum Command {
         /// Model of the role agents; defaults to the main session's model
         #[arg(long, default_value = "")]
         subagent_model: String,
-        /// Model of one role, e.g. implementer=deepseek/deepseek-flash; repeat for other roles (profiler, spec-writer, validator, implementer, triager, perf)
+        /// Model of one role, e.g. implementer=deepseek/deepseek-flash; repeat for other roles (profiler, spec-writer, validator, implementer, reviewer, triager, perf)
         #[arg(long = "role-model", value_name = "ROLE=MODEL", value_parser = role_model)]
         role_models: Vec<(String, String)>,
         /// Model that reports every 10 minutes how far the project is, separately from the agent; defaults to the main session's model, off turns it off. Needs the gateway
@@ -147,6 +148,9 @@ enum Command {
         /// Stop once the contract is drafted and wait for you to approve it (veriport approve --by <name>, or the Decisions page of the app)
         #[arg(long)]
         confirm_contract: bool,
+        /// How many milestones may be worked on at the same time, each on its own git branch; any number from 1 up. More finish sooner and use up the model quota faster
+        #[arg(long, value_name = "N", default_value_t = branches::DEFAULT_PARALLEL, value_parser = positive)]
+        parallel: usize,
     },
     /// List the runs started from this working directory; runs stop <id> stops one
     Runs {
@@ -307,6 +311,11 @@ enum Command {
         /// Show only one kind: eval (evaluations) | denied (blocked) | agent (role delegation)
         #[arg(long)]
         only: Option<String>,
+    },
+    /// Milestones worked on side by side, each in its own git worktree. Without a subcommand: what is open, what can start, what is waiting
+    Branch {
+        #[command(subcommand)]
+        command: Option<branch::BranchCommand>,
     },
     /// Snapshots of the project, taken automatically: what changed and when. With one id, the files changed in that snapshot; with two, the files changed between them
     History {
@@ -645,6 +654,9 @@ fn print_outcome(outcome: &EvalOutcome) {
     if outcome.holdout_skipped > 0 {
         println!("{}", tf!("  {} holdout cases were not run: there is no holdout data here", "  有 {} 个留出用例没有运行：这里没有留出数据", outcome.holdout_skipped));
     }
+    if outcome.not_due > 0 {
+        println!("{}", tf!("  {} cases were not run: their milestones are not part of this code yet", "  有 {} 个用例没有运行：它们的里程碑还不在这份代码里", outcome.not_due));
+    }
     let failed = outcome.failed();
     if !failed.is_empty() {
         println!();
@@ -669,7 +681,8 @@ fn print_outcome(outcome: &EvalOutcome) {
 fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<ExitCode> {
     let body = attestation.body()?;
     let path = attest::save(project, attestation)?;
-    let sync = findings::sync_from_eval(project, &body.outcome)?;
+    // 分支上的检查由做这个里程碑的 Agent 自己改到通过，不建发现；合并时才对账。
+    let sync = if branches::mark(&project.root).is_some() { Default::default() } else { findings::sync_from_eval(project, &body.outcome)? };
 
     let brief = EvalBrief::from_attestation(attestation, trust)?;
     let (passed, total) = brief.totals();
@@ -695,6 +708,11 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
     events::record_as(project, &events::current_actor(project), kind, title, notes.join(t!("; ", "；")), Some(brief));
     let snapshot = snapshots::record(project, moment, "", Some(tally));
     print_outcome(&body.outcome);
+    let later = branches::not_due(project);
+    let early = body.outcome.failed().iter().filter(|result| later.contains(&result.milestone)).count();
+    if early > 0 {
+        println!("{}", tf!("  {early} of them belong to milestones that are not merged yet: no findings are created for those", "  其中 {early} 项属于还没有合并的里程碑：不为它们建发现"));
+    }
     println!();
     println!("{}", tf!("Attestation: {}", "评估证明：{}", path.strip_prefix(&project.root).unwrap_or(&path).display()));
     if let Some(id) = snapshot {
@@ -820,7 +838,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             veriport_core::narrate::run(serde_json::from_str(&job)?)?;
             Ok(ExitCode::SUCCESS)
         })(),
-        Command::Launch { request, agent, model, subagent_model, role_models, summary_model, thinking, context, max_output, gateway, own_login, permission_mode, max_hours, confirm_contract } => (|| {
+        Command::Launch { request, agent, model, subagent_model, role_models, summary_model, thinking, context, max_output, gateway, own_login, permission_mode, max_hours, confirm_contract, parallel } => (|| {
             let mut config = launch::Config {
                 agent: agent.clone(),
                 request: request.clone(),
@@ -834,6 +852,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                 max_hours: *max_hours,
                 terminal: false,
                 confirm_contract: *confirm_contract,
+                parallel: *parallel,
             };
             tune(&mut config, [("thinking", thinking), ("context", context), ("output", max_output)])?;
             let detection = launch::detect(gateway);
@@ -1024,6 +1043,10 @@ fn tune(config: &mut launch::Config, settings: [(&str, &Vec<String>); 3]) -> Res
     Ok(())
 }
 
+fn positive(text: &str) -> Result<usize, String> {
+    text.parse().ok().filter(|count| *count > 0).ok_or_else(|| t!("give a whole number from 1 up", "请写一个不小于 1 的整数").to_string())
+}
+
 fn role_model(text: &str) -> Result<(String, String), String> {
     match text.split_once('=') {
         Some((role, model)) if launch::ROLES.contains(&role) && !model.is_empty() => Ok((role.to_string(), model.to_string())),
@@ -1036,7 +1059,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return result;
     }
 
-    let project = Project::discover(&cli.dir)?;
+    let mut project = Project::discover(&cli.dir)?;
     // 和 `git -C`、`make -C` 一样：命令里的相对路径从 -C 给的目录算起。Agent 常从工作目录用
     // `veriport -C <项目> shadow ../<项目>-shadow`，按进程的当前目录算会落到工作目录之外。
     let beside = |path: PathBuf| -> PathBuf {
@@ -1057,6 +1080,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     // 先认领 hook 留下的角色记号，免得它被后面的命令误用。
     events::current_actor(&project);
+    if let Some(mark) = branches::mark(&project.root) {
+        match &cli.command {
+            // 记录只有一份，在主项目里；从分支里写也写到那里。
+            Command::Branch { .. } | Command::Issue { .. } | Command::Advice { .. } | Command::Finding { .. } | Command::Log { .. } => project = branches::home(&project),
+            Command::Eval { .. } | Command::Check | Command::Status { .. } | Command::Bench { .. } | Command::History { .. } | Command::Thickness { .. } => {}
+            _ => bail!(
+                "{}",
+                tf!(
+                    "this is the branch of milestone {}; run this command on the project itself: veriport -C {}",
+                    "这里是里程碑 {} 的分支；请对项目本身运行这条命令：veriport -C {}",
+                    mark.milestone,
+                    mark.of
+                )
+            ),
+        }
+    }
     match cli.command {
         Command::Init { .. }
         | Command::Doctor { .. }
@@ -1666,14 +1705,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             println!("{id} → {}", status_label(&status));
         }
+        Command::Branch { command } => return branch::run(&project, command),
         Command::History { from, to, changes, limit } => history::show(&project, from.as_deref(), to.as_deref(), changes, limit)?,
         Command::Rollback { snapshot, dry_run } => history::rollback(&project, &events::current_actor(&project), &snapshot, dry_run)?,
         Command::Tick => {
-            let mut state = project.state()?;
-            state.iteration += 1;
-            project.save_state(&state)?;
-            events::record(&project, "tick", tf!("Entered iteration {}", "进入第 {} 轮", state.iteration), "");
-            println!("{}", tf!("Iteration {}", "第 {} 轮", state.iteration));
+            let round = project.tick()?;
+            events::record(&project, "tick", tf!("Entered iteration {round}", "进入第 {round} 轮"), "");
+            println!("{}", tf!("Iteration {round}", "第 {round} 轮"));
         }
     }
     Ok(ExitCode::SUCCESS)

@@ -54,7 +54,7 @@ impl Dashboard {
             }))
     }
 
-    /// 左边是监督者、六个角色和写进度汇报的，右边是选中的那一个可以用的模型。
+    /// 左边是监督者、七个角色和写进度汇报的，右边是选中的那一个可以用的模型。
     fn roster(&self, detection: &Detection, cx: &mut Context<Self>) -> Div {
         let mut team = div().flex_none().w(px(284.)).flex().flex_col().p(px(8.)).gap(px(2.)).border_r_1().border_color(rgb(BORDER));
         for (index, role) in std::iter::once(None).chain(launch::ROLES.into_iter().map(Some)).chain((!self.own_login).then_some(Some(launch::NARRATOR))).enumerate() {
@@ -198,7 +198,7 @@ impl Dashboard {
             actions = actions.child(pill("test-model", label, false).when(!ready, |this| this.opacity(0.5)).when(ready, |this| this.on_click(cx.listener(|this, _, _, cx| this.test_model(cx)))));
         }
         if self.picking.is_some_and(|role| role != launch::NARRATOR) && !picked.is_empty() {
-            actions = actions.child(pill("roles-all", t!("Use it for all six roles", "六个角色都用它"), false).on_click(cx.listener(move |this, _, _, cx| {
+            actions = actions.child(pill("roles-all", t!("Use it for all seven roles", "七个角色都用它"), false).on_click(cx.listener(move |this, _, _, cx| {
                 this.config.subagent_model.clear();
                 this.config.role_models = launch::ROLES.iter().map(|role| (role.to_string(), model.clone())).collect();
                 this.save_connection();

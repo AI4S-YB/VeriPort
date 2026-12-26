@@ -167,6 +167,10 @@ pub struct Milestone {
     pub oracle: String,
     #[serde(deserialize_with = "loose::string")]
     pub acceptance: String,
+    /// 要先合并好哪些里程碑才能开始做这一个。没有写时是前一个（以前建的项目都没有写，仍然一个接一个做）；
+    /// 写成空表示不依赖任何里程碑。
+    #[serde(deserialize_with = "loose::names")]
+    pub needs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -254,6 +258,35 @@ impl Project {
             .collect())
     }
 
+    /// 每个里程碑要先等哪些做完，没写的按前一个补齐，顺序同 `milestones.yaml`。
+    /// 写了不存在的编号、重复的编号或者互相等待时出错：那样的阶梯永远做不完。
+    pub fn needs(&self) -> Result<Vec<(Milestone, Vec<String>)>> {
+        let milestones = self.milestones()?;
+        let ids: Vec<String> = milestones.iter().map(|m| m.id.clone()).collect();
+        let mut all = Vec::new();
+        for (index, milestone) in milestones.into_iter().enumerate() {
+            let id = &milestone.id;
+            if ids[..index].contains(id) {
+                bail!("{}", tf!("{MILESTONES}: the id {id} is used twice", "{MILESTONES}：编号 {id} 用了两次"));
+            }
+            let needs = milestone.needs.clone().unwrap_or_else(|| index.checked_sub(1).map(|before| ids[before].clone()).into_iter().collect());
+            if let Some(unknown) = needs.iter().find(|need| !ids.contains(need)) {
+                bail!("{}", tf!("{MILESTONES}: {id} needs {unknown}, which is not a milestone", "{MILESTONES}：{id} 依赖的 {unknown} 不是里程碑"));
+            }
+            all.push((milestone, needs));
+        }
+        // 反复划掉依赖都已划掉的；剩下的就是互相等待的。
+        let mut done: Vec<&str> = Vec::new();
+        while let Some((next, _)) = all.iter().find(|(m, needs)| !done.contains(&m.id.as_str()) && needs.iter().all(|need| done.contains(&need.as_str()))) {
+            done.push(&next.id);
+        }
+        let stuck: Vec<&str> = ids.iter().map(String::as_str).filter(|id| !done.contains(id)).collect();
+        if !stuck.is_empty() {
+            bail!("{}", tf!("{MILESTONES}: these milestones wait for each other and can never start: {}", "{MILESTONES}：这些里程碑互相等待，永远开始不了：{}", stuck.join(t!(", ", "、"))));
+        }
+        Ok(all)
+    }
+
     pub fn guard(&self) -> Result<GuardConfig> {
         serde_json::from_str(&self.read(GUARD)?).with_context(|| tf!("{GUARD} is malformed", "{GUARD} 格式错误"))
     }
@@ -273,7 +306,16 @@ impl Project {
         setting.unwrap_or_else(|| Lang::of_text(&self.contract().map(|contract| contract.request).unwrap_or_default()))
     }
 
+    pub fn tick(&self) -> Result<u64> {
+        let _alone = self.exclusive("state")?;
+        let mut state = self.state()?;
+        state.iteration += 1;
+        self.save_state(&state)?;
+        Ok(state.iteration)
+    }
+
     pub fn set_report_lang(&self, lang: crate::lang::Lang) -> Result<()> {
+        let _alone = self.exclusive("state")?;
         let mut state = self.state()?;
         state.report_lang = Some(lang.code().to_string());
         self.save_state(&state)
@@ -282,6 +324,15 @@ impl Project {
     pub fn save_state(&self, state: &State) -> Result<()> {
         let text = serde_json::to_string_pretty(state)? + "\n";
         fs::write(self.path(STATE), text).with_context(|| tf!("cannot write {STATE}", "无法写入 {STATE}"))
+    }
+
+    /// 改动共用文件（状态、锁、分支登记）之前先占住：几个 Agent 会同时运行 veriport 命令，
+    /// 各自“读出、改、写回”会丢掉别人刚写的。返回值放手时释放；进程被杀，系统也会释放。
+    pub(crate) fn exclusive(&self, what: &str) -> Result<fs::File> {
+        let rel = format!("veriport/.{what}.busy");
+        let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.path(&rel)).with_context(|| tf!("cannot write {rel}", "无法写入 {rel}"))?;
+        file.lock().with_context(|| rel)?;
+        Ok(file)
     }
 
     pub fn metrics(&self) -> Result<Metrics> {
@@ -301,6 +352,16 @@ impl Project {
         if !self.milestones()?.iter().any(|m| m.id == id) {
             bail!("{}", tf!("there is no milestone {id} in {MILESTONES}", "{MILESTONES} 中没有里程碑 {id}"));
         }
+        if status == "passed" && crate::branches::is_open(self, id) {
+            bail!(
+                "{}",
+                tf!(
+                    "milestone {id} still has a branch that is not merged: merge it first (veriport branch merge {id}) or drop it (veriport branch drop {id})",
+                    "里程碑 {id} 还有没合并的分支：先合并（veriport branch merge {id}），或者放弃它（veriport branch drop {id}）"
+                )
+            );
+        }
+        let _alone = self.exclusive("state")?;
         let mut state = self.state()?;
         state.milestones.insert(id.to_string(), status.to_string());
         self.save_state(&state)
