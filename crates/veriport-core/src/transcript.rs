@@ -3,7 +3,7 @@
 //! 运行记录可能有几十 MB，所以只读新增的部分：[`Follower`] 记住读到哪里，
 //! 每次 [`Follower::poll`] 返回上次之后多出来的行。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -58,12 +58,14 @@ pub struct Entry {
     pub tool: String,
     pub summary: String,
     pub key: Option<(String, String)>,
+    /// 做第二个实现的那个 Agent 留下的。两个实现 Agent 的角色名一样，只能这样分开。
+    pub second: bool,
     limit: usize,
 }
 
 impl Entry {
     pub fn note(kind: Kind, text: String) -> Self {
-        Self { kind, text, who: String::new(), at: String::new(), timestamp: 0, tool: String::new(), summary: String::new(), key: None, limit: 1 }
+        Self { kind, text, who: String::new(), at: String::new(), timestamp: 0, tool: String::new(), summary: String::new(), key: None, second: false, limit: 1 }
     }
 
     /// 网页的逐行记录继续使用原有的显示上限。
@@ -91,11 +93,17 @@ pub struct Follower {
     log: PathBuf,
     offset: u64,
     role: Option<&'static str>,
+    /// 这份子会话是第二个实现的。
+    second: bool,
     timestamp: i64,
     /// 还没有写完的最后半行。
     partial: Vec<u8>,
     /// Agent 工具调用的编号 → 角色名。
     roles: BTreeMap<String, String>,
+    /// 交给第二个实现的 Agent 的那些调用。
+    seconds: BTreeSet<String>,
+    /// 角色做事的目录 → 那里做的是不是第二个实现。
+    places: BTreeMap<String, bool>,
     /// 角色名 → 它的消息来自哪个模型。
     models: BTreeMap<String, String>,
 }
@@ -107,7 +115,8 @@ impl Follower {
 
     /// 单独的子会话没有主会话里的 parent_tool_use_id，身份以同名元数据为准。
     pub fn agent(log: &Path, role: &'static str) -> Self {
-        Self { role: Some(role), ..Self::new(log) }
+        let meta = fs::read_to_string(log.with_extension("meta.json")).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).unwrap_or_default();
+        Self { role: Some(role), second: for_second(role, &meta["description"]), ..Self::new(log) }
     }
 
     /// 上次之后多出来的行。第二项为真表示还有没读完的，应当马上再调用一次。
@@ -162,12 +171,14 @@ impl Follower {
             time.with_timezone(&chrono::Local).format("%H:%M:%S").to_string()
         }).unwrap_or_default();
         let timestamp = self.timestamp;
+        let second = value.get("parent_tool_use_id").and_then(Value::as_str).is_some_and(|parent| self.seconds.contains(parent)) || self.second;
         let mut push = |kind: Kind, who: &str, text: &str, limit: usize, block: Option<&Value>| {
             let text = strip_ansi(text);
             let mut entry = Entry::note(kind, text.trim_matches('\n').to_string());
             entry.who = who.to_string();
             entry.at = at.clone();
             entry.timestamp = timestamp;
+            entry.second = second;
             entry.limit = limit;
             if let Some(block) = block {
                 let key = if kind == Kind::Call { "id" } else { "tool_use_id" };
@@ -223,6 +234,9 @@ impl Follower {
                             let role = block.pointer("/input/subagent_type").and_then(Value::as_str);
                             if let (Some(id), Some(role)) = (block.get("id").and_then(Value::as_str), role) {
                                 self.roles.insert(id.to_string(), role.rsplit(':').next().unwrap_or(role).to_string());
+                                if for_second(role, &block["input"]["description"]) {
+                                    self.seconds.insert(id.to_string());
+                                }
                             }
                             let message = matches!(block.get("name").and_then(Value::as_str), Some("SubagentHandback" | "SendMessage"));
                             push(Kind::Call, &who, &call_text(block), if message { SAY_LINES } else { OUTPUT_LINES }, Some(block));
@@ -316,6 +330,8 @@ impl Follower {
                 self.pi_push(out, pi_outcome(failed, &text), "main", text, OUTPUT_LINES, Some((pi_tool(name), summary, (file, id.to_string()))));
             }
             "tool_execution_update" => {
+                let before = out.len();
+                let second = value.pointer("/args/cwd").and_then(Value::as_str).is_some_and(|dir| self.is_second(dir));
                 let details = &value["partialResult"]["details"];
                 let Some(role) = details.get("role").and_then(Value::as_str) else { return true };
                 self.pi_clock(details.get("at").and_then(Value::as_i64));
@@ -340,6 +356,7 @@ impl Follower {
                     // 早先的扩展只转述“工具: 参数”一行。
                     _ => self.pi_push(out, Kind::Call, role, field("call").to_string(), OUTPUT_LINES, None),
                 }
+                out[before..].iter_mut().for_each(|entry| entry.second = second);
             }
             _ => {
                 let replies: Vec<&Value> = value.get("messages").and_then(Value::as_array).into_iter().flatten()
@@ -355,6 +372,11 @@ impl Follower {
             }
         }
         true
+    }
+
+    /// 一次委派有几千条更新，目录只查一次。
+    fn is_second(&mut self, dir: &str) -> bool {
+        *self.places.entry(dir.to_string()).or_insert_with(|| crate::shadow::is_second(Path::new(dir)))
     }
 
     /// pi 的时间是毫秒；没有带时间的事件沿用上一条的。
@@ -392,6 +414,11 @@ impl Follower {
         }
         out.push(entry);
     }
+}
+
+/// Claude Code 的一次委派是不是交给第二个实现的：工作流要求在说明里写出它做事的目录。
+fn for_second(role: &str, description: &Value) -> bool {
+    role.ends_with("implementer") && description.as_str().is_some_and(|what| what.contains("-shadow"))
 }
 
 /// 界面按 Claude Code 的工具名分类显示，pi 的工具换成对应的名字。
@@ -580,6 +607,24 @@ mod tests {
         follower.read(&said, &mut lines);
         assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["model b/code", "hi", "hi"]);
     }
+    #[test]
+    fn the_second_implementation_is_told_apart_from_the_first() {
+        let mut follower = Follower::default();
+        let mut read = |value: Value| {
+            let mut out = Vec::new();
+            follower.read_entries(&value, &mut out);
+            out.into_iter().filter(|entry| entry.kind == Kind::Say).map(|entry| entry.second).collect::<Vec<_>>()
+        };
+        for (dir, second) in [("/w/tool-rs", false), ("/w/tool-rs-shadow", true), ("/w/tool-rs-M1", false), ("/w/tool-rs-shadow-M1", true)] {
+            let pi = serde_json::json!({"type":"tool_execution_update","toolCallId":"c1","toolName":"veriport_role","args":{"cwd":dir},"partialResult":{"details":{"role":"implementer","kind":"say","text":"done"}}});
+            assert_eq!(read(pi), [second], "{dir}");
+            let call = serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":dir,"name":"Agent","input":{"subagent_type":"veriport:implementer","description":format!("M1 in {dir}"),"prompt":""}}]}});
+            read(call);
+            let said = serde_json::json!({"type":"assistant","parent_tool_use_id":dir,"message":{"content":[{"type":"text","text":"done"}]}});
+            assert_eq!(read(said), [second], "{dir}");
+        }
+    }
+
     #[test]
     fn a_pi_run_shows_the_supervisor_and_every_role_from_one_log() {
         crate::lang::set_for_thread(crate::lang::Lang::En);

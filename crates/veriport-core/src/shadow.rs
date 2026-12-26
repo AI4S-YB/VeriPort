@@ -130,6 +130,13 @@ pub fn prepare(project: &Project, target: &Path) -> Result<Outcome> {
     Ok(outcome)
 }
 
+/// 在 `dir` 里做的是不是第二个实现：对照副本，或者副本的里程碑分支。目录可能已经收走，那时只能看名字，
+/// 名字是工作流定的 `<项目>-shadow`。
+pub fn is_second(dir: &Path) -> bool {
+    let home = crate::branches::home(&Project { root: dir.to_path_buf() }).root;
+    origin(&home).is_some() || dir.file_name().is_some_and(|name| name.to_string_lossy().contains("-shadow"))
+}
+
 /// `dir` 是不是某个项目的对照副本；是的话返回原项目的目录。
 pub fn origin(dir: &Path) -> Option<PathBuf> {
     let mark: Mark = serde_json::from_str(&fs::read_to_string(dir.join(MARK)).ok()?).ok()?;

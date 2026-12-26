@@ -68,6 +68,7 @@ impl Survey {
         // 编号要拼成文件名：记录文件在模型能写的目录里，只认和文件名对得上的。
         let runs: Vec<Run> = launch::list(&workdir).into_iter().filter(|run| plain(&run.id) && folder.join(format!("{}.run.json", run.id)).is_file()).collect();
         let windows: Vec<_> = runs.iter().map(|run| window(&folder, run)).collect();
+        let conversations: Vec<_> = runs.iter().map(Run::conversation).collect();
         let ports = launch::projects(&workdir)
             .into_iter()
             // 对照副本跟着原项目走，不单独算一个项目。
@@ -75,14 +76,27 @@ impl Survey {
             .map(|root| {
                 let root = canonical(&root);
                 let mut users: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
-                for event in events::load(&Project { root: root.clone() }) {
+                let events = events::load(&Project { root: root.clone() });
+                let during = |event: &events::Event| -> Vec<usize> { (0..runs.len()).filter(|index| within(&event.time, &windows[*index])).collect() };
+                // 建项目的那次运行：同时有几次在进行时，取任务和建项目时写下的一样的，再取最后启动的。
+                let maker = events.iter().find(|event| event.kind == "init").and_then(|event| match event.run.is_empty() {
+                    true => during(event).into_iter().max_by_key(|index| (runs[*index].config.request.trim() == event.detail.trim(), runs[*index].started_at.clone())),
+                    false => runs.iter().position(|run| run.id == event.run),
+                });
+                let same = |index: usize| maker.is_some_and(|maker| index == maker || (conversations[index].is_some() && conversations[index] == conversations[maker]));
+                for event in &events {
                     if !event.run.is_empty() {
                         if let Some(index) = runs.iter().position(|run| run.id == event.run) {
                             users.entry(index).or_default().0 += 1;
                         }
                     } else if event.actor != "terminal" || event.kind == "init" {
                         // 研究者自己在界面和终端里做的不算运行做的，建项目那一条除外（那时还没有角色可署名）。
-                        for index in (0..runs.len()).filter(|index| within(&event.time, &windows[*index])) {
+                        // 几次运行同时在进行时，光看时间分不清，算给建这个项目的那一次。
+                        let mut during = during(event);
+                        if during.iter().any(|index| same(*index)) {
+                            during.retain(|index| same(*index));
+                        }
+                        for index in during {
                             users.entry(index).or_default().1 += 1;
                         }
                     }

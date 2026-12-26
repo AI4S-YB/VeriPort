@@ -275,3 +275,28 @@ fn a_second_implementation_is_never_taken_for_the_project() {
     let plan = tidy::plan(&desk.work, OLD).unwrap();
     assert_eq!(plan.ports.iter().map(|port| (&port.root, port.folders.len())).collect::<Vec<_>>(), [(&alpha, 2)]);
 }
+
+#[test]
+fn tasks_running_side_by_side_keep_their_own_project() {
+    let desk = Desk::new("side");
+    let alive = Alive::new();
+    desk.run(OLD, "aaaaaaaa-1", 1, None, alive.0.id());
+    desk.run(NEW, "bbbbbbbb-1", 5, None, alive.0.id());
+    // 旧版留下的事件没有运行编号；先建的项目动静更多，而且两次运行同时在进行。
+    let made = |name: &str, at: u32, request: &str, later: &[u32]| {
+        let root = desk.port(name, &later.iter().map(|at| (*at, "implementer", "")).collect::<Vec<_>>());
+        let log = root.join("veriport/events.jsonl");
+        let rest = fs::read_to_string(&log).unwrap();
+        write(log, &format!("{{\"time\":\"{}\",\"kind\":\"init\",\"actor\":\"terminal\",\"detail\":\"{request}\"}}\n{rest}", hour(at)));
+        root
+    };
+    let alpha = made("alpha", 2, &format!("port {OLD}"), &[6, 7, 8, 9]);
+    let beta = made("beta", 6, &format!("port {NEW}"), &[7]);
+    let of = |id: &str| owners::projects_of_runs(&desk.work).get(id).cloned();
+    assert_eq!((of(OLD), of(NEW)), (Some(alpha.clone()), Some(beta.clone())));
+    // 删除一个时不会把另一个的项目列出来。
+    assert_eq!((desk.roots(OLD), desk.roots(NEW)), (vec![alpha], vec![beta.clone()]));
+    // 前后脚启动时看任务怎么写的，不看谁后启动。
+    let gamma = made("gamma", 7, &format!("port {OLD}"), &[7, 8, 9, 10, 11, 12]);
+    assert_eq!((desk.roots(NEW), of(OLD)), (vec![beta], Some(gamma)));
+}
