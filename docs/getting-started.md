@@ -81,7 +81,7 @@ Linux uses the browser interface with its interactive Terminal page. Agent filte
 Good to know:
 
 - **Keep that terminal window open while you use the page.** Closing it stops the page; a run that has started goes on, and `start-web.sh` shows it again. WSL is the exception: once every WSL window is closed, Windows may shut WSL down, and the run with it.
-- The build tools need the administrator password. If they are missing, the Setup page gives you the one command for your system to copy into a terminal.
+- The build tools and git need the administrator password. If they are missing, the Setup page gives you the one command for your system to copy into a terminal.
 - In WSL, keep the working directory under `~`, not under `/mnt/c`, which is much slower.
 - The page is served to this computer only, and only to whoever has the link. On a remote server, forward the port with `ssh -L` as the terminal tells you, and open the link on your own computer.
 - With `bin` on your `PATH`, run `veriport web`; `veriport -C <directory> web` chooses the working directory, `--port` the port, and `--no-open` only prints the link.
@@ -102,6 +102,7 @@ You need:
 
 - **Rust**: install [rustup](https://rustup.rs); the repository's `rust-toolchain.toml` selects 1.100.1 for you.
 - **Claude Code**: `claude --version` works in your terminal. This guide was checked against 2.1.353.
+- **Git**: keeps the versions of each project. On macOS it comes with the command line tools (`xcode-select --install`); on Linux use the package manager.
 - **A model you can use**, one of:
   - your own Claude Code login;
   - a model gateway that speaks the Anthropic API (this lets you use any model).
@@ -322,7 +323,7 @@ veriport-ui ~/ports --launch     # the desktop app
 veriport -C ~/ports web          # or in the browser (Linux, WSL, macOS)
 ```
 
-On desktop, Setup and Models handle installation and configuration. Start, watch, stop and resume tasks on Tasks. Open Agent activity to review each role’s log and respond to command requests. Overview and Timeline show project results and history. Use the button at the bottom left to switch languages.
+On desktop, Setup and Models handle installation and configuration. Start, watch, stop and resume tasks on Tasks. Open Agent activity to review each role’s log and respond to command requests. Overview and Timeline show project results and events; History shows the saved versions. Use the button at the bottom left to switch languages.
 
 ### 5.4 Or inside interactive Claude Code
 
@@ -394,6 +395,7 @@ Pending decisions (Q1, Q2…) are listed in the project's `decisions/queue.md`; 
 ```bash
 veriport status      # verdict, milestones, five layers, findings
 veriport log         # the timeline: who did what and when, and what was blocked
+veriport history     # the saved versions, see section 8
 veriport report      # writes validation/REPORT.md and prints the verdict
 veriport-ui <project directory>
 ```
@@ -401,6 +403,27 @@ veriport-ui <project directory>
 There are six verdicts. They are computed from numbers and the state of the locks, never from what an agent says. The report's "Reasons the contract is not met" section is the list of what remains.
 
 The command line prints English by default; `--lang zh` or `VERIPORT_LANG=zh` switches it. The report file follows the language of your request, and `veriport lang zh|en` sets it.
+
+## 8. Look back, and go back
+
+VeriPort saves a snapshot of the project with git after `init`, every `eval` and `submit`, every passed milestone, `approve` and `relock`. Agents do not have to do anything for this.
+
+```bash
+veriport history                    # the snapshots: id, time, why, result, files changed
+veriport history --changes          # what changed since the last one
+veriport history <id>               # the files changed in one; with two ids, between them
+veriport rollback <id> --dry-run    # what going back would change
+veriport rollback <id>              # go back
+```
+
+The **History** page of the app and of `veriport web` shows the same list, with a *Roll back to this version* button that asks before it does anything.
+
+- A rollback restores the implementation only (`src/`, `Cargo.toml`, `vendor/`, `tests/unit/` and whatever else the acceptance list counts as the implementation). The contract, the lock, sealed evidence, `decisions/`, findings and the event log stay as they are now. Milestones that had not passed in that snapshot no longer count as passed.
+- Nothing is lost: the state before the rollback is saved first, and rolling back to that snapshot undoes it. Earlier evaluations no longer count, so run `veriport eval` afterwards. Stop a run that is working on the project first.
+- Agents can read the history. They cannot roll back, rewrite it or delete it.
+- The snapshots are commits on the branch `veriport-snapshots` of the project's own git repository, and nothing is pushed. A project that already is a repository keeps its branches and staged changes; a project inside a larger repository gets a repository of its own.
+- Not in the snapshots: holdout data, `references/`, `target/`, run records, whatever `.gitignore` excludes, and files over 20 MB that are not part of the implementation.
+- Without git, commands still work and say that no snapshot was made, but a run cannot be started. `VERIPORT_GIT` points VeriPort at a particular git program.
 
 ## Troubleshooting
 

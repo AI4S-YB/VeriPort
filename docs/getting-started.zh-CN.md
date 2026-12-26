@@ -81,7 +81,7 @@ Linux 上使用网页版。网页版保留“终端”页，按角色筛选和�
 几点说明：
 
 - **使用时不要关闭那个终端窗口。** 关掉它，网页就停了；已经启动的运行不受影响，重新运行 `start-web.sh` 就能接着看。WSL 是例外：所有 WSL 窗口都关掉后，Windows 可能停掉整个 WSL，运行也会跟着中断。
-- 编译工具要管理员密码才能装。缺少时，“环境”页会给出适合你系统的那一行命令，复制到终端里运行即可。
+- 编译工具和 git 要管理员密码才能装。缺少时，“环境”页会给出适合你系统的那一行命令，复制到终端里运行即可。
 - WSL 里把工作目录放在 `~` 下面，不要放在 `/mnt/c` 下，后者读写慢很多。
 - 网页只对本机开放，没有链接的人打不开。在远程服务器上运行时，按终端里的提示用 `ssh -L` 转发端口，再在自己的电脑上打开链接。
 - 已经把 `bin` 加进 `PATH` 时，直接运行 `veriport web`；`veriport -C <目录> web` 指定工作目录，`--port` 指定端口，`--no-open` 只显示链接。
@@ -102,6 +102,7 @@ Linux 上使用网页版。网页版保留“终端”页，按角色筛选和�
 
 - **Rust**：装好 [rustup](https://rustup.rs) 即可，仓库里的 `rust-toolchain.toml` 会自动选用 1.100.1。
 - **Claude Code**：命令行里能运行 `claude --version`。本文档对着 2.1.353 验证过。
+- **Git**：保存每个项目的各个版本。macOS 上在命令行工具里（`xcode-select --install`），Linux 上用包管理器装。
 - **一个能用的模型**，二选一：
   - 你自己的 Claude Code 登录；
   - 一个兼容 Anthropic 接口的模型网关（用它可以换成任意模型）。
@@ -322,7 +323,7 @@ veriport-ui ~/ports --launch     # 桌面界面
 veriport -C ~/ports web          # 或者在浏览器里（Linux、WSL、macOS）
 ```
 
-桌面版的“环境”和“模型”页负责安装和配置，“任务管理”页负责新建、查看、停止和继续任务，“Agent 活动”页用于查看各角色记录和确认命令。目录下已有项目时，“总览”和“时间线”显示结果和过程。左下角可以切换界面语言。
+桌面版的“环境”和“模型”页负责安装和配置，“任务管理”页负责新建、查看、停止和继续任务，“Agent 活动”页用于查看各角色记录和确认命令。目录下已有项目时，“总览”和“时间线”显示结果和过程，“历史”显示存下的各个版本。左下角可以切换界面语言。
 
 ### 5.4 或者在交互式的 Claude Code 里
 
@@ -394,6 +395,7 @@ veriport decide F0001 --decision acceptable|reference-defect|bug --by "你的名
 ```bash
 veriport status      # 结论、里程碑、五层验证、发现
 veriport log         # 时间线：谁在什么时候做了什么，哪些操作被拦下
+veriport history     # 存下的各个版本，见第 8 节
 veriport report      # 生成 validation/REPORT.md 并打印结论
 veriport-ui <项目目录>
 ```
@@ -401,6 +403,27 @@ veriport-ui <项目目录>
 结论有六种，只由数字和锁的状态算出来，不看任何 Agent 怎么说。报告里“未达标的原因”一节就是剩下要做的事。
 
 命令行默认输出英文，加 `--lang zh` 或设 `VERIPORT_LANG=zh` 切换。报告文件的语言跟随你提需求时用的语言，也可以用 `veriport lang zh|en` 设置。
+
+## 8. 看改了什么，退回到以前
+
+VeriPort 会用 git 给项目存快照：`init` 之后、每次 `eval` 和 `submit`、每个里程碑通过、`approve` 和 `relock` 之后各存一份，不需要 Agent 做任何事。
+
+```bash
+veriport history                    # 列出快照：编号、时间、原因、结果、改动的文件数
+veriport history --changes          # 最新快照之后改了什么
+veriport history <编号>             # 一份快照改了哪些文件；写两个编号就是两份之间
+veriport rollback <编号> --dry-run  # 退回会动哪些文件
+veriport rollback <编号>            # 退回
+```
+
+桌面版和 `veriport web` 的“**历史**”页是同一份列表，每一版旁边有“退回到这一版”，确认之后才会动手。
+
+- 退回只动实现（`src/`、`Cargo.toml`、`vendor/`、`tests/unit/`，以及验收清单里算作实现的其他文件）。契约、锁、已封存的证据、`decisions/`、发现记录和事件日志都保持现在的样子。在那份快照里还没有通过的里程碑，不再算通过。
+- 不会丢东西：退回之前先存一份现在的样子，再退回到那一份就是撤销。以前的评估不再算数，退回之后要重新运行 `veriport eval`。有运行正在做这个项目时，要先停下它。
+- Agent 可以看历史，不能退回，也不能改写或删除历史。
+- 快照是项目自己的 git 仓库里 `veriport-snapshots` 分支上的提交，不会推送到任何地方。项目本来就是仓库的，你的分支和暂存区不变；项目在一个更大的仓库里面的，会有一个自己的仓库。
+- 不进快照的有：留出数据、`references/`、`target/`、运行记录、`.gitignore` 排除的文件，以及超过 20 MB 又不属于实现的文件。
+- 没有 git 时，各条命令照常工作，只提示没有存快照；但不能启动运行。用 `VERIPORT_GIT` 可以指定用哪个 git。
 
 ## 常见问题
 

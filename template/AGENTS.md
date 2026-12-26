@@ -61,6 +61,7 @@ veriport status          # summary of milestones, the five verification layers a
 veriport log             # event log: who did what and when
 veriport capture         # run the reference software and save its output as reference results
 veriport eval            # run the five verification layers in place: for the development loop, results are not signed
+veriport history         # snapshots the tool takes at each evaluation, passed milestone and approval; with an id, the files changed in it
 veriport submit          # submit to the independent evaluation environment: the holdout data runs there, results are signed
 veriport shadow <dir>    # set up a working copy for the shadow implementation; if it already exists, sync the additions to the acceptance evidence
 veriport crosscheck      # cross-check: compare with the shadow implementation (--peer) or the reference software on inputs outside the list

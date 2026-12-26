@@ -65,6 +65,8 @@ pub fn state(app: &App) -> Value {
         "summary": app.view.as_ref().ok().map(summary),
         "summaryProblem": app.view.as_ref().err(),
         "eventCount": app.events.len(),
+        // 最新的快照：变了，“历史”页就要重读。
+        "snapshot": veriport_core::Project::discover(&app.dir).ok().and_then(|project| veriport_core::history::latest(&project)),
     })
 }
 
@@ -98,6 +100,8 @@ fn detection(found: &Detection) -> Value {
         "claude": tool(&found.claude),
         "pi": tool(&found.pi),
         "cargo": tool(&found.cargo),
+        "git": tool(&found.git),
+        "gitInstall": veriport_core::history::how_to_install(),
         "linker": found.linker,
         "curl": launch::which("curl").is_some(),
         // 装编译工具要管理员密码，只能把命令给用户自己运行。

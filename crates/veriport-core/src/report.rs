@@ -233,12 +233,14 @@ pub fn summarize(project: &Project) -> Result<Summary> {
 
 /// 在全部通过校验的证明里选出报告采信的一份：优先选针对当前代码的，
 /// 其中独立评估优先于本地评估，同类取最新。没有针对当前代码的，取最新的一份并标为过期。
-fn pick(verified: Vec<Verified>, current: &str) -> Option<Evaluation> {
-    let key = |item: &Verified| (item.body.candidate == current, item.trust, item.body.evaluated_at.clone());
-    let fresh = verified.iter().any(|item| item.body.candidate == current);
+fn pick(verified: Vec<Verified>, current: &str, rollback: Option<&crate::history::Mark>) -> Option<Evaluation> {
+    // 退回之前做的评估不算当前代码的结果，哪怕代码的内容一样。
+    let covers = |item: &Verified| item.body.candidate == current && !rollback.is_some_and(|mark| mark.voids(current, &item.body.evaluated_at));
+    let key = |item: &Verified| (covers(item), item.trust, item.body.evaluated_at.clone());
+    let fresh = verified.iter().any(covers);
     let best = verified
         .into_iter()
-        .filter(|item| !fresh || item.body.candidate == current)
+        .filter(|item| !fresh || covers(item))
         .max_by(|a, b| {
             if fresh { key(a).cmp(&key(b)) } else { a.body.evaluated_at.cmp(&b.body.evaluated_at) }
         })?;
@@ -271,7 +273,9 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     if !other.is_empty() {
         rejected.push(tf!("attestations for a different contract: {}", "{} 份证明针对的是另一份契约", other.len()));
     }
-    let evaluation = pick(same_contract, &current);
+    let state = project.state()?;
+    let rollback = state.rollback.as_ref().filter(|mark| mark.candidate == current);
+    let evaluation = pick(same_contract, &current, rollback);
     let measured = evaluation.as_ref().filter(|e| !e.stale).map(|e| e.outcome.metrics.clone());
     let metrics = Metrics {
         holdout_concordance: measured.as_ref().and_then(|m| m.holdout_concordance),
@@ -280,7 +284,6 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
         time_ratio: measured.as_ref().and_then(|m| m.time_ratio),
         memory_ratio: measured.as_ref().and_then(|m| m.memory_ratio),
     };
-    let state = project.state()?;
     let findings = findings::load_all(project)?;
     let acceptance = contract.acceptance.clone();
 
@@ -406,6 +409,11 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
             )
             .to_string(),
         ),
+        Some(evaluation) if evaluation.stale && rollback.is_some() => blockers.push(tf!(
+            "The code has changed since the last evaluation: it was rolled back to snapshot {}. Run the evaluation again",
+            "代码在上一次评估之后有改动：已退回到快照 {}，需要重新评估",
+            crate::history::short(&rollback.map(|mark| mark.snapshot.clone()).unwrap_or_default())
+        )),
         Some(evaluation) if evaluation.stale => blockers.push(
             t!(
                 "The code has changed since the last evaluation, which must be run again",

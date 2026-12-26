@@ -182,6 +182,7 @@ veriport -C ~/ports runs                          # 每个角色此刻在做什�
 ```bash
 veriport status          # 里程碑、五层验证、发现
 veriport log             # 谁做了什么，什么被拦下了
+veriport history         # 项目存下的各个版本，每一版改了什么
 veriport report          # 写出 validation/REPORT.md 并打印结论
 veriport-ui ~/ports      # 同样的内容，在窗口里看
 ```
@@ -194,7 +195,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 ## 桌面界面
 
-基于 [GPUI](https://www.gpui.rs)。七页，和命令行读同一份数据、用同一套判定逻辑：**环境**（从你这里最快的源安装 Claude Code 和 Rust，配置评估方）、**模型**（用 Base URL 和 API Key 连接服务，再给每个角色选各自的模型）、**任务管理**（新建、查看、停止和继续任务）、**Agent 活动**（按角色查看工具调用和结果，设置同意规则或打开实时终端）、**决定**（只能由你做的决定，和契约的批准）、**总览**（结论、里程碑、五层验证、发现）、**时间线**（每一次评估、每一次被拦下的动作、角色之间的每一次交接）。
+基于 [GPUI](https://www.gpui.rs)。八页，和命令行读同一份数据、用同一套判定逻辑：**环境**（从你这里最快的源安装 Claude Code 和 Rust，配置评估方）、**模型**（用 Base URL 和 API Key 连接服务，再给每个角色选各自的模型）、**任务管理**（新建、查看、停止和继续任务）、**Agent 活动**（按角色查看工具调用和结果，设置同意规则或打开实时终端）、**决定**（只能由你做的决定，和契约的批准）、**总览**（结论、里程碑、五层验证、发现）、**时间线**（每一次评估、每一次被拦下的动作、角色之间的每一次交接）、**历史**（项目存下的各个版本、每一版改了什么，以及退回到其中一版）。
 
 ![Claude Code 在“终端”页里分派各个角色](docs/zh/terminal.png)
 
@@ -221,7 +222,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 | 命令 | 作用 |
 |---|---|
 | `veriport init --request "…"` | 用内置模板建立项目 |
-| `veriport doctor` | 检测 pi、Claude Code、插件、模型网关和可用的模型 |
+| `veriport doctor` | 检测 pi、Claude Code、git、插件、模型网关和可用的模型 |
 | `veriport launch` / `runs` / `runs stop <编号>` | 在后台启动一次无头的移植；列出运行和它们在做什么；停止其中一个 |
 | `veriport web` | 在浏览器里打开 VeriPort。对所有 Agent 拒绝执行 |
 | `veriport worth` / `worth set …` | 第一道关口：值不值得重写。画像 Agent 记下带出处的事实，结论由工具推出 |
@@ -240,6 +241,8 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 | `veriport corpus status\|import\|export` | 探测库：同一个软件的各次移植共用 |
 | `veriport lang [en\|zh]` | 查看或设置报告的语言 |
 | `veriport check` / `status` / `log` / `report [--gate]` | 校验锁；汇总；事件日志；生成报告 |
+| `veriport history [<编号> [<编号>]]` | VeriPort 在 `init`、每次评估、里程碑通过和批准契约时用 git 存下的快照；一份快照或两份之间改了哪些文件 |
+| `veriport rollback <编号> [--dry-run]` | 把实现退回到一份快照的样子。对所有 Agent 拒绝执行 |
 | `veriport finding new\|list`、`milestone`、`tick`、`relock` | 记录与维护 |
 | `veriport evaluate`、`keygen` | 评估方：接收、评估并签名；生成签名密钥 |
 | `veriport guard` | hook 入口 |

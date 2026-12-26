@@ -13,6 +13,7 @@
 
 mod cast;
 mod decide;
+mod history;
 mod input;
 mod models;
 mod run;
@@ -60,6 +61,7 @@ enum Tab {
     Decide,
     Overview,
     Timeline,
+    History,
 }
 
 /// 活动页的快捷切换栏上限。任务管理页显示全部任务。
@@ -109,6 +111,7 @@ struct Dashboard {
     job: Option<Arc<veriport_core::setup::Job>>,
     terminal: terminal::Terminal,
     desk: decide::Desk,
+    past: history::Past,
     /// 上一次点“启动”或“停止”的结果。
     notice: String,
     check: Option<CheckReport>,
@@ -202,6 +205,7 @@ impl Dashboard {
             job: None,
             terminal: terminal::Terminal::new(),
             desk: decide::Desk::new(cx),
+            past: Default::default(),
             notice: String::new(),
             workdir,
             check: None,
@@ -219,11 +223,13 @@ impl Dashboard {
         if this.tab == Tab::Terminal {
             this.follow(cx);
         }
+        this.read_history(true, cx);
 
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(REFRESH).await;
             let alive = this.update(cx, |this, cx| {
                 this.refresh(false);
+                this.read_history(false, cx);
                 cx.notify();
             });
             if alive.is_err() {
@@ -262,6 +268,7 @@ impl Dashboard {
         self.desk.clear();
         self.notice.clear();
         self.refresh(true);
+        self.read_history(true, cx);
         cx.notify();
     }
 
@@ -367,6 +374,7 @@ impl Dashboard {
         }
         // 上一次启动或停止的结果是按旧语言写的，没法重新生成。
         self.notice.clear();
+        self.past.relabel();
         // 检测结果里的出错说明是核心库按当时的语言给的。
         if self.detecting {
             self.detect_again = true;
@@ -954,6 +962,9 @@ impl Render for Dashboard {
             Tab::Terminal => self.terminal_page(cx),
             Tab::Decide => self.decide_page(cx),
             Tab::Overview | Tab::Timeline => self.results_page(cx),
+            // 还没有项目时和“总览”一样，说怎么开始。
+            Tab::History if self.view.is_err() => self.results_page(cx),
+            Tab::History => self.history_page(cx),
         });
         let page = div()
             .id(("page", self.tab as usize))
@@ -976,7 +987,11 @@ impl Dashboard {
         let s = match &self.view {
             Ok(summary) => summary,
             Err(message) => {
-                let name = if self.tab == Tab::Timeline { t!("Timeline", "时间线") } else { t!("Overview", "总览") };
+                let name = match self.tab {
+                    Tab::Timeline => t!("Timeline", "时间线"),
+                    Tab::History => t!("History", "历史"),
+                    _ => t!("Overview", "总览"),
+                };
                 let crew = div().flex().gap_2().children(std::iter::once("main").chain(launch::ROLES).map(|role| cast::avatar(role, 36.)));
                 return page.child(title(name, "")).child(
                     card()
@@ -1084,7 +1099,7 @@ impl Dashboard {
 }
 
 fn main() {
-    // 用法：veriport-ui [工作目录或项目目录] [--lang=en|zh] [--setup] [--models] [--launch] [--terminal] [--decide] [--timeline] [--only=eval|denied|agent] [--height=像素]
+    // 用法：veriport-ui [工作目录或项目目录] [--lang=en|zh] [--setup] [--models] [--launch] [--terminal] [--decide] [--history] [--timeline] [--only=eval|denied|agent] [--height=像素]
     // 界面语言：--lang（也可以写成 --lang en），其次环境变量 VERIPORT_LANG，其次上次在界面里选的，默认英文。
     // 核心库给出的文字（结论、角色名、未达标的原因）跟着同一个设置走。
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1106,6 +1121,8 @@ fn main() {
         Some(Tab::Models)
     } else if args.iter().any(|arg| arg == "--decide") {
         Some(Tab::Decide)
+    } else if args.iter().any(|arg| arg == "--history") {
+        Some(Tab::History)
     } else if args.iter().any(|arg| arg == "--terminal") {
         Some(Tab::Terminal)
     } else {

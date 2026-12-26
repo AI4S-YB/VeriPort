@@ -380,6 +380,7 @@ pub fn approve(project: &Project, actor: &str, by: &str) -> Result<usize> {
         tf!("approved by {by}, {files} files", "批准人 {by}，{files} 个文件"),
         None,
     );
+    crate::history::record(project, crate::history::Kind::Approve, by, None);
     Ok(files)
 }
 

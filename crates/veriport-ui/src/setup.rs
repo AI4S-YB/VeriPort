@@ -64,7 +64,7 @@ impl Dashboard {
             if !cfg!(windows) && detection.evaluator.is_none() {
                 setup::setup_local_evaluator(&setup::default_evaluator_home())?;
             }
-            if !cfg!(windows) && !detection.linker {
+            if !cfg!(windows) && (!detection.linker || detection.git.path.is_none()) {
                 // 系统自己的安装窗口，由用户在里面确认；不等它装完。
                 if let Err(error) = setup::request_command_line_tools() {
                     job.say(format!("  {error:#}"));
@@ -118,6 +118,7 @@ impl Dashboard {
             (detection.agent(&self.config.agent).path.is_none(), launch::agent_label(&self.config.agent)),
             (detection.cargo.path.is_none(), "Rust"),
             (!cfg!(windows) && !detection.linker, t!("build tools", "编译工具")),
+            (detection.git.path.is_none(), "Git"),
             (!cfg!(windows) && detection.evaluator.is_none(), t!("the evaluator", "评估方")),
         ] {
             if absent {
@@ -215,6 +216,10 @@ impl Dashboard {
         } else {
             muted(t!("no C compiler; install one with the system's package manager", "没有 C 编译器；请用系统的包管理器安装"))
         };
+        let (git_ok, git) = match &detection.git.path {
+            Some(_) => tool(&detection.git),
+            None => (Some(false), muted(tf!("not installed; {}", "没有安装；{}", veriport_core::history::how_to_install()))),
+        };
         let (evaluator_ok, evaluator) = match &detection.evaluator {
             Some(place) => (Some(true), mono(short_path(std::path::Path::new(place))).truncate()),
             None if cfg!(windows) => (None, muted(t!("Use Linux or WSL for evaluation. Windows has no sandbox.", "评估请使用 Linux 或 WSL。Windows 暂无评估沙箱。"))),
@@ -225,6 +230,7 @@ impl Dashboard {
             .child(item(false, second.0, second.1, second.2, second.3))
             .child(item(false, rust_ok, "Rust", t!("builds the port", "构建写出来的实现"), rust))
             .child(item(false, Some(detection.linker), t!("Build tools", "编译工具"), t!("Rust and the reference software need them", "Rust 和参考软件都要用"), linker))
+            .child(item(false, git_ok, "Git", t!("keeps the versions of a project, so you can go back", "保存项目的各个版本，可以退回"), git))
             .child(item(false, evaluator_ok, t!("Evaluator", "评估方"), t!("checks the results independently and signs them", "独立核对结果并签名"), evaluator));
         // 这两项随 VeriPort 一起安装，正常情况下不用显示。
         if detection.veriport.path.is_none() || detection.plugin.is_none() {

@@ -63,6 +63,7 @@ done
     Detection {
         pi: Tool { path: Some(path), version: "fake".into() },
         veriport: Tool { path: Some(PathBuf::from(env!("CARGO_BIN_EXE_veriport"))), version: "test".into() },
+        git: Tool { path: Some("/usr/bin/git".into()), version: "fake".into() },
         plugin: Some(dir.to_path_buf()),
         gateway: Gateway { url: "http://127.0.0.1:1".into(), reachable: true, ..Default::default() },
         ..Default::default()

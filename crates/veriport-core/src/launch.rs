@@ -87,6 +87,8 @@ pub struct Detection {
     pub veriport: Tool,
     /// Rust 的 cargo：实现 Agent 要用它构建。
     pub cargo: Tool,
+    /// git：项目的快照靠它，见 [`crate::history`]。
+    pub git: Tool,
     /// 有没有 C 链接器（macOS 上是命令行开发者工具）。
     pub linker: bool,
     /// 默认评估方的位置；空表示还没有配置。
@@ -152,6 +154,14 @@ impl Detection {
                 )
                 .to_string(),
             );
+        }
+        // 没有快照，几个小时的运行改坏了代码就退不回来，所以算启动的必要条件。
+        if self.git.path.is_none() {
+            problems.push(tf!(
+                "git not found: VeriPort needs it to keep a history of the project that you can roll back to; {}",
+                "没有找到 git：VeriPort 用它保存项目的历史版本，改坏了才能退回；{}",
+                crate::history::how_to_install()
+            ));
         }
         if via_gateway && !self.gateway.reachable {
             problems.push(tf!("cannot reach the model gateway {}: {}", "模型网关 {} 连不上：{}", self.gateway.url, self.gateway.problem));
@@ -540,6 +550,7 @@ pub fn detect(gateway: &str) -> Detection {
         claude: tool("claude"),
         veriport: tool("veriport"),
         cargo: tool("cargo"),
+        git: crate::history::find_git().map(|path| Tool { version: version_of(&path), path: Some(path) }).unwrap_or_default(),
         linker: crate::setup::has_linker(),
         evaluator: crate::setup::evaluator_ready(),
         plugin: plugin_dir(),
@@ -1746,6 +1757,7 @@ mod tests {
         let detection = Detection {
             claude: Tool { path: Some("/bin/sh".into()), version: "1".into() },
             veriport: Tool { path: Some("/bin/sh".into()), version: "1".into() },
+            git: Tool { path: Some("/bin/sh".into()), version: "1".into() },
             plugin: Some("/tmp".into()),
             gateway: Gateway { reachable: true, ..Default::default() },
             blocked: vec!["deepseek-v4-pro".to_string()],

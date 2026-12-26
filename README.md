@@ -182,6 +182,7 @@ Watch it, and read the result:
 ```bash
 veriport status          # milestones, five layers, findings
 veriport log             # who did what, and what was blocked
+veriport history         # the saved versions of the project and what changed in each
 veriport report          # writes validation/REPORT.md and prints the verdict
 veriport-ui ~/ports      # the same, in a window
 ```
@@ -194,7 +195,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 ## The desktop app
 
-Built with [GPUI](https://www.gpui.rs). Seven pages over the same data and the same logic as the command line: **Setup** (install Claude Code and Rust from the fastest source for you, set up the evaluator), **Models** (connect a service by base URL and API key, then give each agent its own model), **Tasks** (start, watch, stop and resume tasks), **Agent activity** (filter by role, expand calls and results, manage tool approvals or open the live terminal), **Decisions** (what only you can decide, and approving the contract), **Overview** (verdict, milestones, five layers, findings) and **Timeline** (every evaluation, every blocked action, every hand-off between roles).
+Built with [GPUI](https://www.gpui.rs). Eight pages over the same data and the same logic as the command line: **Setup** (install Claude Code and Rust from the fastest source for you, set up the evaluator), **Models** (connect a service by base URL and API key, then give each agent its own model), **Tasks** (start, watch, stop and resume tasks), **Agent activity** (filter by role, expand calls and results, manage tool approvals or open the live terminal), **Decisions** (what only you can decide, and approving the contract), **Overview** (verdict, milestones, five layers, findings), **Timeline** (every evaluation, every blocked action, every hand-off between roles) and **History** (the saved versions of the project, what changed in each, and going back to one).
 
 ![Claude Code directing the role agents in the Terminal page](docs/terminal.png)
 
@@ -223,7 +224,7 @@ The app is in English or Chinese: switch with the button at the top right, and i
 | Command | Purpose |
 |---|---|
 | `veriport init --request "…"` | Create a project from the built-in template |
-| `veriport doctor` | Detect pi, Claude Code, the plugin, the model gateway and its models |
+| `veriport doctor` | Detect pi, Claude Code, git, the plugin, the model gateway and its models |
 | `veriport web` | Open VeriPort in the browser. Denied to every agent |
 | `veriport launch` / `runs` / `runs stop <id>` | Start a headless port in the background; list runs and what they are doing; stop one |
 | `veriport worth` / `worth set …` | The first gate: is the rewrite worth doing. The profiler records facts with sources; the tool derives the conclusion |
@@ -242,6 +243,8 @@ The app is in English or Chinese: switch with the button at the top right, and i
 | `veriport corpus status\|import\|export` | The probe library shared by ports of the same software |
 | `veriport lang [en\|zh]` | Show or set the language of the report |
 | `veriport check` / `status` / `log` / `report [--gate]` | Verify the lock; summarize; show the event log; write the report |
+| `veriport history [<id> [<id>]]` | The snapshots VeriPort takes with git at `init`, every evaluation, passed milestone and approval; the files changed in one, or between two |
+| `veriport rollback <id> [--dry-run]` | Put the implementation back as it was in a snapshot. Refused to every agent |
 | `veriport finding new\|list`, `milestone`, `tick`, `relock` | Bookkeeping |
 | `veriport evaluate`, `keygen` | Evaluator side: receive, evaluate and sign; create the signing key |
 | `veriport guard` | The hook entry point |

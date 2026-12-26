@@ -20,6 +20,7 @@ fn start(name: &str, body: &str, max_hours: f64) -> (PathBuf, Run) {
     let detection = Detection {
         claude: Tool { path: Some(claude), version: "fake".into() },
         veriport: Tool { path: Some(env!("CARGO_BIN_EXE_veriport").into()), version: "test".into() },
+        git: Tool { path: Some("/usr/bin/git".into()), version: "fake".into() },
         plugin: Some(dir.clone()),
         gateway: Gateway { url: "http://127.0.0.1:1".into(), reachable: true, ..Default::default() },
         ..Default::default()

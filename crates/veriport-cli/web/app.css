@@ -181,6 +181,16 @@ pre.source { margin: 0; padding: 12px; border: 1px solid var(--border); border-r
 .round { display: flex; align-items: center; gap: 8px; padding-bottom: 12px; }
 .round::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 
+/* history */
+.version { display: block; }
+.version > .row > .when { flex: none; width: 84px; }
+.version > .files, .version > .confirm, .version > .muted { margin-top: 10px; }
+.version .dot { background: currentColor; }
+.files { display: flex; flex-direction: column; padding: 8px 12px; border-radius: 7px; background: var(--bg); font: 12px/1.7 var(--mono); max-height: 340px; overflow-y: auto; }
+.files > div { display: flex; gap: 12px; }
+.files .grow { overflow-wrap: anywhere; }
+.files b { flex: none; }
+
 /* dialogs and messages */
 .veil { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #18212b66; z-index: 10; }
 .dialog { width: 560px; max-width: calc(100vw - 40px); max-height: calc(100vh - 80px); display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 12px; background: var(--card); box-shadow: 0 10px 40px #0004; }

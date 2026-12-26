@@ -36,6 +36,7 @@ fn fake_claude(dir: &Path, body: &str) -> Detection {
     Detection {
         claude: Tool { path: Some(bin.join("claude")), version: "fake".into() },
         veriport: Tool { path: Some(bin.join("veriport")), version: "fake".into() },
+        git: Tool { path: Some("/usr/bin/git".into()), version: "fake".into() },
         plugin: Some(dir.to_path_buf()),
         gateway: Gateway { url: "http://127.0.0.1:1".into(), reachable: true, ..Default::default() },
         blocked: vec!["deepseek-v4-pro".into()],
@@ -230,6 +231,7 @@ fn fake_pi(dir: &Path) -> Detection {
     Detection {
         pi: Tool { path: Some(bin.join("pi")), version: "fake".into() },
         veriport: Tool { path: Some(bin.join("veriport")), version: "fake".into() },
+        git: Tool { path: Some("/usr/bin/git".into()), version: "fake".into() },
         plugin: Some(dir.to_path_buf()),
         gateway: Gateway { url: "http://127.0.0.1:1".into(), reachable: true, ..Default::default() },
         ..Default::default()

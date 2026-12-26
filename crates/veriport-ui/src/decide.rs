@@ -57,7 +57,7 @@ impl Desk {
 
 impl Dashboard {
     /// 当前项目正在进行的运行。
-    fn live_run(&self) -> Option<&Run> {
+    pub fn live_run(&self) -> Option<&Run> {
         let here = self.dir.canonicalize().ok();
         self.runs.iter().find(|(run, state, ..)| *state == State::Running && run.project().and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| Some(dir) == here)).map(|(run, ..)| run)
     }

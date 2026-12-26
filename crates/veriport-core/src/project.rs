@@ -183,6 +183,9 @@ pub struct State {
     /// Language of `validation/REPORT.md`: `en` or `zh`. Absent in projects created before the setting existed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report_lang: Option<String>,
+    /// 最近一次退回，见 [`crate::history`]。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rollback: Option<crate::history::Mark>,
 }
 
 /// 报告用的度量结果。一致率、用时和内存来自评估证明，不读文件；
