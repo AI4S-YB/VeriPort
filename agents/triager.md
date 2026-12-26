@@ -18,6 +18,7 @@ You locate the cause of, and classify, the records in `validation/findings/` wit
 |---|---|---|
 | `bug` | In-scope behavior disagrees with the reference results | Minimal reproduction, the stage where the divergence appears |
 | `acceptable` | The reference software itself disagrees between two runs on the same input | `decided_by: auto`, with `evidence` pointing to the outputs of the two reference runs |
+| `acceptable`, for the researcher to rule on | No implementation can pass the sealed check, or whether the difference matters is a matter of definition | The evidence in full, `decided_by` left empty. It appears on the Decisions page, and once the researcher accepts it the check no longer counts as a failure. Do not leave such a finding `untriaged` with only a question in the queue: the researcher would not see it there as something to accept |
 | `reference-defect` | The behavior of the reference software contradicts its own documentation or paper | The researcher's ruling. Write the class as `reference-defect`, write out the evidence in full, and raise it in `decisions/queue.md`; until the researcher runs `veriport decide <id>`, the report counts it as untriaged |
 | `optimization` | Results agree, but time or memory exceeds the contract's upper limit | Measurement data |
 | `uncovered` | A feature within the contract's scope is not yet implemented | The options or modes involved |

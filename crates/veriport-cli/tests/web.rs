@@ -2,10 +2,10 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Lines, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 use serde_json::{json, Value};
 
@@ -14,6 +14,7 @@ const KEY: &str = "sk-test-only-0001";
 
 struct Page {
     server: Child,
+    _output: Lines<BufReader<ChildStdout>>,
     home: PathBuf,
     port: u16,
     code: String,
@@ -44,10 +45,12 @@ impl Page {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let link = BufReader::new(server.stdout.take().unwrap()).lines().map_while(Result::ok).find(|line| line.trim().starts_with("http://")).unwrap();
+        // 管道要一直开着：服务在链接之后还会打印，管道关了它就会退出。
+        let mut output = BufReader::new(server.stdout.take().unwrap()).lines();
+        let link = output.by_ref().map_while(Result::ok).find(|line| line.trim().starts_with("http://")).unwrap();
         let (address, code) = link.trim().split_once("/#").unwrap();
         let port = address.rsplit_once(':').unwrap().1.parse().unwrap();
-        Self { server, home, port, code: code.to_string() }
+        Self { server, _output: output, home, port, code: code.to_string() }
     }
 
     fn ask(&self, method: &str, path: &str, host: &str, token: &str, body: &str) -> (u16, String) {

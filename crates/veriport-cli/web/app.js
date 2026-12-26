@@ -975,7 +975,7 @@ function overviewPage() {
     s.blockers.length > 0 && h("div.card", h("h2", T("Reasons the contract is not met", "未达标的原因")), s.blockers.map(blocker)),
     s.layers
       ? h("div.card", h("div.row.small.wrap", avatar("evaluator"), h("h2", T("Five-layer validation", "五层验证")), badge(s.layers.kind, s.layers.color), h("span.muted", s.layers.note)),
-          h("div.five", s.layers.rows.map((row) => h("div", h("div.strong", row.label), h("div.value", { class: row.color }, row.text), h("div.muted", row.note)))), failures(s.layers.failed))
+          h("div.five", s.layers.rows.map((row) => h("div", h("div.strong", row.label), h("div.value", { class: row.color }, row.text), h("div.muted", row.note)))), s.layers.accepted && h("div.muted", s.layers.accepted), failures(s.layers.failed))
       : h("div.card", h("h2", T("Five-layer validation", "五层验证")), h("div.muted", T("No evaluation results yet.", "还没有评估结果。"))),
     h("div.half",
       h("div.card", h("h2", T("Cross-check", "交叉检验")), h("div.muted", s.crosscheck)),

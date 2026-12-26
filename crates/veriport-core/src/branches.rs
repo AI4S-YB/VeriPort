@@ -25,7 +25,7 @@ use crate::events::{self, EvalBrief};
 use crate::findings::{self, Class};
 use crate::history::{self, Change, Git, Kind, Scope, Tally};
 use crate::project::{self, Milestone, Project};
-use crate::{checks, launch, lock, shadow};
+use crate::{accepted, checks, launch, lock, shadow};
 
 pub const FILE: &str = "veriport/branches.json";
 pub const MARK: &str = "veriport/branch.json";
@@ -780,7 +780,11 @@ fn blocking(project: &Project, id: &str, failed: &[&CheckResult], sandbox: &str)
         return Ok(Vec::new());
     }
     let settled: BTreeSet<String> = findings::load_all(project)?.into_iter().filter(|finding| !matches!(finding.class, Class::Bug | Class::Untriaged)).map(|finding| finding.source).collect();
-    let open: Vec<&&CheckResult> = failed.iter().filter(|result| !settled.contains(&format!("eval:{}", result.key()))).collect();
+    let waivers = accepted::load(project)?;
+    let open: Vec<&&CheckResult> = failed
+        .iter()
+        .filter(|result| waivers.covers(result).is_none() && (waivers.exceeded(result) || !settled.contains(&format!("eval:{}", result.key()))))
+        .collect();
     let foreign = |result: &CheckResult| !result.milestone.is_empty() && result.milestone != id;
     let mut before: Option<BTreeMap<String, bool>> = None;
     let mut blocking = Vec::new();

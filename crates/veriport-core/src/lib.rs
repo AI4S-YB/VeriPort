@@ -26,6 +26,7 @@ macro_rules! tf {
     };
 }
 
+pub mod accepted;
 pub mod advice;
 pub mod attest;
 pub mod bench;
@@ -57,6 +58,7 @@ pub mod sandbox;
 pub mod setup;
 pub mod shadow;
 pub mod stages;
+pub mod steady;
 pub mod template;
 pub mod thickness;
 pub mod transcript;

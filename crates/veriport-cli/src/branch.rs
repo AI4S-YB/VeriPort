@@ -122,7 +122,7 @@ pub fn run(project: &Project, command: Option<BranchCommand>) -> Result<ExitCode
                 return Ok(ExitCode::from(1));
             }
             Merge::Failed { attestation, findings, attempts } => {
-                crate::print_outcome(&attestation.body()?.outcome);
+                crate::print_judged(project, &attestation.body()?.outcome)?;
                 println!();
                 println!("{}", tf!("{milestone} was not merged and the project is unchanged (attempt {attempts}). The branch now contains the project's latest code: fix it there and merge again", "{milestone} 没有合并，项目没有改动（第 {attempts} 次）。分支里已经是并入主项目最新代码之后的样子：在那里修好再合并"));
                 if !findings.is_empty() {
@@ -131,7 +131,7 @@ pub fn run(project: &Project, command: Option<BranchCommand>) -> Result<ExitCode
                 return Ok(ExitCode::from(1));
             }
             Merge::Done { attestation, changes, snapshot } => {
-                crate::print_outcome(&attestation.body()?.outcome);
+                crate::print_judged(project, &attestation.body()?.outcome)?;
                 println!();
                 println!("{}", tf!("{milestone} merged: {}", "{milestone} 已合并：{}", history::changes_text(&changes)));
                 if let Some(id) = snapshot {

@@ -235,8 +235,8 @@ The app is in English or Chinese: switch with the button at the top right, and i
 | `veriport launch` / `runs` / `runs stop <id>` | Start a headless port in the background; list runs and what they are doing; stop one |
 | `veriport worth` / `worth set …` | The first gate: is the rewrite worth doing. The profiler records facts with sources; the tool derives the conclusion |
 | `veriport approve` | Approve and lock the contract |
-| `veriport capture --input … --out … -- <command>` | Run the reference software and keep its output, time, memory and stage counts as a reference result |
-| `veriport seal` | Seal new reference results, inputs and acceptance checks |
+| `veriport capture --input … --out … -- <command>` | Run the reference software and keep its output, time, memory and stage counts as a reference result; it runs twice to find output it does not reproduce itself |
+| `veriport seal` | Seal new reference results, inputs and acceptance checks; refuses a case that compares output the reference software does not reproduce itself |
 | `veriport eval` | Run the five layers in place; unsigned |
 | `veriport submit` | Send the current code to the independent evaluator and fetch a signed attestation |
 | `veriport crosscheck [--peer <dir>]` | Compare against a shadow implementation or the reference software on inputs outside the list |

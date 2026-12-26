@@ -246,7 +246,11 @@ fn parse(path: PathBuf, text: &str, root: &Path, rulings: &BTreeMap<String, Ruli
             class = Class::Bug;
             decided_by = ruling.by.clone();
         }
-        Some((ruled, ruling)) if ruled == declared => decided_by = ruling.by.clone(),
+        // 还没分类的，直接按研究者的裁决算，不用等 Agent 去改文件。
+        Some((ruled, ruling)) if ruled == declared || declared == Class::Untriaged => {
+            class = ruled;
+            decided_by = ruling.by.clone();
+        }
         Some((ruled, ruling)) if needs_ruling => {
             problems.push(tf!(
                 "the file classifies it as \"{}\", but the researcher ({}) ruled \"{}\"",
@@ -426,6 +430,7 @@ pub fn sync_from_eval(project: &Project, outcome: &EvalOutcome) -> Result<Sync> 
 /// 同上，由调用者说明哪些里程碑的检查现在不算。
 pub fn sync_due(project: &Project, outcome: &EvalOutcome, later: &std::collections::BTreeSet<String>) -> Result<Sync> {
     let existing = load_all(project)?;
+    let waivers = crate::accepted::load(project)?;
     let mut sync = Sync::default();
     let quote = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
 
@@ -441,7 +446,10 @@ pub fn sync_due(project: &Project, outcome: &EvalOutcome, later: &std::collectio
             sync.now_passing.extend(open.iter().map(|f| f.id.clone()));
             continue;
         }
-        if !open.is_empty() {
+        // 有没修好的记录在跟着这项检查，就不再新建：包括标为已接受的。
+        // 例外是研究者接受过、现在比当时更严重：那是新的情况，要有新的记录。
+        let mut tracked = existing.iter().filter(|f| f.source == source && f.status != Status::Fixed).peekable();
+        if tracked.peek().is_some() && (!waivers.exceeded(result) || tracked.any(|f| f.ruling.is_none())) {
             continue;
         }
         let place = if result.case.is_empty() { String::new() } else { tf!("case {}: ", "用例 {}：", result.case) };

@@ -1,0 +1,144 @@
+//! 参考软件自己都复现不了的输出不让封存；研究者接受的差异不算失败，但变严重了要重新算。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use veriport_core::eval::{self, EvalOutcome};
+use veriport_core::findings::{self, Class, Status};
+use veriport_core::lang::{set_for_thread, Lang};
+use veriport_core::{accepted, attest, lock, report, rulings, steady, template, Project};
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// 实现把输入的每一行原样写出，前三行之外的由各个测试自己改。
+fn project(name: &str) -> Project {
+    set_for_thread(Lang::En);
+    let base = std::env::temp_dir().join(format!("veriport-steady-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let root: PathBuf = base.join("project");
+    fs::create_dir_all(&root).unwrap();
+    template::init(&root, "port it").unwrap();
+    let contract = fs::read_to_string(root.join("veriport/contract.yaml")).unwrap();
+    write(&root, "veriport/contract.yaml", &contract.replacen("  name: \"\"", "  name: ref", 1));
+    write(&root, "veriport/milestones.yaml", "milestones:\n  - id: M1\n    title: one\n");
+    write(&root, "tests/fixtures/c1/in.txt", "a\nb\nc\nd\n");
+    write(&root, "tests/acceptance/candidate.yaml", "sources: [\"src/**\"]\nbuild: \"\"\nunit: \"true\"\nbin: src/tool.sh\n");
+    write(&root, "src/tool.sh", "cat \"$1/in.txt\" > \"$2/out.txt\"\n");
+    let project = Project::discover(&root).unwrap();
+    lock::approve(&project, "auto").unwrap();
+    project
+}
+
+fn case(project: &Project, id: &str, output: &str) {
+    write(
+        &project.root,
+        &format!("tests/acceptance/cases/{id}.yaml"),
+        &format!("cases:\n  - id: {id}\n    milestone: M1\n    input: tests/fixtures/c1\n    run: \"sh {{bin}} {{input}} {{out}}\"\n    outputs: [{output}]\n"),
+    );
+}
+
+fn capture(project: &Project, out: &str, command: &str, once: bool) -> eval::ReferenceRun {
+    eval::capture(&project.root, "tests/fixtures/c1", out, command, 0, once).unwrap()
+}
+
+fn evaluate(project: &Project) -> EvalOutcome {
+    let attestation = attest::evaluate_local(project, "none", false).unwrap();
+    attest::save(project, &attestation).unwrap();
+    let outcome = attestation.body().unwrap().outcome;
+    findings::sync_from_eval(project, &outcome).unwrap();
+    outcome
+}
+
+#[test]
+fn output_the_reference_does_not_reproduce_cannot_be_sealed() {
+    let p = project("seal");
+    // 进程号每次不同；输出目录的路径也写出来，两次应当一样。
+    let run = capture(&p, "tests/oracle/c1", "sh -c 'echo \"@pid $$\"; echo {out}; cat {input}/in.txt' > {out}/out.txt", false);
+    assert_eq!((run.runs, run.varies), (2, vec!["out.txt".to_string()]));
+    let first = fs::read_to_string(p.path("tests/oracle/c1/out.txt")).unwrap();
+    let again = fs::read_to_string(p.path("tests/oracle/c1/_again/out.txt")).unwrap();
+    assert_ne!(first.lines().next(), again.lines().next());
+    assert_eq!(first.lines().skip(1).collect::<Vec<_>>(), again.lines().skip(1).collect::<Vec<_>>());
+    assert!(fs::read_dir(p.path("tests/oracle")).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().contains(".first-")));
+
+    case(&p, "c1", "{ path: out.txt, oracle: tests/oracle/c1/out.txt }");
+    let error = format!("{:#}", steady::seal(&p).unwrap_err());
+    assert!(error.contains("c1 · tests/oracle/c1/out.txt") && error.contains("ignore_prefixes"), "{error}");
+    assert_eq!(lock::check(&p).unwrap().sealed, 0, "拒绝时什么都不封存");
+
+    // 改成比较稳定的部分就可以封存。
+    case(&p, "c1", "{ path: out.txt, oracle: tests/oracle/c1/out.txt, ignore_prefixes: [\"@pid\"] }");
+    let (added, survey) = steady::seal(&p).unwrap();
+    assert!(added.contains(&"tests/oracle/c1/_again/out.txt".to_string()) && survey.once.is_empty());
+
+    // 已经封存的用例改不了，不能因为它挡住后面的封存。
+    capture(&p, "tests/oracle/c2", "cat {input}/in.txt > {out}/out.txt", true);
+    case(&p, "c2", "{ path: out.txt, oracle: tests/oracle/c2/out.txt }");
+    assert_eq!(steady::seal(&p).unwrap().1.once, ["c2"], "只运行过一次的要提示");
+}
+
+#[test]
+fn a_reference_that_fails_the_second_time_leaves_nothing_behind() {
+    let p = project("second");
+    let command = "sh -c 'test ! -e {input}/../seen && touch {input}/../seen'";
+    assert!(eval::capture(&p.root, "tests/fixtures/c1", "tests/oracle/c1", command, 0, false).is_err());
+    assert_eq!(fs::read_dir(p.path("tests/oracle")).unwrap().flatten().filter(|e| e.path().is_dir()).count(), 0);
+}
+
+#[test]
+fn an_accepted_difference_is_listed_but_not_a_failure_until_it_grows() {
+    let p = project("accepted");
+    capture(&p, "tests/oracle/c1", "sed s/a/0x1/ {input}/in.txt > {out}/out.txt", false);
+    case(&p, "c1", "{ path: out.txt, oracle: tests/oracle/c1/out.txt }");
+    steady::seal(&p).unwrap();
+    let blocked = |p: &Project| report::summarize(p).unwrap().blockers.iter().any(|text| text.starts_with("Checks failed"));
+
+    let outcome = evaluate(&p);
+    assert_eq!(outcome.failed().len(), 1);
+    let all = findings::load_all(&p).unwrap();
+    let id = all[0].id.clone();
+    assert!(all.len() == 1 && blocked(&p));
+
+    // Agent 自己写“可接受”不算数。
+    let text = fs::read_to_string(&all[0].path).unwrap();
+    fs::write(&all[0].path, text.replacen("class: untriaged", "class: acceptable", 1).replacen("status: open", "status: accepted", 1)).unwrap();
+    assert!(accepted::load(&p).unwrap().is_empty() && blocked(&p));
+    fs::write(&all[0].path, &text).unwrap();
+
+    rulings::decide(&p, &id, "acceptable", "Researcher", "an address").unwrap();
+    let finding = &findings::load_all(&p).unwrap()[0];
+    assert_eq!((finding.declared, finding.class), (Class::Untriaged, Class::Acceptable), "研究者裁决了就算，不用等 Agent 改文件");
+    let judged = accepted::load(&p).unwrap().judge(&outcome);
+    assert_eq!((judged.failed.len(), judged.accepted.len()), (0, 1));
+    assert!(!blocked(&p));
+    let text = report::render(&report::summarize(&p).unwrap());
+    assert!(text.contains("Differences the researcher accepted (1)") && text.contains("an address"), "{text}");
+
+    // 标成已接受之后再评估，不会反复新建发现。
+    let marked = fs::read_to_string(&finding.path).unwrap().replacen("status: open", "status: accepted", 1);
+    fs::write(&finding.path, marked).unwrap();
+    assert_eq!(finding.status, Status::Open);
+    std::thread::sleep(Duration::from_millis(1100));
+    evaluate(&p);
+    assert_eq!(findings::load_all(&p).unwrap().len(), 1);
+
+    // 差异比接受时大了：重新算失败，并有新的记录，而且只有一条。
+    write(&p.root, "src/tool.sh", "sed s/b/x/ \"$1/in.txt\" > \"$2/out.txt\"\n");
+    for _ in 0..2 {
+        let worse = evaluate(&p);
+        let judged = accepted::load(&p).unwrap().judge(&worse);
+        assert_eq!((judged.failed.len(), judged.accepted.len()), (1, 0));
+    }
+    assert!(blocked(&p));
+    let all = findings::load_all(&p).unwrap();
+    assert_eq!(all.len(), 2);
+
+    // 后来的裁决说了算。
+    rulings::decide(&p, &all[1].id, "bug", "Researcher", "").unwrap();
+    assert!(accepted::load(&p).unwrap().is_empty());
+}

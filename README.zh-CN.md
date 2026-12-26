@@ -233,8 +233,8 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 | `veriport web` | 在浏览器里打开 VeriPort。对所有 Agent 拒绝执行 |
 | `veriport worth` / `worth set …` | 第一道关口：值不值得重写。画像 Agent 记下带出处的事实，结论由工具推出 |
 | `veriport approve` | 批准并锁定契约 |
-| `veriport capture --input … --out … -- <命令>` | 运行参考软件，把输出、用时、内存和阶段计数存为参考结果 |
-| `veriport seal` | 封存新增的参考结果、输入和验收检查 |
+| `veriport capture --input … --out … -- <命令>` | 运行参考软件，把输出、用时、内存和阶段计数存为参考结果；会运行两次，找出它自己都复现不了的输出 |
+| `veriport seal` | 封存新增的参考结果、输入和验收检查；用例比较的输出参考软件自己都复现不了时拒绝 |
 | `veriport eval` | 就地运行五层验证，不签名 |
 | `veriport submit` | 把当前代码提交给独立评估方，取回签名的评估证明 |
 | `veriport crosscheck [--peer <目录>]` | 在清单之外的输入上，与对照实现或参考软件互相比 |

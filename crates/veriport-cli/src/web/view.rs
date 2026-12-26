@@ -281,13 +281,13 @@ fn summary(s: &Summary) -> Value {
             })
             .collect();
         let failed: Vec<Value> = evaluation
-            .outcome
-            .failed()
-            .into_iter()
+            .judged
+            .failed
+            .iter()
             .take(8)
             .map(|result| failure(result.layer.label(), &result.case, &result.name, &result.stage, result.matched, result.total))
             .collect();
-        json!({"kind": kind, "color": color, "note": format!("{} · {}", evaluation.kind(), evaluation.evaluated_at), "rows": rows, "failed": failed})
+        json!({"kind": kind, "color": color, "note": format!("{} · {}", evaluation.kind(), evaluation.evaluated_at), "rows": rows, "failed": failed, "accepted": accepted_note(&evaluation.judged)})
     });
     let short = match s.thickness.shortfalls(&a.thickness).len() {
         0 => String::new(),
@@ -372,6 +372,14 @@ fn summary(s: &Summary) -> Value {
             s.iteration
         ),
     })
+}
+
+/// 研究者接受的差异有几项；没有时为空。
+fn accepted_note(judged: &veriport_core::accepted::Judged) -> String {
+    match judged.accepted.len() {
+        0 => String::new(),
+        count => tf!("{count} checks did not pass but were accepted by the researcher; see the report", "{count} 项检查没有通过，但研究者已接受，见报告"),
+    }
 }
 
 fn failure(layer: &str, case: &str, name: &str, stage: &str, matched: u64, total: u64) -> Value {

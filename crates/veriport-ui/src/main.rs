@@ -638,7 +638,11 @@ fn layers(s: &Summary) -> Div {
                 .child(muted(format!("{} · {}", evaluation.kind(), evaluation.evaluated_at))),
         )
         .child(row);
-    for result in outcome.failed().into_iter().take(8) {
+    let accepted = evaluation.judged.accepted.len();
+    if accepted > 0 {
+        panel = panel.child(muted(accepted_text(accepted)));
+    }
+    for result in evaluation.judged.failed.iter().take(8) {
         let mut line = div()
             .flex()
             .items_center()
@@ -655,6 +659,10 @@ fn layers(s: &Summary) -> Div {
         panel = panel.child(line);
     }
     panel
+}
+
+fn accepted_text(count: usize) -> String {
+    tf!("{count} checks did not pass but were accepted by the researcher; see the report", "{count} 项检查没有通过，但研究者已接受，见报告")
 }
 
 fn milestones(s: &Summary) -> Div {

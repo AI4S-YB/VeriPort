@@ -9,6 +9,7 @@ use std::process::{ExitCode, Stdio};
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use veriport_core::accepted::{self, Judged};
 use veriport_core::attest::{self, Attestation, Trust};
 use veriport_core::eval::{EvalOutcome, Layer};
 use veriport_core::events::{self, actor_label, EvalBrief, Group};
@@ -19,7 +20,7 @@ use veriport_core::report::{self, status_label, Summary, Verdict};
 use veriport_core::worth::{self, Gate};
 use veriport_core::lang::Lang;
 use veriport_core::{t, tf};
-use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, launch, lock, refissue, shadow, template, Project};
+use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, launch, lock, refissue, shadow, steady, template, Project};
 
 #[derive(Parser)]
 #[command(name = "veriport", version, about = "Verifiably rewrite existing scientific software in Rust")]
@@ -193,6 +194,10 @@ enum Command {
         /// Exit code the reference software should return on this input. Nothing is saved if it differs
         #[arg(long, default_value_t = 0)]
         expect_exit: i32,
+        /// Run the reference software only once. By default it runs twice, so that output it does not reproduce itself
+        /// is found before a case is sealed; use this only when one run takes many minutes
+        #[arg(long)]
+        once: bool,
         /// Command that runs the reference software; {input} and {out} are available. Its stdout, stderr and exit code
         /// are saved as {out}/stdout.txt, stderr.txt and exit_code.txt
         #[arg(last = true, required = true)]
@@ -646,7 +651,12 @@ fn print_summary(summary: &Summary) {
     }
 }
 
-fn print_outcome(outcome: &EvalOutcome) {
+fn print_judged(project: &Project, outcome: &EvalOutcome) -> Result<()> {
+    print_outcome(outcome, &accepted::load(project)?.judge(outcome));
+    Ok(())
+}
+
+fn print_outcome(outcome: &EvalOutcome, judged: &Judged) {
     for layer in Layer::ALL {
         let (passed, total) = outcome.tally(layer);
         println!("{}", tf!("  {:<13} {passed} / {total}", "  {:<10} {passed} / {total}", layer.label()));
@@ -657,12 +667,18 @@ fn print_outcome(outcome: &EvalOutcome) {
     if outcome.not_due > 0 {
         println!("{}", tf!("  {} cases were not run: their milestones are not part of this code yet", "  有 {} 个用例没有运行：它们的里程碑还不在这份代码里", outcome.not_due));
     }
-    let failed = outcome.failed();
-    if !failed.is_empty() {
+    if !judged.accepted.is_empty() {
+        println!();
+        println!("{}", t!("Did not pass, accepted by the researcher (not counted as failures)", "没有通过、研究者已接受的检查（不算失败）"));
+    }
+    for item in &judged.accepted {
+        println!("  ~ {} · {} · {} ({}, {})", item.result.case, item.result.layer.label(), item.result.name, item.waiver.finding, item.waiver.ruling.by);
+    }
+    if !judged.failed.is_empty() {
         println!();
         println!("{}", t!("Failed checks", "未通过的检查"));
     }
-    for result in failed {
+    for result in &judged.failed {
         let place = if result.case.is_empty() { String::new() } else { format!("{} · ", result.case) };
         println!("  ✗ {place}{} · {}", result.layer.label(), result.name);
         if result.total > 0 {
@@ -684,6 +700,7 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
     // 分支上的检查由做这个里程碑的 Agent 自己改到通过，不建发现；合并时才对账。
     let sync = if branches::mark(&project.root).is_some() { Default::default() } else { findings::sync_from_eval(project, &body.outcome)? };
 
+    let judged = accepted::load(project)?.judge(&body.outcome);
     let brief = EvalBrief::from_attestation(attestation, trust)?;
     let (passed, total) = brief.totals();
     let (kind, what) = if body.environment.submitted { ("submit", t!("Independent evaluation", "独立评估")) } else { ("eval", t!("Local evaluation", "本地评估")) };
@@ -691,8 +708,10 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
         tf!("{what}: build failed", "{what}：构建失败")
     } else if brief.failed.is_empty() {
         tf!("{what}: all checks passed ({passed} / {total})", "{what}：{passed} / {total} 项检查全部通过")
+    } else if judged.failed.is_empty() {
+        tf!("{what}: {passed} / {total} checks passed, the researcher accepted the other {}", "{what}：{passed} / {total} 项检查通过，其余 {} 项是研究者接受的差异", judged.accepted.len())
     } else {
-        tf!("{what}: {} checks failed ({passed} / {total} passed)", "{what}：{} 项检查未通过（通过 {passed} / {total}）", brief.failed.len())
+        tf!("{what}: {} checks failed ({passed} / {total} passed)", "{what}：{} 项检查未通过（通过 {passed} / {total}）", judged.failed.len())
     };
     let mut notes = vec![tf!("evaluator {}, sandbox {}", "评估方 {}，沙箱 {}", body.environment.host, body.environment.sandbox)];
     if trust != Trust::Independent && body.environment.submitted {
@@ -707,9 +726,9 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
     let (moment, tally) = (if kind == "submit" { Moment::Submit } else { Moment::Eval }, snapshots::Tally::from(&brief));
     events::record_as(project, &events::current_actor(project), kind, title, notes.join(t!("; ", "；")), Some(brief));
     let snapshot = snapshots::record(project, moment, "", Some(tally));
-    print_outcome(&body.outcome);
+    print_outcome(&body.outcome, &judged);
     let later = branches::not_due(project);
-    let early = body.outcome.failed().iter().filter(|result| later.contains(&result.milestone)).count();
+    let early = judged.failed.iter().filter(|result| later.contains(&result.milestone)).count();
     if early > 0 {
         println!("{}", tf!("  {early} of them belong to milestones that are not merged yet: no findings are created for those", "  其中 {early} 项属于还没有合并的里程碑：不为它们建发现"));
     }
@@ -724,7 +743,7 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
     if !sync.now_passing.is_empty() {
         println!("{}", tf!("Findings whose check now passes, to be closed after verification: {}", "对应的检查已通过、等待核实后关闭的发现：{}", sync.now_passing.join(t!(", ", "、"))));
     }
-    let ok = body.outcome.build_ok && body.outcome.failed().is_empty();
+    let ok = body.outcome.build_ok && judged.failed.is_empty();
     Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
@@ -923,7 +942,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             println!("{}", serde_json::to_string(&attestation)?);
             Ok(ExitCode::SUCCESS)
         })(),
-        Command::Capture { input, out, expect_exit, command } => (|| {
+        Command::Capture { input, out, expect_exit, once, command } => (|| {
             // 评估方的目录在第一次提交之前还不是完整的项目，所以这里不要求。
             let root = Project::discover(dir).map(|project| project.root).or_else(|_| std::fs::canonicalize(dir))?;
             // 带空格的参数补上引号，免得拼成一条 shell 命令后被拆开。
@@ -937,7 +956,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                     }
                 })
                 .collect();
-            let record = veriport_core::eval::capture(&root, input, out, &words.join(" "), *expect_exit)?;
+            let record = veriport_core::eval::capture(&root, input, out, &words.join(" "), *expect_exit, *once)?;
             if let Ok(project) = Project::discover(&root) {
                 let cost = tf!(
                     "input {input}; {:.2} s, peak memory {:.1} MB",
@@ -953,6 +972,13 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                 record.seconds.unwrap_or(0.0),
                 record.peak_rss_bytes.unwrap_or(0) as f64 / 1048576.0
             ));
+            if !record.varies.is_empty() {
+                println!("{}", tf!(
+                    "The reference software ran twice and these files differ between the runs: {}\nThe second version is in {out}/_again. A case that compares them as they are cannot be sealed",
+                    "参考软件运行了两次，这些文件两次不一样：{}\n第二次的内容在 {out}/_again。照原样比较它们的用例不能封存",
+                    record.varies.join(t!(", ", "、"))
+                ));
+            }
             println!("{}", t!("Next: veriport seal", "下一步：veriport seal"));
             Ok(ExitCode::SUCCESS)
         })(),
@@ -1453,7 +1479,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", tf!("Relocked (approved by: {by}, {} evidence files)", "已重新锁定（批准人：{by}，证据文件 {} 个）", lock.evidence.len()));
         }
         Command::Seal => {
-            let added = lock::seal(&project)?;
+            let (added, survey) = steady::seal(&project)?;
             if !added.is_empty() {
                 let shown: Vec<&str> = added.iter().take(6).map(String::as_str).collect();
                 let more = if added.len() > shown.len() { tf!(" and more, {} in total", " 等 {} 个", added.len()) } else { String::new() };
@@ -1462,6 +1488,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", tf!("Sealed {} new files", "新封存 {} 个文件", added.len()));
             for rel in added {
                 println!("  {rel}");
+            }
+            if !survey.once.is_empty() {
+                println!("{}", tf!(
+                    "note: the reference software ran only once for these cases, so it is not known whether it reproduces its own output: {}",
+                    "提示：这些用例的参考软件只运行过一次，不知道它自己能不能复现：{}",
+                    survey.once.join(t!(", ", "、"))
+                ));
             }
         }
         Command::Check => {

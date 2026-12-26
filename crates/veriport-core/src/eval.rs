@@ -224,6 +224,11 @@ pub struct ReferenceRun {
     pub seconds: Option<f64>,
     pub peak_rss_bytes: Option<u64>,
     pub exit_code: Option<i32>,
+    /// 参考软件运行了几次。旧的记录里没有，算 0。
+    pub runs: u32,
+    /// 两次运行内容不同的文件，相对输出目录。第二次的内容在 `_again/` 下。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub varies: Vec<String>,
 }
 
 /// 标准输出、标准错误和退出码在输出目录里的文件名。参考软件和被评估的程序两边都这样保存，
@@ -239,7 +244,10 @@ pub const EXIT_CODE_FILE: &str = "exit_code.txt";
 /// `{out}/stdout.txt`、`stderr.txt`、`exit_code.txt`，用时和峰值内存记入 `{out}/RUN.json`。
 /// 退出码与 `expect_exit` 不符时不保存任何结果。
 /// 输出目录必须是新的：参考结果一经采集就不能覆盖。
-pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: i32) -> Result<ReferenceRun> {
+///
+/// 除非 `once`，参考软件会运行两次。以第一次为准；第二次里内容不同的文件另存在 `{out}/_again/`，
+/// 封存时据此判断用例比较的东西参考软件自己能不能复现，见 [`crate::steady`]。
+pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: i32, once: bool) -> Result<ReferenceRun> {
     let input_dir = root.join(input);
     if !input_dir.is_dir() {
         bail!("{}", tf!("Input directory does not exist: {input}", "输入目录不存在：{input}"));
@@ -251,10 +259,52 @@ pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: 
     fs::create_dir_all(&out_dir)?;
     let (input_dir, out_dir) = (fs::canonicalize(input_dir)?, fs::canonicalize(out_dir)?);
     let script = command.replace("{input}", &sh_quote(&input_dir)).replace("{out}", &sh_quote(&out_dir));
+    let captured_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    let (seconds, peak_rss) = run_reference(root, &script, &out_dir, expect_exit)?;
+    let mut varies = Vec::new();
+    if !once {
+        // 第二次也写到同一个路径：输出里带着自己路径的软件不应该因此显得不稳定。
+        let mut first = out_dir.clone().into_os_string();
+        first.push(format!(".first-{}", crate::project::unique()));
+        let first = PathBuf::from(first);
+        fs::rename(&out_dir, &first)?;
+        let again = fs::create_dir_all(&out_dir)
+            .map_err(anyhow::Error::from)
+            .and_then(|()| run_reference(root, &script, &out_dir, expect_exit))
+            .and_then(|_| keep_differences(&first, &out_dir));
+        // 不论第二次怎样结束，都不能把第一次的结果留在临时名字下。
+        let _ = fs::remove_dir_all(&out_dir);
+        match again {
+            Ok(files) => varies = files,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&first);
+                return Err(error.context(t!(
+                    "The reference software ran once as expected but not when repeated; no result was saved",
+                    "参考软件第一次运行正常，重复运行时出了问题，没有保存任何结果"
+                )));
+            }
+        }
+        fs::rename(&first, &out_dir)?;
+    }
+    let record = ReferenceRun {
+        command: command.to_string(),
+        captured_at,
+        seconds: Some(seconds),
+        peak_rss_bytes: (peak_rss > 0).then_some(peak_rss),
+        exit_code: Some(expect_exit),
+        runs: if once { 1 } else { 2 },
+        varies,
+    };
+    fs::write(out_dir.join(crate::steady::RUN_FILE), serde_json::to_string_pretty(&record)? + "\n")?;
+    Ok(record)
+}
+
+/// 运行一次参考软件，输出留在 `out_dir`。返回用时和峰值内存；退出码不符时删掉输出目录。
+fn run_reference(root: &Path, script: &str, out_dir: &Path, expect_exit: i32) -> Result<(f64, u64)> {
     let started = Instant::now();
     let child = std::process::Command::new("sh")
         .arg("-c")
-        .arg(&script)
+        .arg(script)
         .current_dir(root)
         .env(veriport_trace_env(), out_dir.join("stages.json"))
         .stdin(Stdio::null())
@@ -266,7 +316,7 @@ pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: 
     let seconds = started.elapsed().as_secs_f64();
     if code != Some(expect_exit) {
         let stderr = tail(&out_dir.join(STDERR_FILE), 400);
-        let _ = fs::remove_dir_all(&out_dir);
+        let _ = fs::remove_dir_all(out_dir);
         bail!(
             "{}",
             tf!(
@@ -278,15 +328,29 @@ pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: 
         );
     }
     fs::write(out_dir.join(EXIT_CODE_FILE), format!("{expect_exit}\n"))?;
-    let record = ReferenceRun {
-        command: command.to_string(),
-        captured_at: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
-        seconds: Some(seconds),
-        peak_rss_bytes: (peak_rss > 0).then_some(peak_rss),
-        exit_code: code,
-    };
-    fs::write(out_dir.join("RUN.json"), serde_json::to_string_pretty(&record)? + "\n")?;
-    Ok(record)
+    Ok((seconds, peak_rss))
+}
+
+/// 找出两次运行里内容不同的文件，把第二次的内容存到第一次的 `_again/` 下。
+fn keep_differences(first: &Path, again: &Path) -> Result<Vec<String>> {
+    let mut files: std::collections::BTreeSet<String> = crate::lock::walk(first)?.into_iter().collect();
+    files.extend(crate::lock::walk(again)?);
+    let mut varies = Vec::new();
+    for rel in files {
+        let (a, b) = (first.join(&rel), again.join(&rel));
+        if a.is_file() && b.is_file() && crate::lock::hash_file(&a)? == crate::lock::hash_file(&b)? {
+            continue;
+        }
+        if b.is_file() {
+            let kept = first.join(crate::steady::AGAIN_DIR).join(&rel);
+            if let Some(parent) = kept.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&b, &kept)?;
+        }
+        varies.push(rel);
+    }
+    Ok(varies)
 }
 
 struct Run {

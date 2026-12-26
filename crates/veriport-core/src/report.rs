@@ -65,6 +65,8 @@ pub struct Evaluation {
     pub stale: bool,
     pub evidence_sealed: usize,
     pub outcome: EvalOutcome,
+    /// 没通过的检查：真正算失败的，和研究者接受了的。
+    pub judged: crate::accepted::Judged,
 }
 
 impl Evaluation {
@@ -233,7 +235,7 @@ pub fn summarize(project: &Project) -> Result<Summary> {
 
 /// 在全部通过校验的证明里选出报告采信的一份：优先选针对当前代码的，
 /// 其中独立评估优先于本地评估，同类取最新。没有针对当前代码的，取最新的一份并标为过期。
-fn pick(verified: Vec<Verified>, current: &str, rollback: Option<&crate::history::Mark>) -> Option<Evaluation> {
+fn pick(verified: Vec<Verified>, current: &str, rollback: Option<&crate::history::Mark>, waivers: &crate::accepted::Waivers) -> Option<Evaluation> {
     // 退回之前做的评估不算当前代码的结果，哪怕代码的内容一样。
     let covers = |item: &Verified| item.body.candidate == current && !rollback.is_some_and(|mark| mark.voids(current, &item.body.evaluated_at));
     let key = |item: &Verified| (covers(item), item.trust, item.body.evaluated_at.clone());
@@ -250,6 +252,7 @@ fn pick(verified: Vec<Verified>, current: &str, rollback: Option<&crate::history
         environment: best.body.environment,
         stale: !fresh,
         evidence_sealed: best.body.evidence_sealed,
+        judged: waivers.judge(&best.body.outcome),
         outcome: best.body.outcome,
     })
 }
@@ -268,6 +271,7 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     let current = attest::candidate_hash(&project.root, &sources)?;
     let contract_hash = attest::contract_hash(project)?;
     let (verified, mut rejected) = attest::load_all(project)?;
+    let waivers = crate::accepted::load_with(project, &verified)?;
     let (same_contract, other): (Vec<Verified>, Vec<Verified>) =
         verified.into_iter().partition(|item| item.body.contract == contract_hash);
     if !other.is_empty() {
@@ -275,7 +279,7 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     }
     let state = project.state()?;
     let rollback = state.rollback.as_ref().filter(|mark| mark.candidate == current);
-    let evaluation = pick(same_contract, &current, rollback);
+    let evaluation = pick(same_contract, &current, rollback, &waivers);
     let measured = evaluation.as_ref().filter(|e| !e.stale).map(|e| e.outcome.metrics.clone());
     let metrics = Metrics {
         holdout_concordance: measured.as_ref().and_then(|m| m.holdout_concordance),
@@ -435,7 +439,7 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
             if !outcome.build_ok {
                 blockers.push(t!("The build failed", "构建失败").to_string());
             }
-            let failed = outcome.failed().len();
+            let failed = evaluation.judged.failed.len();
             if failed > 0 {
                 blockers.push(tf!("Checks failed in the five-layer validation: {failed}", "五层验证有 {failed} 项检查未通过"));
             }
@@ -729,6 +733,17 @@ pub fn render(summary: &Summary) -> String {
             }
         )
     );
+    let accepted = s.evaluation.as_ref().map_or(0, |evaluation| evaluation.judged.accepted.len());
+    if accepted > 0 {
+        let _ = writeln!(
+            out,
+            "{}",
+            tf!(
+                "{accepted} checks did not pass and are not counted as failures because the researcher accepted the difference. They are listed in the section \"Five-layer validation\".\n",
+                "有 {accepted} 项检查没有通过，因为研究者接受了这些差异，所以不算失败。见“五层验证”一节。\n"
+            )
+        );
+    }
     let waiting = s.awaiting_ruling();
     if !waiting.is_empty() {
         let ids: Vec<&str> = waiting.iter().map(|finding| finding.id.as_str()).collect();
@@ -910,7 +925,42 @@ pub fn render(summary: &Summary) -> String {
                 );
             }
             out.push('\n');
-            let failed = outcome.failed();
+            let accepted = &evaluation.judged.accepted;
+            if !accepted.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    tf!(
+                        "Differences the researcher accepted ({}). These checks did not pass; they do not count against the verdict as long as the difference does not grow beyond what it was when it was accepted:\n",
+                        "研究者接受的差异（{} 项）。这些检查没有通过；只要差异不超过接受时的程度，就不影响结论：\n",
+                        accepted.len()
+                    )
+                );
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    t!(
+                        "| Case | Check | Matched / total | Finding | Accepted by | Reason | Difference |\n|---|---|---|---|---|---|---|",
+                        "| 用例 | 检查 | 一致 / 总数 | 发现 | 接受人 | 理由 | 差异 |\n|---|---|---|---|---|---|---|"
+                    )
+                );
+                for item in accepted {
+                    let (result, ruling) = (&item.result, &item.waiver.ruling);
+                    let _ = writeln!(
+                        out,
+                        "| {} | {} | {} | {} | {} | {} | {} |",
+                        cell(&result.case),
+                        cell(&result.name),
+                        if result.total == 0 { String::new() } else { format!("{} / {}", result.matched, result.total) },
+                        item.waiver.finding,
+                        cell(&tf!("{} ({}), as \"{}\"", "{}（{}），归为“{}”", ruling.by, ruling.at, item.waiver.class.label())),
+                        cell(&ruling.note),
+                        cell(&result.detail)
+                    );
+                }
+                out.push('\n');
+            }
+            let failed = &evaluation.judged.failed;
             if !failed.is_empty() {
                 let _ = writeln!(out, "{}", t!("Failed checks:\n", "未通过的检查：\n"));
                 let _ = writeln!(
