@@ -100,7 +100,8 @@ fn a_separate_model_reports_progress_survives_a_refusal_and_stops_with_the_run()
 
     // 没有新的活动就不再问；有了才问，带上前一次的汇报，不重复旧的活动。
     assert!(requests.recv_timeout(Duration::from_millis(2500)).is_err());
-    let line = json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "contract drafted"}]}}).to_string() + "\n";
+    let line = json!({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "bash", "isError": true, "result": {"content": [{"type": "text", "text": "no such directory"}]}}).to_string()
+        + "\n" + &json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "contract drafted"}]}}).to_string() + "\n";
     fs::OpenOptions::new().append(true).open(&run.log).unwrap().write_all(line.as_bytes()).unwrap();
     next();
     wait_for("the refusal", || run.brief().is_some_and(|brief| brief.problem.contains("busy") && brief.reports.len() == 1));
@@ -110,6 +111,8 @@ fn a_separate_model_reports_progress_survives_a_refusal_and_stops_with_the_run()
     let (_, body) = next();
     let told = body["messages"][0]["content"].as_str().unwrap();
     assert!(told.contains("contract drafted") && told.contains("画像已完成。") && !told.contains("He said"), "{told}");
+    // 一条普通命令的报错不送：它会被当成“卡住了”。运行已经结束要说清楚。
+    assert!(!told.contains("no such directory") && told.contains("HAS ENDED"), "{told}");
     assert!(child.wait().unwrap().success());
     let brief = run.brief().unwrap();
     assert_eq!(brief.reports[1].text, "契约已写好。 等你批准。");
