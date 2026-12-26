@@ -1550,8 +1550,9 @@ pub fn projects(workdir: &Path) -> Vec<PathBuf> {
         consider(root);
     }
     for entry in fs::read_dir(workdir).into_iter().flatten().flatten() {
-        // 里程碑的分支是项目的一部分，不单独算一个项目。
-        if entry.path().is_dir() && !entry.path().join(crate::branches::MARK).is_file() {
+        // 里程碑的分支和对照副本是项目的一部分，不单独算一个项目：决定记进副本是不算数的。
+        let part = entry.path().join(crate::branches::MARK).is_file() || crate::shadow::origin(&entry.path()).is_some_and(|main| main.is_dir());
+        if entry.path().is_dir() && !part {
             consider(entry.path());
         }
     }

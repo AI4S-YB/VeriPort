@@ -4,6 +4,8 @@
 //! 参考结果，任何实现都过不了，而用例一封存就改不了。所以采集时把参考软件运行两次
 //! （[`crate::eval::capture`]，第二次里不同的文件存在参考结果旁边的 [`AGAIN_DIR`]），
 //! 封存之前在这里按用例自己的比较方式核对：两次都对不上的用例不让封存。
+//!
+//! 同时核对参考结果没有放在输入目录里：输入目录会整个交给被测程序。
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -33,6 +35,8 @@ pub struct Survey {
     pub unsteady: Vec<Unsteady>,
     /// 参考软件只运行过一次的用例，没有办法核对。
     pub once: Vec<String>,
+    /// 把参考结果放在自己输入目录里的用例。
+    pub exposed: Vec<String>,
 }
 
 /// 参考结果文件属于哪一次采集：往上找最近的 RUN.json。返回采集目录和文件在其中的相对路径。
@@ -46,6 +50,9 @@ pub fn survey(project: &Project) -> Result<Survey> {
     let mut survey = Survey::default();
     let mut once = BTreeSet::new();
     for case in checks::load_where(&project.root, |rel| !sealed.contains_key(rel))? {
+        if case.exposes_answers() {
+            survey.exposed.push(case.id.clone());
+        }
         let mut look = |oracle: &str, differs: &dyn Fn(&Path, &Path) -> Option<String>| {
             let found = capture_of(oracle).find(|(dir, _)| project.path(dir).join(RUN_FILE).is_file());
             let Some((dir, rel)) = found else { return };
@@ -93,9 +100,21 @@ pub fn survey(project: &Project) -> Result<Survey> {
     Ok(survey)
 }
 
-/// 核对之后封存。有参考软件自己都复现不了的比较时什么都不封存。
+/// 核对之后封存。有参考软件自己都复现不了的比较，或者参考结果会随输入交给被测程序时，什么都不封存。
 pub fn seal(project: &Project) -> Result<(Vec<String>, Survey)> {
     let survey = survey(project)?;
+    if !survey.exposed.is_empty() {
+        bail!(
+            "{}",
+            tf!(
+                "nothing was sealed: these cases keep reference results inside their own input directory, and the whole input directory is handed to the program under evaluation: {}\n\
+                 Keep the two apart: tests/oracle/<case>/ for development cases, holdout/oracle/<case>/ for holdout cases",
+                "没有封存任何文件：这些用例把参考结果放在自己的输入目录里，而输入目录会整个交给被测程序：{}\n\
+                 两者要分开放：开发用例放 tests/oracle/<用例>/，留出用例放 holdout/oracle/<用例>/",
+                survey.exposed.join(t!(", ", "、"))
+            )
+        );
+    }
     if !survey.unsteady.is_empty() {
         const SHOWN: usize = 12;
         let mut list: Vec<String> =

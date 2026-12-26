@@ -280,6 +280,8 @@ fn the_shadow_has_its_own_branches_and_no_review() {
     let other = Project { root };
     let one = open(&other, "M1");
     assert_eq!(one.root, p.root.with_file_name("tool-rs-shadow-M1"));
+    assert_eq!(launch::projects(p.root.parent().unwrap()), [p.root.clone()], "副本不是另一个项目");
+    assert_eq!(launch::projects(&other.root)[0], other.root, "直接打开副本时看的就是它");
     write(&one, "src/tool.sh", TOOL);
     implement(&one, "M1");
     assert!(branches::review(&other, "M1", &[]).is_err());
@@ -308,6 +310,42 @@ fn projects_without_branches_work_as_before() {
     write(&p, "src/tool.sh", TOOL);
     let outcome = veriport_core::attest::evaluate_local(&p, "auto", false).unwrap().body().unwrap().outcome;
     assert_eq!((outcome.cases_run, outcome.not_due), (3, 0));
+}
+
+/// 有分支之前开始的项目：M1 的代码直接写在主项目里，还差一点就标成了受阻。
+#[test]
+fn a_project_started_before_branches_can_go_on() {
+    let p = project("older");
+    p.set_milestone("M1", "blocked").unwrap();
+    let waits = |p: &Project| branches::plan(p, 2).unwrap().ready.is_empty() && branches::start(p, "M2", 2).is_err();
+    assert!(waits(&p), "还没动手就受阻的，后面的不能开始");
+    let evaluate = |p: &Project| {
+        let done = veriport_core::attest::evaluate_local(p, "auto", false).unwrap();
+        veriport_core::attest::save(p, &done).unwrap();
+    };
+    evaluate(&p);
+    assert!(waits(&p), "评估过、但没有一项通过");
+
+    let root = p.root.with_file_name("tool-rs-shadow");
+    shadow::prepare(&p, &root).unwrap();
+    let other = Project { root };
+    for project in [&p, &other] {
+        write(project, "src/tool.sh", TOOL);
+        implement(project, "M1");
+        assert!(waits(project));
+        evaluate(project);
+        p.set_milestone("M2", "in_progress").unwrap();
+        assert_eq!(ids(&branches::plan(project, 2).unwrap().ready), ["M2", "M3"]);
+        let two = open(project, "M2");
+        assert!(two.path("src/M1.sh").is_file());
+        implement(&two, "M2");
+    }
+    branches::review(&p, "M2", &[]).unwrap();
+    merged(&p, "M2");
+    merged(&other, "M2");
+    let one = open(&p, "M1");
+    assert!(one.path("src/M2.sh").is_file() && branches::review(&p, "M1", &[]).is_err(), "再开 M1 是为了修");
+    assert_eq!(ids(&branches::plan(&p, 3).unwrap().ready), ["M3"]);
 }
 
 #[test]

@@ -136,10 +136,23 @@ pub fn limit() -> usize {
     std::env::var(PARALLEL_ENV).ok().and_then(|text| text.trim().parse().ok()).filter(|count| *count > 0).unwrap_or(DEFAULT_PARALLEL)
 }
 
+/// 受阻、没有分支记录，但代码已经直接写在主项目里的里程碑：有分支之前开始的项目会这样。
+/// 凭据是评估里有它通过的检查；还没动手就标成受阻的不算。对照副本看自己的评估，状态看原项目的。
+fn direct(project: &Project, registry: &Registry) -> Result<BTreeSet<String>> {
+    let state = shadow::origin(&project.root).map_or_else(|| project.clone(), |root| Project { root }).state()?;
+    let mut ids: BTreeSet<String> = state.milestones.into_iter().filter(|(id, status)| status == "blocked" && !registry.contains_key(id)).map(|(id, _)| id).collect();
+    if !ids.is_empty() {
+        let evaluations = attest::load_all(project)?.0;
+        ids.retain(|id| evaluations.iter().any(|item| item.body.outcome.results.iter().any(|result| result.passed && result.milestone == *id)));
+    }
+    Ok(ids)
+}
+
 /// 主项目里已经有代码的里程碑。没有分支记录、但已经动过的，是直接在主项目里做的（以前的项目）。
 fn landed(project: &Project, registry: &Registry) -> Result<BTreeSet<String>> {
     let state = project.state()?;
-    let started = |id: &str| state.milestones.get(id).is_some_and(|status| status != "pending");
+    let direct = direct(project, registry)?;
+    let started = |id: &str| direct.contains(id) || state.milestones.get(id).is_some_and(|status| status != "pending" && status != "blocked");
     let passed = |id: &str| state.milestones.get(id).is_some_and(|status| status == "passed");
     Ok(project
         .milestones()?
@@ -206,7 +219,10 @@ pub struct Plan {
 }
 
 /// 依赖算不算做好了：合并了或通过了。对照副本不记录“通过”，看原项目的。
-fn satisfied(project: &Project, registry: &Registry, id: &str) -> bool {
+fn satisfied(project: &Project, registry: &Registry, direct: &BTreeSet<String>, id: &str) -> bool {
+    if direct.contains(id) {
+        return true;
+    }
     let passed = |project: &Project| project.state().is_ok_and(|state| state.milestones.get(id).is_some_and(|status| status == "passed"));
     registry.get(id).map_or_else(
         || passed(project) || shadow::origin(&project.root).is_some_and(|root| passed(&Project { root })),
@@ -217,6 +233,7 @@ fn satisfied(project: &Project, registry: &Registry, id: &str) -> bool {
 pub fn plan(project: &Project, limit: usize) -> Result<Plan> {
     let registry = load(project)?;
     let state = project.state()?;
+    let direct = direct(project, &registry)?;
     let mut plan = Plan { limit, ..Default::default() };
     let mut occupied = 0;
     for (milestone, needs) in project.needs()? {
@@ -225,12 +242,12 @@ pub fn plan(project: &Project, limit: usize) -> Result<Plan> {
         if let Some(branch) = branch.filter(|branch| branch.is_open()) {
             occupied += (status != "blocked") as usize;
             plan.open.push((milestone, branch.clone()));
-        } else if satisfied(project, &registry, &milestone.id) {
+        } else if satisfied(project, &registry, &direct, &milestone.id) {
             if status != "passed" {
                 plan.merged.push(milestone);
             }
         } else if status != "blocked" {
-            let on: Vec<String> = needs.into_iter().filter(|need| !satisfied(project, &registry, need)).collect();
+            let on: Vec<String> = needs.into_iter().filter(|need| !satisfied(project, &registry, &direct, need)).collect();
             if on.is_empty() {
                 plan.ready.push(milestone);
             } else {
@@ -292,7 +309,8 @@ pub fn start(project: &Project, id: &str, limit: usize) -> Result<PathBuf> {
         if state.milestones.get(id).is_some_and(|status| status == "passed") {
             bail!("{}", tf!("milestone {id} has already passed; to work on it again, set it to in_progress first", "里程碑 {id} 已经通过；要重新做，先把它改成 in_progress"));
         }
-        let missing: Vec<String> = needs.into_iter().filter(|need| !satisfied(project, registry, need)).collect();
+        let direct = direct(project, registry)?;
+        let missing: Vec<String> = needs.into_iter().filter(|need| !satisfied(project, registry, &direct, need)).collect();
         if !missing.is_empty() {
             bail!("{}", tf!("milestone {id} builds on {}, which is not merged yet", "里程碑 {id} 依赖的 {} 还没有合并", missing.join(t!(", ", "、"))));
         }
@@ -313,6 +331,10 @@ pub fn start(project: &Project, id: &str, limit: usize) -> Result<PathBuf> {
         }
 
         let mut branch = registry.remove(id).unwrap_or_default();
+        if direct.contains(id) {
+            // 它的代码本来就在主项目里：和合并过的一样，再开分支是为了修。
+            branch.merged_at = attest::now();
+        }
         branch.due = landed(project, registry)?.into_iter().collect();
         if !branch.due.iter().any(|due| due == id) {
             branch.due.push(id.to_string());

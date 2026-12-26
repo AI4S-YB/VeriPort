@@ -142,3 +142,29 @@ fn an_accepted_difference_is_listed_but_not_a_failure_until_it_grows() {
     rulings::decide(&p, &all[1].id, "bug", "Researcher", "").unwrap();
     assert!(accepted::load(&p).unwrap().is_empty());
 }
+
+/// 参考结果夹在输入目录里：新用例不让封存；以前封存的，评估时不交给被测程序。
+#[test]
+fn reference_results_are_never_handed_over_with_the_input() {
+    let p = project("answers");
+    write(&p.root, "tests/fixtures/c1/sub/more.txt", "kept\n");
+    capture(&p, "tests/fixtures/c1/sub/oracle", "sh -c 'cat {input}/in.txt > {out}/out.txt; echo other > {out}/other.txt'", false);
+    write(
+        &p.root,
+        "tests/acceptance/cases/c1.yaml",
+        "cases:\n  - id: c1\n    milestone: M1\n    input: ./tests/fixtures/c1/\n    run: \"sh {bin} {input} {out}\"\n    outputs: [{ path: out.txt, oracle: tests/fixtures/c1/sub/oracle/out.txt, compare: sorted }]\n    metamorphic: [{ transform: shuffle-lines, file: in.txt }]\n",
+    );
+    // 另一个用例共用同一份输入，它自己的清单没有提到那个参考结果。
+    case(&p, "c2", "{ path: out.txt, oracle: tests/oracle/c2/out.txt }");
+    capture(&p, "tests/oracle/c2", "cat {input}/in.txt > {out}/out.txt", false);
+    let error = format!("{:#}", steady::seal(&p).unwrap_err());
+    assert!(error.contains(": c1\n") && error.contains("holdout/oracle/"), "{error}");
+    assert_eq!(lock::check(&p).unwrap().sealed, 0);
+
+    lock::seal(&p).unwrap();
+    // 作弊的实现：找得到答案就抄；输入里别的文件照样要在。
+    write(&p.root, "src/tool.sh", "test -f \"$1/sub/more.txt\" || exit 9\nfind \"$1\" -name out.txt -o -name other.txt -o -name RUN.json | grep . > \"$2/out.txt\" && exit 0\ncat \"$1/in.txt\" > \"$2/out.txt\"\n");
+    let outcome = attest::evaluate_local(&p, "none", false).unwrap().body().unwrap().outcome;
+    assert!(outcome.cases_run == 2 && outcome.failed().is_empty(), "{:#?}", outcome.failed());
+    assert!(p.path("tests/fixtures/c1/sub/oracle/out.txt").is_file(), "证据本身不动");
+}

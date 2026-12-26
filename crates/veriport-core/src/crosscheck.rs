@@ -617,7 +617,7 @@ impl Runner<'_> {
         for dir in [&input, &out, &kept] {
             let _ = fs::remove_dir_all(dir);
         }
-        eval::stage_tree(&slot.join("input0"), &input, None)?;
+        eval::stage_tree(&slot.join("input0"), &input, &[])?;
         fs::create_dir_all(&out)?;
         let (stdout, stderr) = (slot.join("stdout.log"), slot.join("stderr.log"));
         let quote = eval::sh_quote;
@@ -1032,7 +1032,7 @@ pub fn dry_run(root: &Path, only: &[String], seed: u64, samples: usize) -> Resul
             let samples = if run.has_reference { samples.clamp(1, probe.inputs()) } else { 0 };
             for index in 0..samples {
                 let slot = work.join(&probe.id).join(index.to_string());
-                eval::stage_tree(&source_dir, &slot.join("input0"), None)?;
+                eval::stage_tree(&source_dir, &slot.join("input0"), &[])?;
                 if let Some((spec, bytes, gz)) = &original {
                     let (content, _) = mutate(spec, mix(seed, &probe.id, index), bytes);
                     fs::write(slot.join("input0").join(&spec.file), if *gz { transform::gzip(&content)? } else { content })?;
@@ -1104,7 +1104,7 @@ fn run_probe(
     for index in 0..inputs {
         let slot = runner.work.join(&probe.id).join(index.to_string());
         let staged = slot.join("input0");
-        eval::stage_tree(&source_dir, &staged, None)?;
+        eval::stage_tree(&source_dir, &staged, &[])?;
         let write_input = |content: &[u8]| -> Result<()> {
             let (Some(spec), Some((_, gz))) = (&probe.mutate, &original) else { return Ok(()) };
             let bytes = if *gz { transform::gzip(content)? } else { content.to_vec() };
@@ -1233,7 +1233,7 @@ fn copy_outputs(probe: &Probe, from: &Path, to: &Path) -> Result<()> {
 fn save_repro(project: &Project, probe: &Probe, slot: &Path, repro: &str, compared_with: Side) -> Result<()> {
     let dir = project.path(repro);
     let _ = fs::remove_dir_all(&dir);
-    eval::stage_tree(&slot.join("input0"), &dir.join("input"), None)?;
+    eval::stage_tree(&slot.join("input0"), &dir.join("input"), &[])?;
     copy_outputs(probe, &slot.join(Side::Candidate.dir()), &dir.join("actual"))?;
     copy_outputs(probe, &slot.join(compared_with.dir()), &dir.join("expected"))
 }

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,56 @@ impl Case {
     pub fn is_holdout(&self) -> bool {
         self.input == "holdout" || self.input.starts_with("holdout/")
     }
+
+    /// 清单里写到的参考结果文件：输出、阶段计数和采集记录。
+    fn references(&self) -> impl Iterator<Item = &str> {
+        self.outputs.iter().map(|spec| spec.oracle.as_str()).chain([self.stages.as_str(), self.reference_run.as_str()]).filter(|rel| !rel.is_empty())
+    }
+
+    /// 放在输入目录里面的参考结果，相对输入目录。
+    fn answers_inside(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        let input = plain(&self.input);
+        self.references().filter_map(move |rel| plain(rel).strip_prefix(&input).ok().map(Path::to_path_buf))
+    }
+
+    /// 这个用例把参考结果放进了输入目录里：输入目录会整个交给被测程序。
+    pub fn exposes_answers(&self) -> bool {
+        self.answers_inside().next().is_some()
+    }
+}
+
+/// 去掉路径里的 `.` 和 `..`，不看磁盘。
+fn plain(rel: &str) -> PathBuf {
+    let mut path = PathBuf::new();
+    for part in Path::new(rel).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                path.pop();
+            }
+            part => path.push(part),
+        }
+    }
+    path
+}
+
+/// 输入目录里不能交给被测程序的部分，相对输入目录：参考结果，连同它所在的那次采集的整个目录。
+/// 几个用例共用一份输入时，其中任何一个的参考结果都不给。
+pub fn withheld(root: &Path, cases: &[Case], case: &Case) -> Vec<PathBuf> {
+    let input = plain(&case.input);
+    let mut parts: Vec<PathBuf> = Vec::new();
+    for file in cases.iter().filter(|other| plain(&other.input) == input).flat_map(Case::answers_inside) {
+        let captured = file
+            .ancestors()
+            .skip(1)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .find(|dir| root.join(&input).join(dir).join(crate::steady::RUN_FILE).is_file())
+            .map(Path::to_path_buf);
+        parts.push(captured.unwrap_or(file));
+    }
+    parts.sort();
+    parts.dedup();
+    parts
 }
 
 #[derive(Debug, Default, Deserialize)]

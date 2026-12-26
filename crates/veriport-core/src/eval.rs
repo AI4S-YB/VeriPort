@@ -412,17 +412,20 @@ pub(crate) fn tail(path: &Path, limit: usize) -> String {
     clipped.replace('\n', " ⏎ ")
 }
 
-/// 把目录树复制到 `target`。`skip` 是相对路径，对应的文件不复制。
+/// 把目录树复制到 `target`。`skip` 是相对路径，对应的文件或目录不复制。
 /// 不用硬链接：那样被评估的程序改写输入文件时会改到证据本身。在支持写时复制的文件系统上复制几乎没有开销。
-pub(crate) fn stage_tree(source: &Path, target: &Path, skip: Option<&Path>) -> Result<()> {
-    fn visit(root: &Path, dir: &Path, target: &Path, skip: Option<&Path>) -> Result<()> {
+pub(crate) fn stage_tree(source: &Path, target: &Path, skip: &[PathBuf]) -> Result<()> {
+    fn visit(root: &Path, dir: &Path, target: &Path, skip: &[PathBuf]) -> Result<()> {
         fs::create_dir_all(target.join(dir.strip_prefix(root).unwrap_or(Path::new(""))))?;
         for entry in fs::read_dir(dir).with_context(|| tf!("Cannot read {}", "无法读取 {}", dir.display()))? {
             let path = entry?.path();
             let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            if skip.contains(&rel) {
+                continue;
+            }
             if path.is_dir() {
                 visit(root, &path, target, skip)?;
-            } else if skip != Some(rel.as_path()) {
+            } else {
                 fs::copy(&path, target.join(&rel)).with_context(|| tf!("Cannot copy {}", "无法复制 {}", path.display()))?;
             }
         }
@@ -579,7 +582,9 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     };
 
     let input = runner.work.join(&case.id).join("input");
-    stage_tree(&runner.evidence.join(&case.input), &input, None)?;
+    // 输入目录里可能夹着参考结果（以前封存的留出用例有这样放的），不能一起交出去。
+    let withheld = checks::withheld(&runner.evidence, &runner.checks.cases, case);
+    stage_tree(&runner.evidence.join(&case.input), &input, &withheld)?;
     let base = runner.run_case(case, "base", &input, case.threads)?;
 
     // 差分：每个输出与参考结果比较。
@@ -697,7 +702,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     for (index, spec) in case.metamorphic.iter().enumerate() {
         let label = format!("mm{index}");
         let variant_input = runner.work.join(&case.id).join(&label).join("input");
-        stage_tree(&input, &variant_input, Some(Path::new(&spec.file)))?;
+        stage_tree(&input, &variant_input, &[PathBuf::from(&spec.file)])?;
         transform::apply(spec, &input.join(&spec.file), &variant_input.join(&spec.file))
             .with_context(|| tf!("Case {}: transform {} failed", "用例 {}：变换 {} 失败", case.id, spec.transform))?;
         let variant = runner.run_case(case, &label, &variant_input, case.threads)?;

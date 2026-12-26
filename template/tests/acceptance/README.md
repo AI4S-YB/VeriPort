@@ -53,7 +53,7 @@ The evaluator cannot assert "a certain file should not exist"; when that is need
 The comparator processes text line by line. Binary output (BAM etc.) is first converted to text in `run`, for example by appending a `samtools view`.
 
 The cases of every milestone should cover the three layers differential, property and metamorphic, and include at least one holdout case. The report points out the layers that have no checks at all.
-For holdout cases only the paths are written here; the data and the reference results are placed in the independent evaluation environment by the researcher.
+For holdout cases only the paths are written here: the input is `holdout/<dataset>`, the reference results are under `holdout/oracle/<case>/`, never inside the input directory. The data and the reference results are placed in the independent evaluation environment by the researcher.
 
 ## probes/*.yaml: cross-check probes
 
