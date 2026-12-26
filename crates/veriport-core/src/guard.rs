@@ -211,6 +211,15 @@ impl GuardConfig {
                 .to_string(),
             );
         }
+        if runs("rollback") {
+            return Decision::Deny(
+                t!(
+                    "veriport: rollback puts the implementation back to an earlier version; only the researcher may do it, in person, on the History page of the app or in a terminal. If going back looks right to you, say so, name the snapshot (veriport history) and give the reason",
+                    "veriport：rollback 把实现退回到以前的版本，只能由研究者本人在界面的“历史”页或终端里做。你认为应该退回，就说明理由，并指出是哪一份快照（veriport history）"
+                )
+                .to_string(),
+            );
+        }
         if runs("worth") && mentions_path(command, "set") && role != "profiler" {
             return Decision::Deny(
                 t!(
@@ -366,7 +375,7 @@ pub struct HookReport {
 }
 
 /// 评估方签名密钥的文件名。任何 Agent 都不应该碰它。
-const KEY_FILE: &str = "evaluator.key";
+pub(crate) const KEY_FILE: &str = "evaluator.key";
 
 /// 研究者决定的记录文件名。
 const RULINGS_FILE: &str = "rulings.json";
@@ -389,7 +398,7 @@ fn evaluator_denied() -> Decision {
 
 /// 本机评估方的目录：`veriport/evaluator.yaml` 里 `remote` 在 `{project}` 之前的部分。
 /// 评估方在另一台机器上（填了 `ssh`）时没有本机目录可拦。
-fn local_evaluator_base(project: &Project) -> Option<PathBuf> {
+pub(crate) fn local_evaluator_base(project: &Project) -> Option<PathBuf> {
     let config = crate::attest::evaluator_config(project).ok()?;
     if !config.ssh.trim().is_empty() {
         return None;
@@ -532,8 +541,15 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
                 .to_string(),
             )
         }
-        ("Bash" | "PowerShell", _, _) => config.decide_bash(locked, role, arg("command").unwrap_or("")),
+        ("Bash" | "PowerShell", _, _) => {
+            let command = arg("command").unwrap_or("");
+            match crate::guard_git::decide(&project.root, &cwd, command, &|rel| config.decide(locked, role, Op::Write, rel)) {
+                Decision::Allow => config.decide_bash(locked, role, command),
+                denied => denied,
+            }
+        }
         (_, Some(op), Some(path)) => match relative(&project.root, &path) {
+            Some(rel) if op == Op::Write && crate::guard_git::decide_edit(&rel) != Decision::Allow => crate::guard_git::decide_edit(&rel),
             Some(rel) => config.decide(locked, role, op, &rel),
             None => Decision::Allow,
         },

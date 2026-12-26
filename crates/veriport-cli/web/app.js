@@ -80,6 +80,7 @@ const ICONS = {
   decide: ["........o", ".......oo", "oooooooo.", "o....oo..", "o.oooo.o.", "o..oo..o.", "o......o.", "oooooooo.", "........."],
   overview: [".........", "......oo.", "......oo.", "...oo.oo.", "...oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "........."],
   timeline: ["oo.......", "oo.oooooo", ".........", "oo.......", "oo.oooo..", ".........", "oo.......", "oo.oooooo", "........."],
+  history: ["..oooo...", ".o....o..", "o..o...o.", "o..o...o.", "o..ooo.o.", "o......o.", ".o....o..", "..oooo...", "........."],
 };
 
 // ───────────── state ─────────────
@@ -89,6 +90,8 @@ let S = null;
 /** The roles: names, duties, pictures; fetched again when the language changes. */
 let P = null;
 let E = { hidden: 0, rows: [] };
+/** The snapshots of the project and what changed since the last one; null until read. */
+let H = null;
 /** What only this page knows: where the user is and what is half filled in. */
 const ui = {
   tab: null, busy: "", toast: "", offline: false,
@@ -99,6 +102,7 @@ const ui = {
   name: null, pick: null, answer: "", note: "", reading: null, outcome: null,
   group: "", actor: "", newest: false, open: new Set(),
   folders: null,
+  back: null, returned: null,
 };
 let token = localStorage.getItem("veriport-token") || "";
 
@@ -159,6 +163,8 @@ function accept(state) {
   const names = providers();
   if (!names.includes(ui.provider)) ui.provider = provider(S.config.model) && names.includes(provider(S.config.model)) ? provider(S.config.model) : names[0] || "";
   if (!before || before.eventCount !== S.eventCount || before.dir !== S.dir || before.lang !== S.lang) loadEvents();
+  if (before && before.dir !== S.dir) Object.assign(ui, { back: null });
+  if (ui.tab === "history" && (!before || ["snapshot", "eventCount", "dir", "lang"].some((key) => before[key] !== S[key]))) loadHistory();
   render();
 }
 
@@ -167,6 +173,15 @@ async function loadEvents() {
     E = await call("/api/events");
     render();
   } catch { /* the next poll says so */ }
+}
+
+async function loadHistory() {
+  try {
+    H = await call("/api/history");
+    render();
+  } catch (error) {
+    fail(error);
+  }
 }
 
 async function poll() {
@@ -194,6 +209,7 @@ function go(tab) {
   ui.tab = tab;
   history.replaceState(null, "", "#" + tab);
   document.querySelector("main")?.scrollTo(0, 0);
+  if (tab === "history") loadHistory();
   render();
 }
 
@@ -268,7 +284,7 @@ function setupPage() {
   const found = S.detection;
   if (!found) return [head, h("div.card.big", h("div.muted", T("Checking what is installed on this computer…", "正在检查这台电脑上装了什么…")))];
   const absent = missing();
-  const blocked = !found.linker || !found.curl;
+  const blocked = !found.linker || !found.curl || !found.git.path;
   let top;
   if (S.job?.running) {
     top = h("div.card.big", jobProgress());
@@ -290,7 +306,7 @@ function setupPage() {
       h("h2", T("One step for you: install the build tools", "有一步要你来：安装编译工具")),
       h("div.muted", found.compilerCommand
         ? T("They need the administrator password, so run this yourself in a terminal. Then check again.", "这一步要管理员密码，所以请你自己在终端里运行下面这行，装好后点“重新检查”。")
-        : T("Install a C compiler and curl with the system's package manager, then check again.", "请用系统的包管理器安装 C 编译器和 curl，再点“重新检查”。"))),
+        : T("Install a C compiler, curl and git with the system's package manager, then check again.", "请用系统的包管理器安装 C 编译器、curl 和 git，再点“重新检查”。"))),
       pill(S.detecting ? T("Checking…", "检查中…") : T("Check again", "重新检查"), () => act("detect"))),
     found.compilerCommand && h("div.command", h("code", found.compilerCommand), pill(T("Copy", "复制"), () => copy(found.compilerCommand))));
   const item = (ok, name, what, ...detail) => h("div.line", mark(ok), h("div.what", h("div.strong", name), h("div.muted", what)), h("div.grow", ...detail));
@@ -307,8 +323,9 @@ function setupPage() {
           : T("does the porting work", "移植工作由它来做"), ...detail);
       }),
       item(!!found.cargo.path, "Rust", T("builds the port", "构建写出来的实现"), ...tool(found.cargo)),
-      item(!blocked, T("Build tools", "编译工具"), T("Rust and the reference software need them", "Rust 和参考软件都要用"),
-        h("span.muted", blocked ? T(`missing: ${[!found.linker && "C compiler", !found.curl && "curl"].filter(Boolean).join(", ")}`, `缺少：${[!found.linker && "C 编译器", !found.curl && "curl"].filter(Boolean).join("、")}`) : T("installed", "已安装"))),
+      item(!!found.linker && !!found.curl, T("Build tools", "编译工具"), T("Rust and the reference software need them", "Rust 和参考软件都要用"),
+        h("span.muted", !found.linker || !found.curl ? T(`missing: ${[!found.linker && "C compiler", !found.curl && "curl"].filter(Boolean).join(", ")}`, `缺少：${[!found.linker && "C 编译器", !found.curl && "curl"].filter(Boolean).join("、")}`) : T("installed", "已安装"))),
+      item(!!found.git.path, "Git", T("keeps the versions of a project, so you can go back", "保存项目的各个版本，可以退回"), ...(found.git.path ? tool(found.git) : [h("span.muted", T(`not installed; ${found.gitInstall}`, `没有安装；${found.gitInstall}`))])),
       item(found.evaluator ? true : null, T("Evaluator", "评估方"), T("checks the results independently and signs them", "独立核对结果并签名"),
         found.evaluator ? h("div.mono.cut", found.evaluator) : h("span.muted", T(`will be a folder on this computer: ${found.evaluatorHome}`, `会放在本机的一个目录里：${found.evaluatorHome}`))),
       !found.complete && item(false, "VeriPort", T("its own files", "自己的文件"),
@@ -964,13 +981,69 @@ function timelinePage() {
     h("div.card", earlier > 0 && h("div.muted", T(`${earlier} earlier events are not shown; see all of them with veriport log.`, `更早的 ${earlier} 条没有显示，用 veriport log 查看全部。`)), list.length ? h("div", list) : h("div.muted", T("No events of this kind yet.", "这一类还没有事件。")))];
 }
 
+// ───────────── history ─────────────
+
+/** Ask what going back to a snapshot would change, before asking whether to do it. */
+async function askBack(id) {
+  if (ui.back?.id === id) return set({ back: null });
+  set({ back: { id, plan: null } });
+  try {
+    const plan = await call(`/api/rollback?dir=${encodeURIComponent(S.dir)}&id=${id}`);
+    if (ui.back?.id === id) set({ back: { id, plan } });
+  } catch (error) {
+    ui.back = null;
+    fail(error);
+  }
+}
+
+async function goBack(id) {
+  set({ back: { ...ui.back, working: true } });
+  const said = await act("rollback", { dir: S.dir, id });
+  set({ back: null, ...(said ? { returned: { dir: S.dir, said } } : {}) });
+}
+
+const fileList = (files) => files.rows.length > 0 && h("div.files", files.rows.map((file) => h("div", h("b", { class: { A: "green", D: "red" }[file.mark] || "amber" }, file.mark), h("span.grow", { class: file.own ? "" : "gray" }, file.path), h("span.muted", file.lines))),
+  files.more > 0 && h("div.muted", T(`and ${files.more} more; veriport history <id> lists them all`, `另有 ${files.more} 个，用 veriport history <编号> 查看全部`)));
+
+function backCard({ id, plan, working }) {
+  if (!plan) return h("div.muted", T("Comparing with the files as they are now…", "正在和现在的文件比较…"));
+  if (!plan.count) return h("div.row", h("span.grow.muted", T("The implementation is already the same as in this version.", "实现已经和这个版本一样。")), pill(T("Close", "关闭"), () => set({ back: null })));
+  return h("div.col.close.confirm",
+    h("div.strong", T(`Going back would change these implementation files (${plan.count}):`, `退回会改动 ${plan.count} 个实现文件：`)), fileList(plan.files),
+    plan.withdrawn.length > 0 && h("div.note.amber", T(`Milestones that would no longer count as passed: ${plan.withdrawn.join(", ")}`, `不再算通过的里程碑：${plan.withdrawn.join("、")}`)),
+    h("div.muted", T("The acceptance criteria, your decisions, the findings and the event log stay as they are now. The code has to be evaluated again. The current state is saved first, so you can come back to it.", "验收标准、你的决定、发现记录和事件日志保持现在的样子。代码要重新评估。现在的样子会先存一份，之后可以再回来。")),
+    h("div.row", primary(working ? T("Rolling back…", "正在退回…") : T("Yes, go back to this version", "确定，退回到这一版"), () => goBack(id), !working), pill(T("Cancel", "取消"), () => set({ back: null }))));
+}
+
+function historyPage() {
+  if (!S.summary) return nothingYet(T("History", "历史"));
+  const head = h("div.row.top", h("div.grow", title(T("History", "历史"), T("VeriPort saves the project at every evaluation, passed milestone and approval. You can go back to any of these versions; agents cannot.", "每次评估、里程碑通过和批准契约时，VeriPort 都会存一份项目。你可以退回到其中任何一版，Agent 不能。"))),
+    pill(T("Refresh", "刷新"), loadHistory));
+  if (!H) return [head, h("div.muted", T("Reading…", "正在读取…"))];
+  const returned = ui.returned?.dir === S.dir && h("div.card", h("div.row", mark(true), h("div.grow", h("div", ui.returned.said), h("div.muted", T("No evaluation covers this code yet.", "现在还没有针对这份代码的评估。"))), pill(T("Close", "关闭"), () => set({ returned: null }))));
+  if (H.problem) return [head, returned, h("div.card", h("div.row", mark(false), h("div.grow", H.problem)))];
+  if (!H.rows.length) return [head, h("div.card.empty", h("h2", T("No versions yet", "还没有版本")), h("div.muted", T("The next evaluation saves the first one.", "下一次评估会存下第一份。")))];
+  const busy = !!S.desk.liveRun;
+  return [head, returned,
+    h("div.card", h("div.row.small.wrap", h("h2", T("Since the last version", "最新版本之后")), h("span.muted", H.unsaved.text)), fileList(H.unsaved)),
+    busy && h("div.note.amber", T("A run is working on this project. Stop it before going back to an earlier version.", "有一次运行正在做这个项目，先停下它，才能退回。")),
+    h("div.panel", H.rows.map((row, at) => {
+      const [open, back] = [ui.open.has(row.id), ui.back?.id === row.id ? ui.back : null];
+      return h("div.line.version", { "data-key": row.id },
+        h("div.row", h("span.mono.muted", row.short), h("span.muted.when", row.when), h("div.grow", h("div.row.small", h("i.dot", { class: row.color }), h("span.strong", row.title)), h("div.muted", row.files.text, row.skipped > 0 && T(`; large files not saved: ${row.skipped}`, `；${row.skipped} 个大文件没有存`))),
+          row.files.rows.length > 0 && pill(open ? T("Hide files", "收起文件") : T("Files", "看文件"), () => { open ? ui.open.delete(row.id) : ui.open.add(row.id); render(); }),
+          (at > 0 || H.edited) && pill(T("Roll back to this version", "退回到这一版"), () => askBack(row.id), { disabled: busy, "aria-expanded": String(!!back) })),
+        open && fileList(row.files), back && backCard(back));
+    }))];
+}
+
 // ───────────── the whole page ─────────────
 
-const PAGES = { setup: setupPage, models: modelsPage, run: runPage, terminal: terminalPage, decide: decidePage, overview: overviewPage, timeline: timelinePage };
+const PAGES = { setup: setupPage, models: modelsPage, run: runPage, terminal: terminalPage, decide: decidePage, overview: overviewPage, timeline: timelinePage, history: historyPage };
 
 function sidebar() {
   const found = S.detection;
-  const ready = found && !missing().length && found.linker && found.curl && found.complete;
+  const ready = found && !missing().length && found.linker && found.curl && found.git.path && found.complete;
   const todo = (ok) => (ok == null ? null : ok ? h("b.green", "✓") : h("i.dot"));
   const count = (number, color) => number > 0 && h("b", { class: color }, number);
   const nav = (tab, name, hint) => h("button.nav", { class: ui.tab === tab ? "on" : "", "aria-current": ui.tab === tab ? "page" : null, title: name, onclick: () => go(tab) }, pixels(ICONS[tab], (cell) => (cell === "o" ? "currentColor" : null), 18), h("span", name), hint);
@@ -979,14 +1052,14 @@ function sidebar() {
     h("div.brand", h("span.logo", pixels(LOGO, (cell) => ({ o: "#e8743b", m: "#9aa4af" })[cell], 24)), h("div", "VeriPort")),
     h("div.group", T("Get ready", "准备")), nav("setup", T("Setup", "环境"), todo(found && ready)), nav("models", T("Models", "模型"), todo(modelsReady())),
     h("div.group", T("Work", "工作")), nav("run", T("Run", "运行"), count(S.runs.filter((run) => run.running).length, "blue")), nav("terminal", T("Terminal", "终端")), nav("decide", T("Decisions", "决定"), count(S.desk.waiting, "amber")),
-    h("div.group", T("Results", "结果")), nav("overview", T("Overview", "总览")), nav("timeline", T("Timeline", "时间线"), count(S.eventCount, "gray")),
+    h("div.group", T("Results", "结果")), nav("overview", T("Overview", "总览")), nav("timeline", T("Timeline", "时间线"), count(S.eventCount, "gray")), nav("history", T("History", "历史")),
     h("button.nav.lang", { onclick: () => setLang(other[0]) }, h("span.gray", other[1])));
 }
 
 async function setLang(lang) {
   if (!(await act("lang", { lang }))) return;
   P = await call("/api/personas");
-  ui.outcome = null;
+  Object.assign(ui, { outcome: null, returned: null });
   render();
 }
 
@@ -1002,7 +1075,7 @@ function render() {
     const fixed = ["terminal", "decide"].includes(ui.tab);
     const next = h("div", { id: "app" }, h("div.shell", sidebar(), h("main", { class: fixed ? "fixed" : "", "data-key": ui.tab },
       ui.offline && h("div.offline", T("VeriPort has stopped. Start veriport web again in the terminal and open the new link.", "VeriPort 已经停了。在终端里重新运行 veriport web，再打开新的链接。")),
-      h("div.page", { class: ["overview", "timeline"].includes(ui.tab) ? "tight" : "" }, PAGES[ui.tab]()))),
+      h("div.page", { class: ["overview", "timeline", "history"].includes(ui.tab) ? "tight" : "" }, PAGES[ui.tab]()))),
       ui.folders && folderDialog(), ui.toast && h("div.toast", { role: "alert", onclick: () => set({ toast: "" }) }, ui.toast));
     patch(document.getElementById("app"), next);
     attach();

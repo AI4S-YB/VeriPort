@@ -28,6 +28,7 @@ fn launch(name: &str, terminal: bool, seconds: u32) -> Run {
     let detection = Detection {
         claude: Tool { path: Some(exe.clone()), ..Tool::default() },
         veriport: Tool { path: Some(env!("CARGO_BIN_EXE_veriport").into()), ..Tool::default() },
+        git: Tool { path: Some("git.exe".into()), ..Tool::default() },
         plugin: Some(dir.clone()),
         ..Default::default()
     };
@@ -63,6 +64,7 @@ fn stopped_task_resumes_the_same_conversation_once() {
     let detection = Detection {
         claude: Tool { path: Some(fixture().clone()), ..Tool::default() },
         veriport: Tool { path: Some(env!("CARGO_BIN_EXE_veriport").into()), ..Tool::default() },
+        git: Tool { path: Some("git.exe".into()), ..Tool::default() },
         plugin: Some(dir.clone()),
         gateway: launch::Gateway { url: launch::DEFAULT_GATEWAY.into(), reachable: true, ..Default::default() },
         ..Default::default()

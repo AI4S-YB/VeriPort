@@ -1,6 +1,12 @@
-/target
+target/
 /references/upstream/
 /references/upstream-instrumented/
 *.tmp
+*.profraw
+perf.data*
+__pycache__/
+.venv/
+node_modules/
+/.veriport-runs/
 .DS_Store
 /veriport/.actor

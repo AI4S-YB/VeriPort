@@ -8,6 +8,7 @@
 //! - 钥匙放在请求头里，不用 cookie：cookie 会发给本机其他端口上的服务，也会被别的网站借用。
 
 mod app;
+mod history;
 mod http;
 mod view;
 
@@ -205,6 +206,8 @@ impl Site {
             "/api/state" => Response::json(200, &view::state(&shared.refreshed(false))),
             "/api/personas" => Response::json(200, &view::personas()),
             "/api/events" => Response::json(200, &view::events(&shared.refreshed(false))),
+            "/api/history" => Response::json(200, &history::list(&shared.history_project(None)?)),
+            "/api/rollback" => Response::json(200, &history::preview(&shared.history_project(Some(request.query("dir")))?, request.query("id"))?),
             "/api/source" => Response::json(200, &json!({"text": shared.source(request.query("id"))?})),
             "/api/dirs" => Response::json(200, &directories(request.query("path"))?),
             "/api/log" => {
@@ -316,6 +319,7 @@ impl Site {
             "/api/stop" => shared.stop(text("run"))?,
             "/api/decide" => said = json!(shared.record(text("dir"), text("id"), text("decision"), text("by"), text("note"))?),
             "/api/approve" => said = json!(shared.approve(text("dir"), text("by"))?),
+            "/api/rollback" => said = json!(shared.rollback(text("dir"), text("id"))?),
             _ => return Ok(Response::error(404, "not found")),
         }
         Ok(Response::json(200, &json!({"said": said, "state": view::state(&shared.refreshed(false))})))

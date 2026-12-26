@@ -26,6 +26,7 @@ const SCREEN: [&str; 9] = [".........", "ooooooooo", "o.......o", "o.o.....o", "
 const DECIDE: [&str; 9] = ["........o", ".......oo", "oooooooo.", "o....oo..", "o.oooo.o.", "o..oo..o.", "o......o.", "oooooooo.", "........."];
 const BARS: [&str; 9] = [".........", "......oo.", "......oo.", "...oo.oo.", "...oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "........."];
 const STEPS: [&str; 9] = ["oo.......", "oo.oooooo", ".........", "oo.......", "oo.oooo..", ".........", "oo.......", "oo.oooooo", "........."];
+const CLOCK: [&str; 9] = ["..oooo...", ".o....o..", "o..o...o.", "o..o...o.", "o..ooo.o.", "o......o.", ".o....o..", "..oooo...", "........."];
 
 /// 导航项右边的状态。
 enum Hint {
@@ -39,7 +40,7 @@ enum Hint {
 impl Dashboard {
     /// 环境是不是都装好了；还在检测时不知道。
     pub fn environment_ready(&self) -> Option<bool> {
-        self.detection.as_ref().map(|found| found.agent(&self.config.agent).path.is_some() && found.cargo.path.is_some() && found.linker && (cfg!(windows) || found.evaluator.is_some()) && found.veriport.path.is_some() && found.plugin.is_some())
+        self.detection.as_ref().map(|found| found.agent(&self.config.agent).path.is_some() && found.cargo.path.is_some() && found.linker && found.git.path.is_some() && (cfg!(windows) || found.evaluator.is_some()) && found.veriport.path.is_some() && found.plugin.is_some())
     }
 
     /// 模型能不能用了。
@@ -53,6 +54,7 @@ impl Dashboard {
         if tab == Tab::Terminal {
             self.follow(cx);
         }
+        self.read_history(true, cx);
         cx.notify();
     }
 
@@ -109,6 +111,7 @@ impl Dashboard {
             .child(group(t!("Results", "结果")))
             .child(self.nav("nav-overview", &BARS, t!("Overview", "总览"), Tab::Overview, Hint::None, cx))
             .child(self.nav("nav-timeline", &STEPS, t!("Timeline", "时间线"), Tab::Timeline, events, cx))
+            .child(self.nav("nav-history", &CLOCK, t!("History", "历史"), Tab::History, Hint::None, cx))
             .child(div().flex_1())
             // 语言开关：上面写的是点了之后换成的语言。
             .child(

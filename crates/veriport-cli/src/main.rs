@@ -1,3 +1,4 @@
+mod history;
 #[cfg(unix)]
 mod web;
 
@@ -12,6 +13,7 @@ use veriport_core::eval::{EvalOutcome, Layer};
 use veriport_core::events::{self, actor_label, EvalBrief, Group};
 use veriport_core::findings::{self, Class};
 use veriport_core::guard::{self, Decision, HookInput};
+use veriport_core::history::{self as snapshots, Kind as Moment};
 use veriport_core::report::{self, status_label, Summary, Verdict};
 use veriport_core::worth::{self, Gate};
 use veriport_core::lang::Lang;
@@ -288,6 +290,27 @@ enum Command {
         #[arg(long)]
         only: Option<String>,
     },
+    /// Snapshots of the project, taken automatically: what changed and when. With one id, the files changed in that snapshot; with two, the files changed between them
+    History {
+        /// A snapshot (its first characters are enough)
+        from: Option<String>,
+        /// Compare with this snapshot
+        to: Option<String>,
+        /// Show only the files changed since the last snapshot
+        #[arg(long, conflicts_with = "from")]
+        changes: bool,
+        /// How many snapshots to list; 0 lists them all
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Put the implementation back as it was in a snapshot. The acceptance criteria, the decisions, the findings and the event log stay as they are now. Only the researcher may run this
+    Rollback {
+        /// Id of the snapshot, see veriport history
+        snapshot: String,
+        /// Only show which files would change
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// For the hook that runs before an agent's tool call: reads the call from stdin and exits with status 2 to deny it
     Guard,
 }
@@ -415,6 +438,10 @@ fn print_detection(detection: &launch::Detection) {
     tool("pi", &detection.pi);
     tool("Claude Code", &detection.claude);
     tool("veriport", &detection.veriport);
+    tool("git", &detection.git);
+    if detection.git.path.is_none() {
+        println!("{}", tf!("    needed for the project's history: {}", "    项目的历史版本要用它：{}", snapshots::how_to_install()));
+    }
     match &detection.plugin {
         Some(dir) => println!("✓ {:<12} {}", t!("plugin dir", "插件目录"), dir.display()),
         None => println!("{}", tf!("✗ {:<12} not found (VERIPORT_PLUGIN_DIR)", "✗ {:<12} 没有找到（VERIPORT_PLUGIN_DIR）", t!("plugin dir", "插件目录"))),
@@ -636,10 +663,15 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
     if !sync.created.is_empty() {
         notes.push(tf!("new findings: {}", "新建发现 {}", sync.created.join(t!(", ", "、"))));
     }
+    let (moment, tally) = (if kind == "submit" { Moment::Submit } else { Moment::Eval }, snapshots::Tally::from(&brief));
     events::record_as(project, &events::current_actor(project), kind, title, notes.join(t!("; ", "；")), Some(brief));
+    let snapshot = snapshots::record(project, moment, "", Some(tally));
     print_outcome(&body.outcome);
     println!();
     println!("{}", tf!("Attestation: {}", "评估证明：{}", path.strip_prefix(&project.root).unwrap_or(&path).display()));
+    if let Some(id) = snapshot {
+        println!("{}", tf!("Snapshot: {}", "快照：{}", snapshots::short(&id)));
+    }
     if !sync.created.is_empty() {
         println!("{}", tf!("New findings (untriaged): {}", "新建发现记录（未分类）：{}", sync.created.join(t!(", ", "、"))));
     }
@@ -804,6 +836,11 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             if let (false, Ok(project)) = (created.is_empty(), Project::discover(dir)) {
                 project.set_report_lang(report_lang)?;
                 events::record(&project, "init", t!("Project created", "建立项目"), request.as_str());
+                let own = project.root.join(".git").exists();
+                snapshots::record(&project, Moment::Init, request, None);
+                if let Some(outer) = snapshots::surrounding(&project.root).filter(|_| !own) {
+                    println!("{}", tf!("The project is inside the git repository {}. It keeps its history in its own repository; nothing is committed to the outer one", "项目在 git 仓库 {} 里面。它的历史存在自己的仓库里，不会往外层仓库提交任何东西", outer.display()));
+                }
             }
             println!("{}", tf!("Created {1} files in {0}", "已在 {} 新建 {} 个文件", dir.display(), created.len()));
             println!("{}", t!("Next: fill in veriport/profile.md and veriport/contract.yaml, then run veriport approve", "下一步：填写 veriport/profile.md 和 veriport/contract.yaml，然后运行 veriport approve"));
@@ -1298,6 +1335,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let lock = lock::relock(&project, &by)?;
             events::record(&project, "relock", t!("Researcher relocked the contract and evidence", "研究者重新锁定契约和证据"), tf!("approved by {by}", "批准人 {by}"));
+            snapshots::record(&project, Moment::Relock, &by, None);
             println!("{}", tf!("Relocked (approved by: {by}, {} evidence files)", "已重新锁定（批准人：{by}，证据文件 {} 个）", lock.evidence.len()));
         }
         Command::Seal => {
@@ -1548,8 +1586,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Milestone { id, status } => {
             project.set_milestone(&id, &status)?;
             events::record(&project, "milestone", tf!("Milestone {id} → {}", "里程碑 {id} → {}", status_label(&status)), "");
+            if status == "passed" {
+                snapshots::record(&project, Moment::Milestone, &id, None);
+            }
             println!("{id} → {}", status_label(&status));
         }
+        Command::History { from, to, changes, limit } => history::show(&project, from.as_deref(), to.as_deref(), changes, limit)?,
+        Command::Rollback { snapshot, dry_run } => history::rollback(&project, &events::current_actor(&project), &snapshot, dry_run)?,
         Command::Tick => {
             let mut state = project.state()?;
             state.iteration += 1;

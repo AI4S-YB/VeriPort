@@ -110,3 +110,48 @@ fn a_decision_goes_only_to_the_project_on_the_page() {
     assert_eq!(status, 400);
     assert!(said.contains("another project"), "{said}");
 }
+
+#[test]
+fn the_page_lists_the_history_and_rolls_back_only_the_project_it_shows() {
+    let page = Page::open("history");
+    let work = page.home.join("work");
+    let run = |args: &[&str]| assert!(Command::new(VERIPORT).arg("-C").arg(work.join("port")).args(args).env("HOME", &page.home).stdout(Stdio::null()).status().unwrap().success(), "{args:?}");
+    run(&["init", "--request", "rewrite tool"]);
+    fs::create_dir_all(work.join("port/src")).unwrap();
+    fs::write(work.join("port/src/main.rs"), "fn main() {}\n").unwrap();
+    run(&["relock", "--by", "tester"]);
+    fs::write(work.join("port/src/main.rs"), "fn main() { wrong }\n").unwrap();
+
+    let token = page.enter().1["token"].as_str().unwrap().to_string();
+    let get = |path: &str| {
+        let (status, body) = page.ask("GET", path, "localhost", &token, "");
+        assert_eq!(status, 200, "{path}: {body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    assert_eq!(page.ask("GET", "/api/history", "localhost", "", "").0, 403);
+    // 页面隔一会儿才发现新建的项目。
+    let dir = (0..60).find_map(|_| {
+        let dir = get("/api/state")["dir"].as_str().unwrap().to_string();
+        if dir.ends_with("port") {
+            return Some(dir);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        None
+    }).expect("项目没有出现");
+    let past = get("/api/history");
+    let rows = past["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{past}");
+    assert_eq!(past["edited"], true);
+    assert_eq!(rows[0]["files"]["rows"][0]["path"], "src/main.rs");
+    let id = rows[0]["id"].as_str().unwrap();
+    assert_eq!(get(&format!("/api/rollback?dir={dir}&id={id}"))["count"], 1);
+
+    let back = |dir: &str| page.ask("POST", "/api/rollback", "localhost", &token, &json!({"dir": dir, "id": id}).to_string());
+    let (status, said) = back("/somewhere/else");
+    assert!(status == 400 && said.contains("another project"), "{said}");
+    assert_eq!(fs::read_to_string(work.join("port/src/main.rs")).unwrap(), "fn main() { wrong }\n");
+    let (status, said) = back(&dir);
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(fs::read_to_string(work.join("port/src/main.rs")).unwrap(), "fn main() {}\n");
+    assert_eq!(get("/api/history")["rows"].as_array().unwrap().len(), 4);
+}

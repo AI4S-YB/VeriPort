@@ -15,7 +15,7 @@ use veriport_core::report::{self, Summary};
 use veriport_core::setup::{self, Job};
 use veriport_core::transcript::{Follower, Kind, Line};
 use veriport_core::tty::{Link, Message};
-use veriport_core::{prefs, t, tf, Project};
+use veriport_core::{history, prefs, t, tf, Project};
 
 /// “运行”页最多列出几次运行。
 const RUNS_SHOWN: usize = 6;
@@ -319,7 +319,7 @@ impl Shared {
             if found.evaluator.is_none() {
                 setup::setup_local_evaluator(&setup::default_evaluator_home())?;
             }
-            if !found.linker && cfg!(target_os = "macos") {
+            if (!found.linker || found.git.path.is_none()) && cfg!(target_os = "macos") {
                 if let Err(error) = setup::request_command_line_tools() {
                     job.say(format!("  {error:#}"));
                 }
@@ -528,6 +528,20 @@ impl Shared {
         prefs::remember_researcher(by.trim());
         app.refresh(true);
         Ok(tf!("Contract approved and locked ({files} files)", "契约已批准并锁定（{files} 个文件）"))
+    }
+
+    /// 看历史的是哪个项目。`shown` 是页面上显示的那个，给了就核对。
+    pub fn history_project(&self, shown: Option<&str>) -> Result<Project> {
+        let app = self.app();
+        shown.map_or_else(|| Project::discover(&app.dir), |shown| app.project_shown(shown))
+    }
+
+    pub fn rollback(&self, shown: &str, id: &str) -> Result<String> {
+        let mut app = self.app();
+        let project = app.project_shown(shown)?;
+        let done = history::rollback(&project, "terminal", id)?;
+        app.refresh(true);
+        Ok(tf!("Rolled back to: {}", "已退回到：{}", done.summary()))
     }
 
     /// 一件事项或契约的原文。

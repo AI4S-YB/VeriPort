@@ -20,7 +20,7 @@
 |---|---|---|
 | 核心库 | `crates/veriport-core` | 项目读取、哈希锁、读写防护、评估器、沙箱、签名证明、发现记录、验收报告 |
 | 命令行 | `crates/veriport-cli` | `veriport` 命令，也是 Agent hook 的执行体 |
-| 桌面界面 | `crates/veriport-ui` | 基于 GPUI，七页：环境（安装和配置）、模型（连接服务，给每个角色选模型）、运行（启动 Claude Code）、终端（Claude Code 本身，能看能打字）、决定（只能由你做的决定，和契约的批准）、总览、时间线 |
+| 桌面界面 | `crates/veriport-ui` | 基于 GPUI，八页：环境（安装和配置）、模型（连接服务，给每个角色选模型）、运行（启动 Claude Code）、终端（Claude Code 本身，能看能打字）、决定（只能由你做的决定，和契约的批准）、总览、时间线、历史（各个版本和退回） |
 | 网页 | `crates/veriport-cli/src/web`、`crates/veriport-cli/web` | `veriport web`：在浏览器里提供和桌面界面一样的七页，给 Linux 和 WSL 用。网页文件编进 `veriport` 程序里 |
 | 阶段计数库 | `template/vendor/veriport-trace` | 零依赖的小库，被重写的程序用它报告每个阶段的记录数 |
 | 模板仓库 | `template/` | 每个重写项目的初始目录，编译时嵌入命令行程序 |
