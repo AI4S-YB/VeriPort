@@ -9,7 +9,7 @@ use veriport_core::branches::{self, Merge};
 use veriport_core::findings::{self, Class, Status};
 use veriport_core::guard::{evaluate_hook, Decision, HookInput};
 use veriport_core::history::{self, Kind};
-use veriport_core::{events, launch, lock, shadow, template, Project};
+use veriport_core::{events, launch, lock, report, shadow, template, Project};
 
 const SEALED: &str = "tests/acceptance/cases";
 
@@ -264,12 +264,18 @@ fn at_most_two_reviews_then_the_checks_decide() {
 #[test]
 fn a_merged_milestone_can_be_reopened_for_fixes() {
     let p = with_first("reopen");
+    let shown = || report::summarize(&p).unwrap().milestones.iter().map(|row| row.shown().to_string()).collect::<Vec<_>>();
+    assert_eq!(shown()[..2], ["merged", "pending"], "合并了还没有通过的单独显示");
     let one = open(&p, "M1");
+    assert_eq!(shown()[0], "in_progress", "正在修");
     write(&one, "src/M1.sh", "echo M1 > \"$1/out.txt\" # fixed\n");
     assert!(branches::review(&p, "M1", &[]).is_err(), "修复不审查");
     assert_eq!(ids(&branches::plan(&p, 3).unwrap().ready), ["M2", "M3"], "它的代码还在主项目里");
     merged(&p, "M1");
     assert!(read(&p, "src/M1.sh").contains("fixed"));
+    assert_eq!(shown()[0], "merged");
+    p.set_milestone("M1", "passed").unwrap();
+    assert_eq!(shown()[0], "passed");
 }
 
 #[test]

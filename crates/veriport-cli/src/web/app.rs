@@ -44,6 +44,10 @@ pub struct App {
     pub runs: Vec<(Run, State, Progress)>,
     /// 每次运行（按编号）做的是哪个项目。
     pub projects: BTreeMap<String, PathBuf>,
+    /// 工作目录里能切换着看的项目。
+    pub choices: Vec<PathBuf>,
+    /// 已经跟着换过项目的那次运行，见 [`owners::to_follow`]。
+    followed: String,
     check: Option<CheckReport>,
     pub view: Result<Summary, String>,
     pub events: Vec<Event>,
@@ -122,6 +126,8 @@ impl App {
             job: None,
             runs: Vec::new(),
             projects: BTreeMap::new(),
+            choices: Vec::new(),
+            followed: String::new(),
             check: None,
             view: Err(String::new()),
             events: Vec::new(),
@@ -146,16 +152,13 @@ impl App {
     /// 当前项目正在进行的运行。
     pub fn live_run(&self) -> Option<&Run> {
         let here = self.dir.canonicalize().ok()?;
-        self.runs
-            .iter()
-            .filter(|(_, state, _)| *state == State::Running)
-            .map(|(run, ..)| run)
-            .find(|run| self.projects.get(&run.id).and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| dir == here))
+        self.running().find(|run| self.projects.get(&run.id).and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| dir == here))
     }
 
     fn refresh(&mut self, full: bool) {
         self.runs = launch::list(&self.workdir).into_iter().take(RUNS_SHOWN).map(|run| (run.state(), run.progress(), run)).map(|(state, progress, run)| (run, state, progress)).collect();
         self.projects = owners::projects_of_runs(&self.workdir);
+        self.choices = owners::choices(&self.workdir);
         if Project::discover(&self.dir).is_err() {
             // 还没有项目可看时，留意运行有没有把项目建出来。
             if let Some(dir) = launch::projects(&self.workdir).into_iter().next() {
@@ -200,6 +203,20 @@ impl App {
         self.config.role_models.clear();
         self.config.forget_summary_model();
         self.tested = None;
+    }
+
+    pub fn running(&self) -> impl Iterator<Item = &Run> {
+        self.runs.iter().filter(|(_, state, _)| *state == State::Running).map(|(run, ..)| run)
+    }
+
+    /// 新任务建出了项目就换过去看它。
+    pub fn follow(&mut self) {
+        if let Some((run, dir)) = owners::to_follow(self.running(), &self.projects, &self.followed) {
+            self.followed = run;
+            if dir != self.dir {
+                self.set_dir(dir);
+            }
+        }
     }
 
     fn set_dir(&mut self, dir: PathBuf) {
@@ -482,6 +499,7 @@ impl Shared {
         let mut app = self.app();
         app.config.request = launch::load_config(&path).request;
         app.workdir = path.clone();
+        app.followed.clear();
         app.set_dir(launch::projects(&path).into_iter().next().unwrap_or(path));
         app.refreshed = None;
         Ok(())
@@ -491,6 +509,14 @@ impl Shared {
     pub fn show_project(&self, id: &str) -> Result<()> {
         let project = self.run(id)?.project().context(t!("this run has not created a project yet", "这次运行还没有建出项目"))?;
         self.app().set_dir(project);
+        Ok(())
+    }
+
+    /// 看工作目录里的另一个项目。只认列出来的那几个。
+    pub fn switch_project(&self, dir: &str) -> Result<()> {
+        let mut app = self.app();
+        let dir = app.choices.iter().find(|choice| choice.as_path() == Path::new(dir)).cloned().context(t!("no such project in this directory", "这个目录里没有这个项目"))?;
+        app.set_dir(dir);
         Ok(())
     }
 

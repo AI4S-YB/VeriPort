@@ -53,6 +53,19 @@ impl Verdict {
 pub struct MilestoneRow {
     pub milestone: Milestone,
     pub status: String,
+    /// 代码已经审查并合并进主项目，没有正在修的分支。
+    pub merged: bool,
+}
+
+impl MilestoneRow {
+    /// 给人看的状态：合并了还没有通过的单独算一种，不和正在写的混在一起。它只用来显示，不能设定。
+    pub fn shown(&self) -> &str {
+        if self.merged && self.status == "in_progress" { "merged" } else { &self.status }
+    }
+
+    pub fn label(&self) -> &'static str {
+        status_label(self.shown())
+    }
 }
 
 /// 报告采信的那一次评估。
@@ -291,6 +304,8 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     let findings = findings::load_all(project)?;
     let acceptance = contract.acceptance.clone();
 
+    // 登记读不懂时只是不标“已合并”，不影响结论。
+    let branches = crate::branches::load(project).unwrap_or_default();
     let milestones: Vec<MilestoneRow> = project
         .milestones()?
         .into_iter()
@@ -300,7 +315,8 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
                 .get(&milestone.id)
                 .cloned()
                 .unwrap_or_else(|| "pending".to_string());
-            MilestoneRow { milestone, status }
+            let merged = branches.get(&milestone.id).is_some_and(|branch| branch.is_merged() && !branch.is_open());
+            MilestoneRow { milestone, status, merged }
         })
         .collect();
     let milestones_passed = milestones.iter().filter(|row| row.status == "passed").count();
@@ -560,6 +576,7 @@ pub fn status_label(status: &str) -> &'static str {
     match status {
         "passed" => t!("passed", "通过"),
         "in_progress" => t!("in progress", "进行中"),
+        "merged" => t!("merged, to be accepted", "已合并，待验收"),
         "blocked" => t!("blocked", "受阻"),
         _ => t!("not started", "未开始"),
     }
@@ -1018,7 +1035,7 @@ pub fn render(summary: &Summary) -> String {
                 cell(&row.milestone.id),
                 cell(&row.milestone.title),
                 cell(&row.milestone.oracle),
-                status_label(&row.status)
+                row.label()
             );
         }
         out.push('\n');

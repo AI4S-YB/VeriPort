@@ -135,6 +135,26 @@ pub fn projects_of_runs(workdir: &Path) -> BTreeMap<String, PathBuf> {
         .collect()
 }
 
+/// 能在界面上切换着看的项目，按名字排：位置不随动静变，免得点错。
+pub fn choices(workdir: &Path) -> Vec<PathBuf> {
+    let mut found = launch::projects(workdir);
+    found.sort();
+    found
+}
+
+/// 界面该换过去看的项目：最近启动、还在进行的那次运行做的。`followed` 是上一次换过去的那次运行。
+/// 每次运行只换一次，之后使用者自己切到别处就不再动。返回运行编号和项目。
+pub fn to_follow<'a>(running: impl Iterator<Item = &'a Run>, projects: &BTreeMap<String, PathBuf>, followed: &str) -> Option<(String, PathBuf)> {
+    let newest = running.max_by(|a, b| a.started_at.cmp(&b.started_at))?;
+    let project = projects.get(&newest.id).filter(|_| newest.id != followed)?;
+    Some((newest.id.clone(), project.clone()))
+}
+
+/// 项目在界面上的名字：它的文件夹名。
+pub fn name(root: &Path) -> String {
+    canonical(root).file_name().map_or_else(|| root.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
 /// 有运行正在用（或者可能正要用）`roots` 里的项目时，说明是哪一次、该怎么办。
 pub(crate) fn busy(survey: &Survey, roots: &[PathBuf]) -> Option<String> {
     survey.live(roots).map(|(run, sure)| match sure {

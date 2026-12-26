@@ -659,8 +659,12 @@ fn print_summary(summary: &Summary) {
     }
     println!();
     println!("{}", tf!("Milestones {} / {}", "里程碑 {} / {}", summary.milestones_passed, summary.milestones.len()));
+    // 中文占两格，按显示宽度对齐。
+    let cells = |text: &str| text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>();
+    let widest = summary.milestones.iter().map(|row| cells(row.label())).max().unwrap_or(0);
     for row in &summary.milestones {
-        println!("{}", tf!("  {:<6} {:<12} {}", "  {:<6} {:<8} {}", row.milestone.id, status_label(&row.status), row.milestone.title));
+        let label = row.label();
+        println!("  {:<6} {label}{}  {}", row.milestone.id, " ".repeat(widest - cells(label)), row.milestone.title);
     }
     println!();
     println!("{}", t!("Findings", "发现记录"));

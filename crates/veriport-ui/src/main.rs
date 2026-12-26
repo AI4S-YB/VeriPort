@@ -41,8 +41,8 @@ use veriport_core::events::{self, EvalBrief, Event, Group};
 use veriport_core::lang::{self, Lang};
 use veriport_core::launch::{self, Detection, Progress, Run, State};
 use veriport_core::prefs::{self, remember_workdir, short_path};
-use veriport_core::report::{self, layer_note, percent, ratio, status_label, Summary, Verdict};
-use veriport_core::{t, tf, Project};
+use veriport_core::report::{self, layer_note, percent, ratio, Summary, Verdict};
+use veriport_core::{owners, t, tf, Project};
 
 use input::{InputEvent, TextInput};
 use models::providers;
@@ -86,6 +86,10 @@ struct Dashboard {
     runs: Vec<(Run, State, Progress, usize)>,
     /// 每次运行（按编号）做的是哪个项目。
     projects: std::collections::BTreeMap<String, PathBuf>,
+    /// 工作目录里能切换着看的项目。
+    choices: Vec<PathBuf>,
+    /// 已经跟着换过项目的那次运行，见 [`owners::to_follow`]。
+    followed: String,
     new_task: bool,
     task_filter: Option<bool>,
     resume_error: Option<(String, String)>,
@@ -191,6 +195,8 @@ impl Dashboard {
             detect_again: false,
             runs: Vec::new(),
             projects: Default::default(),
+            choices: Vec::new(),
+            followed: String::new(),
             new_task: false,
             task_filter: None,
             resume_error: None,
@@ -268,6 +274,7 @@ impl Dashboard {
         self.request_input.update(cx, |input, cx| input.set_text(&self.config.request, cx));
         self.dir = launch::projects(&workdir).into_iter().next().unwrap_or_else(|| workdir.clone());
         self.workdir = workdir;
+        self.followed.clear();
         self.task_filter = None;
         self.resume_error = None;
         self.removal = Default::default();
@@ -347,6 +354,20 @@ impl Dashboard {
         .detach();
     }
 
+    /// 换一个项目看。没做完的选择、展开的事件都是上一个项目的，不带过去。
+    fn set_project(&mut self, dir: PathBuf) {
+        (self.dir, self.check) = (dir, None);
+        self.desk.clear();
+        self.expanded.clear();
+    }
+
+    fn show_project(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.set_project(dir);
+        self.refresh(false);
+        self.read_history(true, cx);
+        cx.notify();
+    }
+
     fn refresh(&mut self, full: bool) {
         self.runs = launch::tasks(&self.workdir)
             .into_iter()
@@ -358,11 +379,20 @@ impl Dashboard {
             })
             .collect();
         self.runs.sort_by_key(|(_, state, ..)| *state != State::Running);
-        self.projects = veriport_core::owners::projects_of_runs(&self.workdir);
-        // 还没有项目可看时，留意运行有没有把项目建出来。
-        if Project::discover(&self.dir).is_err() {
+        self.projects = owners::projects_of_runs(&self.workdir);
+        self.choices = owners::choices(&self.workdir);
+        // 新任务建出了项目就换过去看它。正在做决定或看历史时不换，免得点到另一个项目上；离开那一页再换。
+        let settled = matches!(self.tab, Tab::Decide | Tab::History) && !self.refreshed_at.is_empty();
+        let running = self.runs.iter().filter(|(_, state, ..)| *state == State::Running).map(|(run, ..)| run);
+        if let Some((run, dir)) = owners::to_follow(running, &self.projects, &self.followed).filter(|_| !settled) {
+            self.followed = run;
+            if dir != self.dir {
+                self.set_project(dir);
+            }
+        } else if Project::discover(&self.dir).is_err() {
+            // 没有在进行的运行时，看最近有动静的那个。
             if let Some(dir) = launch::projects(&self.workdir).into_iter().next() {
-                self.dir = dir;
+                self.set_project(dir);
             }
         }
         self.view = self.load(full).map_err(|error| format!("{error:#}"));
@@ -546,6 +576,7 @@ fn status_color(status: &str) -> u32 {
     match status {
         "passed" => GREEN,
         "in_progress" => AMBER,
+        "merged" => BLUE,
         "blocked" => RED,
         _ => GRAY,
     }
@@ -689,7 +720,7 @@ fn milestones(s: &Summary) -> Div {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(badge(status_label(&row.status), status_color(&row.status)))
+                .child(badge(row.label(), status_color(row.shown())))
                 .child(div().flex_none().text_color(rgb(MUTED)).child(row.milestone.id.clone()))
                 .child(div().flex_1().min_w_0().child(row.milestone.title.clone())),
         );
@@ -971,7 +1002,7 @@ impl Render for Dashboard {
         // 终端和“决定”页自己滚动，占满窗口剩下的高度；其他页整页滚动。每页各记各的滚动位置。
         let terminal = matches!(self.tab, Tab::Terminal | Tab::Decide);
         let content = div().w_full().max_w(px(1040.)).px(px(30.)).pt(px(34.)).pb(px(30.)).flex().flex_col().map(|this| if terminal { this.h_full() } else { this.flex_none() });
-        let content = content.child(match self.tab {
+        let content = content.children(self.project_bar(cx)).child(match self.tab {
             Tab::Setup => self.setup_page(cx),
             Tab::Models => self.models_page(cx),
             Tab::Launch => self.run_page(cx),
@@ -997,6 +1028,29 @@ impl Render for Dashboard {
 }
 
 impl Dashboard {
+    /// 正在看哪个项目，和切换到别的项目的按钮。这几页的内容和要做的决定都是它的。
+    fn project_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !matches!(self.tab, Tab::Decide | Tab::Overview | Tab::Timeline | Tab::History) || self.choices.is_empty() {
+            return None;
+        }
+        let busy = |dir: &PathBuf| self.runs.iter().any(|(run, state, ..)| *state == State::Running && self.projects.get(&run.id) == Some(dir));
+        let several = self.choices.len() > 1;
+        let names = self.choices.iter().enumerate().map(|(index, dir)| {
+            let dot = busy(dir).then(|| div().flex_none().size(px(7.)).rounded_full().bg(rgb(BLUE)));
+            let name = owners::name(dir);
+            if !several {
+                return div().id("project").flex().items_center().gap_2().font_weight(FontWeight::SEMIBOLD).children(dot).child(name);
+            }
+            let (shown, dir) = (*dir == self.dir, dir.clone());
+            // 按钮先放名字，圆点要在它左边，所以倒着排。
+            pill(("project", index), name, shown).flex().flex_row_reverse().items_center().gap_2().children(dot).when(!shown, |this| {
+                this.on_click(cx.listener(move |this, _, _, cx| this.show_project(dir.clone(), cx)))
+            })
+        });
+        let bar = div().flex_none().flex().flex_wrap().items_center().gap_2().mb_4().child(muted(t!("Project", "项目")).mr_1()).children(names.collect::<Vec<_>>());
+        Some(bar.children(self.choices.iter().any(busy).then(|| muted(t!("Blue dot: a run is working on it", "蓝点：有运行正在做它")))))
+    }
+
     /// “总览”和“时间线”：正在查看的项目的结果。
     fn results_page(&self, cx: &mut Context<Self>) -> Div {
         let page = div().flex().flex_col().gap_4();

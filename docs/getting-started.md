@@ -401,6 +401,8 @@ veriport report      # writes validation/REPORT.md and prints the verdict
 veriport-ui <project directory>
 ```
 
+When a directory holds several projects, the top of the page says which one you are looking at; click a name to switch. The app moves to the project of a new task by itself, except while you are on Decisions or History, where it waits until you leave the page. A milestone shown as “merged, to be accepted” has been reviewed and merged, but its acceptance checks have not all passed.
+
 There are six verdicts. They are computed from numbers and the state of the locks, never from what an agent says. The report's "Reasons the contract is not met" section is the list of what remains.
 
 The command line prints English by default; `--lang zh` or `VERIPORT_LANG=zh` switches it. The report file follows the language of your request, and `veriport lang zh|en` sets it.

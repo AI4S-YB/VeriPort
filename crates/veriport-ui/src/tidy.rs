@@ -90,9 +90,7 @@ impl Dashboard {
                         this.terminal = terminal::Terminal::new();
                     }
                     if !this.dir.is_dir() {
-                        this.dir = launch::projects(&this.workdir).into_iter().next().unwrap_or_else(|| this.workdir.clone());
-                        this.desk.clear();
-                        this.check = None;
+                        this.set_project(launch::projects(&this.workdir).into_iter().next().unwrap_or_else(|| this.workdir.clone()));
                     }
                     this.refresh(false);
                 }

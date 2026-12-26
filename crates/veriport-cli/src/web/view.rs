@@ -10,9 +10,9 @@ use veriport_core::events::{self, EvalBrief, Event, Group};
 use veriport_core::findings::Class;
 use veriport_core::launch::{self, Detection, Progress, Run, State, Tool};
 use veriport_core::prefs::{self, short_path};
-use veriport_core::report::{layer_note, percent, ratio, status_label, Summary, Verdict};
+use veriport_core::report::{layer_note, percent, ratio, Summary, Verdict};
 use veriport_core::setup::{self, Job};
-use veriport_core::{lang, t, tf, tidy};
+use veriport_core::{lang, owners, t, tf, tidy};
 
 use super::app::{wsl, App};
 
@@ -36,6 +36,12 @@ pub fn state(app: &App) -> Value {
         "workdirSlow": wsl() && app.workdir.starts_with("/mnt"),
         "dir": app.dir,
         "dirShort": short_path(&app.dir),
+        "projects": app.choices.iter().map(|dir| json!({
+            "dir": dir,
+            "name": owners::name(dir),
+            "shown": *dir == app.dir,
+            "running": app.running().any(|run| app.projects.get(&run.id) == Some(dir)),
+        })).collect::<Vec<_>>(),
         "detecting": app.detecting,
         "detection": found.map(detection),
         "sources": setup::claude_sources().iter().map(|source| json!({"id": source.id, "label": source.label()})).collect::<Vec<_>>(),
@@ -336,13 +342,14 @@ fn summary(s: &Summary) -> Value {
         .milestones
         .iter()
         .map(|row| {
-            let color = match row.status.as_str() {
+            let color = match row.shown() {
                 "passed" => "green",
                 "in_progress" => "amber",
+                "merged" => "blue",
                 "blocked" => "red",
                 _ => "gray",
             };
-            json!({"status": status_label(&row.status), "color": color, "id": row.milestone.id, "title": row.milestone.title})
+            json!({"status": row.label(), "color": color, "id": row.milestone.id, "title": row.milestone.title})
         })
         .collect();
     let findings: Vec<Value> = Class::ALL

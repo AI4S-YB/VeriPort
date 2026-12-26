@@ -238,7 +238,7 @@ fn facts(run: &Run) -> Option<String> {
     let summary = crate::report::summarize(&project).ok()?;
     let mut text = format!("verdict: {}\nworth gate: {}\nmilestones passed: {} of {}\n", summary.verdict.label(), summary.gate.label(), summary.milestones_passed, summary.milestones.len());
     for row in &summary.milestones {
-        text += &format!("milestone {}: {} - {}\n", row.milestone.id, crate::report::status_label(&row.status), clip(&row.milestone.title, 160));
+        text += &format!("milestone {}: {} - {}\n", row.milestone.id, row.label(), clip(&row.milestone.title, 160));
     }
     text += &format!("open bugs: {}\n", summary.open_bugs);
     text += &format!("waiting for the researcher: {} rulings, {} queued decisions\n", summary.awaiting_ruling().len(), summary.pending_decisions);

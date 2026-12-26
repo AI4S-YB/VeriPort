@@ -310,11 +310,8 @@ impl Dashboard {
             })));
             if let Some(project) = self.projects.get(&run.id).cloned() {
                 top = top.child(pill(("open", index), t!("Results", "看结果"), false).on_click(cx.listener(move |this, _, _, cx| {
-                    this.dir = project.clone();
-                    this.desk.clear();
                     this.tab = Tab::Overview;
-                    this.refresh(true);
-                    cx.notify();
+                    this.show_project(project.clone(), cx);
                 })));
             }
             if !running {

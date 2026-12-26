@@ -290,3 +290,57 @@ fn two_tasks_at_once_each_have_their_own_results_and_only_the_one_in_use_is_prot
     let _ = alive.kill();
     let _ = alive.wait();
 }
+
+#[test]
+fn the_page_moves_to_the_project_of_a_new_run_once_and_otherwise_stays_where_the_user_put_it() {
+    let page = Page::open("follow");
+    let work = page.home.join("work").canonicalize().unwrap();
+    let runs = work.join(".veriport-runs");
+    fs::create_dir_all(&runs).unwrap();
+    let mut alive = Command::new("sleep").arg("60").spawn().unwrap();
+    let record = |name: &str, minute: u32| {
+        let file = |kind: &str| runs.join(format!("{name}.{kind}"));
+        fs::write(file("jsonl"), "").unwrap();
+        let run = json!({"id": name, "config": {"agent": "pi", "request": name}, "workdir": work, "pid": alive.id(), "started_at": format!("2026-01-02T03:{minute:02}:00+00:00"), "log": file("jsonl"), "errors": file("err"), "exit": file("exit")});
+        fs::write(file("run.json"), run.to_string()).unwrap();
+    };
+    let init = |project: &str, run: &str| {
+        assert!(Command::new(VERIPORT).arg("-C").arg(work.join(project)).args(["init", "--request", "x"]).env("HOME", &page.home).env("VERIPORT_RUN_ID", run).stdout(Stdio::null()).status().unwrap().success());
+    };
+    let token = page.enter().1["token"].as_str().unwrap().to_string();
+    let parsed = |(status, body): (u16, String)| {
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    // 页面隔一会儿才重读目录。
+    let state = |query: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        parsed(page.ask("GET", &format!("/api/state{query}"), "localhost", &token, ""))
+    };
+    let shown = |state: &Value| PathBuf::from(state["dir"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned();
+    let switch = |project: &str| page.ask("POST", "/api/project", "localhost", &token, &json!({"dir": work.join(project)}).to_string());
+
+    init("old", "gone");
+    assert_eq!(shown(&state("")), "old");
+    // 新任务启动了，还没有建出项目：不动。
+    record("one", 1);
+    assert_eq!(shown(&state("")), "old");
+    init("new", "one");
+    // 正在做决定时不换，离开那一页才换。
+    assert_eq!(shown(&state("?hold=1")), "old");
+    let now = state("");
+    assert_eq!(shown(&now), "new");
+    let listed: Vec<_> = now["projects"].as_array().unwrap().iter().map(|one| (one["name"].as_str().unwrap(), one["shown"] == true, one["running"] == true)).collect();
+    assert_eq!(listed, [("new", true, true), ("old", false, false)]);
+
+    // 使用者自己切走之后，同一次运行不再把它拉回来。
+    assert_eq!(shown(&parsed(switch("old"))["state"]), "old");
+    assert_eq!(shown(&state("")), "old");
+    assert_eq!(switch("../elsewhere").0, 400);
+    // 又一个新任务，再换一次。
+    record("two", 2);
+    init("newer", "two");
+    assert_eq!(shown(&state("")), "newer");
+    let _ = alive.kill();
+    let _ = alive.wait();
+}

@@ -203,7 +203,14 @@ impl Site {
     fn get(&self, request: &Request) -> Result<Response> {
         let shared = &self.shared;
         Ok(match request.path.as_str() {
-            "/api/state" => Response::json(200, &view::state(&shared.refreshed(false))),
+            "/api/state" => {
+                let mut app = shared.refreshed(false);
+                // 正在做决定或看历史的网页带着 hold：不在使用者手底下换项目。
+                if request.query("hold").is_empty() {
+                    app.follow();
+                }
+                Response::json(200, &view::state(&app))
+            }
             "/api/personas" => Response::json(200, &view::personas()),
             "/api/events" => Response::json(200, &view::events(&shared.refreshed(false))),
             "/api/history" => Response::json(200, &history::list(&shared.history_project(None)?)),
@@ -313,6 +320,7 @@ impl Site {
             "/api/tune" => shared.tune(text("model"), text("key"), text("value"))?,
             "/api/test" => shared.test_model(text("model")),
             "/api/workdir" => shared.set_workdir(text("path"))?,
+            "/api/project" if !text("dir").is_empty() => shared.switch_project(text("dir"))?,
             "/api/project" => shared.show_project(text("run"))?,
             "/api/recheck" => shared.recheck(),
             "/api/start" => {

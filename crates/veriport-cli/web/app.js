@@ -152,7 +152,7 @@ function accept(state) {
     if (!before) Object.assign(ui, { mode: S.config.permission_mode, hours: S.config.max_hours, confirm: S.config.confirm_contract, parallel: S.config.parallel, name: S.desk.researcher });
     Object.assign(ui, { target: null, pick: null, reading: null, outcome: null, remove: null });
   } else if (before.dir !== S.dir) {
-    Object.assign(ui, { pick: null, reading: null, outcome: null });
+    Object.assign(ui, { pick: null, reading: null, outcome: null, open: new Set() });
   }
   if (ui.url === null || (before && before.connection.url !== S.connection.url && !ui.editing)) ui.url = S.connection.url;
   if (ui.tab === null) {
@@ -188,7 +188,8 @@ async function poll() {
   for (;;) {
     if (!document.hidden && token) {
       try {
-        accept(await call("/api/state"));
+        // While a decision is being made the program does not switch to the project of a new run.
+        accept(await call("/api/state" + (["decide", "history"].includes(ui.tab) ? "?hold=1" : "")));
       } catch (error) {
         if (error instanceof Refused) return gate();
         ui.offline = true;
@@ -1143,6 +1144,17 @@ function historyPage() {
 
 // ───────────── the whole page ─────────────
 
+/** Which project these pages are about, and the others in the directory to switch to. */
+function projectBar() {
+  if (!["decide", "overview", "timeline", "history"].includes(ui.tab) || !S.projects.length) return null;
+  const dot = (one) => one.running && h("i.dot.busy");
+  return h("div.row.small.wrap.projects", h("span.muted", T("Project", "项目")),
+    S.projects.length > 1
+      ? S.projects.map((one) => h("button.pill", { "data-key": one.dir, class: one.shown ? "on" : "", "aria-pressed": String(one.shown), onclick: () => one.shown || act("project", { dir: one.dir }) }, dot(one), one.name))
+      : h("span.strong", dot(S.projects[0]), S.projects[0].name),
+    S.projects.some((one) => one.running) && h("span.muted", T("Blue dot: a run is working on it", "蓝点：有运行正在做它")));
+}
+
 const PAGES = { setup: setupPage, models: modelsPage, run: runPage, terminal: terminalPage, decide: decidePage, overview: overviewPage, timeline: timelinePage, history: historyPage };
 
 function sidebar() {
@@ -1179,7 +1191,7 @@ function render() {
     const fixed = ["terminal", "decide"].includes(ui.tab);
     const next = h("div", { id: "app" }, h("div.shell", sidebar(), h("main", { class: fixed ? "fixed" : "", "data-key": ui.tab },
       ui.offline && h("div.offline", T("VeriPort has stopped. Start veriport web again in the terminal and open the new link.", "VeriPort 已经停了。在终端里重新运行 veriport web，再打开新的链接。")),
-      h("div.page", { class: ["overview", "timeline", "history"].includes(ui.tab) ? "tight" : "" }, PAGES[ui.tab]()))),
+      h("div.page", { class: ["overview", "timeline", "history"].includes(ui.tab) ? "tight" : "" }, projectBar(), PAGES[ui.tab]()))),
       ui.folders && folderDialog(), ui.toast && h("div.toast", { role: "alert", onclick: () => set({ toast: "" }) }, ui.toast));
     patch(document.getElementById("app"), next);
     attach();
