@@ -75,7 +75,7 @@ pub fn personas() -> Value {
         .map(|persona| json!({"key": persona.key, "name": persona.name(), "nick": persona.nick(), "duty": persona.duty(), "color": hex(persona.color), "sprite": persona.sprite}))
         .collect();
     let paint: serde_json::Map<String, Value> = b"#wyrGsm".iter().filter_map(|cell| Some(((*cell as char).to_string(), json!(hex(cast::paint(*cell, 0)?))))).collect();
-    json!({"cast": cast, "paint": paint, "roles": launch::ROLES, "layers": Layer::ALL.map(Layer::label)})
+    json!({"cast": cast, "paint": paint, "roles": launch::ROLES, "narrator": launch::NARRATOR, "noSummary": launch::NO_SUMMARY, "layers": Layer::ALL.map(Layer::label)})
 }
 
 fn hex(color: u32) -> String {
@@ -119,6 +119,7 @@ fn detection(found: &Detection) -> Value {
 fn models(config: &launch::Config) -> Value {
     let mut models: serde_json::Map<String, Value> = launch::ROLES.iter().map(|role| (role.to_string(), json!(config.model_of(role)))).collect();
     models.insert("main".to_string(), json!(config.model));
+    models.insert(launch::NARRATOR.to_string(), json!(config.narrator_model().unwrap_or_default()));
     Value::Object(models)
 }
 
@@ -163,6 +164,13 @@ fn run((run, state, progress): &(Run, State, Progress)) -> Value {
         "result": progress.result,
         "errors": if matches!(state, State::Failed(_) | State::Lost) { progress.errors.as_str() } else { "" },
         "screen": running && run.session.is_some(),
+        // 由 `veriport drive` 驱动的 pi：运行中可以对监督者说话。
+        "listens": running && run.session.is_none() && run.log.with_extension("inbox").is_file(),
+        // 独立的模型写的进度汇报；没有开的运行为空。
+        "brief": run.config.narrator_model().map(|_| {
+            let brief = run.brief().unwrap_or_default();
+            json!({"text": brief.reports.last().map(|report| &report.text), "at": brief.reports.last().map(|report| &report.at), "problem": brief.problem})
+        }),
         "agent": run.config.agent,
         "models": models(&run.config),
         "crew": run.crew(),

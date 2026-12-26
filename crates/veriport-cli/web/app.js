@@ -378,7 +378,7 @@ function connectionCard() {
   return h("div.card.big", field(T("Connect with", "连接方式"), mode), body);
 }
 
-const ownModel = (role) => (role ? S.config.role_models[role] ?? S.config.subagent_model : S.config.model);
+const ownModel = (role) => (role === P.narrator ? S.config.summary_model : role ? S.config.role_models[role] ?? S.config.subagent_model : S.config.model);
 
 function pickModel(model) {
   ui.filter = "";
@@ -393,9 +393,9 @@ function modelsPage() {
 }
 
 function team() {
-  return h("div.team", [null, ...P.roles].map((role) => {
+  return h("div.team", [null, ...P.roles, ...(S.connection.ownLogin ? [] : [P.narrator])].map((role) => {
     const [who, own, on] = [persona(role || "main"), ownModel(role), ui.picking === role];
-    const text = own ? h("div.mono.cut", own)
+    const text = role === P.narrator && own === P.noSummary ? h("div.muted", T("off", "不汇报")) : own ? h("div.mono.cut", own)
       : role ? h("div.muted", T("same as the supervisor", "同监督者"))
       : S.connection.ownLogin ? h("div.muted", T(`${agentName()}'s default`, `${agentName()} 的默认模型`))
       : h("div.note.amber", T("choose a model", "请选一个模型"));
@@ -412,6 +412,7 @@ function picker() {
   const options = [];
   if (ui.picking) options.push(option(S.config.model ? T(`Same as the supervisor (${S.config.model})`, `同监督者（${S.config.model}）`) : T("Same as the supervisor", "同监督者"), !picked, ""));
   else if (own) options.push(option(T(`${agentName()}'s default`, `${agentName()} 的默认模型`), !picked, ""));
+  if (ui.picking === P.narrator) options.push(option(T("No progress reports", "不汇报"), picked === P.noSummary, P.noSummary));
   let families = null;
   const all = own ? [] : S.detection?.gateway.models || [];
   const typed = ui.filter.trim();
@@ -428,7 +429,7 @@ function picker() {
       if (typed ? !model.id.toLowerCase().includes(typed.toLowerCase()) : provider(model.id) !== ui.provider) continue;
       options.push(option(h("span.mono", model.blocked ? T(`${model.id} (excluded)`, `${model.id}（已排除）`) : model.id), picked === model.id, model.id, model.blocked));
     }
-    if (picked && !typed && !all.some((model) => model.id === picked)) options.push(option(h("span.mono", picked), true, picked));
+    if (picked && picked !== P.noSummary && !typed && !all.some((model) => model.id === picked)) options.push(option(h("span.mono", picked), true, picked));
   }
   if (typed && !all.some((model) => model.id === typed)) options.push(option(T(`Use “${typed}”`, `就用“${typed}”`), false, typed));
   const separate = Object.keys(S.config.role_models).length || S.config.subagent_model;
@@ -439,7 +440,7 @@ function picker() {
     h("div.options", options),
     h("div.row.small.wrap",
       !own && pill(S.testing ? T("Testing…", "测试中…") : T("Test this model", "测试这个模型"), () => act("test", { model: effective }), { disabled: S.testing || !effective }),
-      ui.picking && picked && pill(T("Use it for all six roles", "六个角色都用它"), () => act("model-all", { model: picked })),
+      ui.picking && ui.picking !== P.narrator && picked && pill(T("Use it for all six roles", "六个角色都用它"), () => act("model-all", { model: picked })),
       separate && pill(T("Everyone same as the supervisor", "全部改回同监督者"), () => act("model-all", { model: "" }))),
     S.tested && h("div.note", { class: S.tested.ok ? "green" : "red" }, (S.tested.ok ? "✓ " : "✗ ") + S.tested.text));
 }
@@ -697,11 +698,28 @@ class Log {
       } catch (error) {
         if (error instanceof Refused) return gate();
       }
-      await new Promise((done) => setTimeout(done, more ? 0 : 600));
+      await new Promise((done) => setTimeout(done, more ? 0 : this.writing ? 250 : 600));
     }
   }
 
-  add({ start, lines }) {
+  add({ start, lines, live = [] }) {
+    const box = this.box;
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    // What is being written right now is not in the log yet: it is redrawn at the end on every poll.
+    box.querySelectorAll(".writing").forEach((row) => row.remove());
+    this.lines({ start, lines });
+    this.writing = live.length > 0;
+    if (this.writing) box.querySelector(".idle")?.remove();
+    box.append(...live.map(([who, text, thinking]) => {
+      const name = persona(who);
+      return h("div.writing", { class: thinking ? "thinking" : "" },
+        h("span.at", "···"), h("span.who", { style: `color:${tint(name.color, 0.55)}` }, name.name),
+        h("span.text", text.split("\n").slice(-8).join("\n"), h("span.caret", "▍")));
+    }));
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  }
+
+  lines({ start, lines }) {
     const box = this.box;
     if (start !== this.count) {
       box.replaceChildren();
@@ -710,7 +728,6 @@ class Log {
     this.count = start + lines.length;
     if (!lines.length) return;
     box.querySelector(".idle")?.remove();
-    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     box.append(...lines.map(([kind, who, at, text]) => {
       const lead = at && !["output", "failure"].includes(kind);
       const name = lead && who ? persona(who) : null;
@@ -719,7 +736,6 @@ class Log {
         h("span.text", { class: kind }, linked(text)));
     }));
     while (box.childElementCount > 12000) box.firstElementChild.remove();
-    if (atEnd) box.scrollTop = box.scrollHeight;
   }
 
   close() {
@@ -754,7 +770,7 @@ function terminalPage() {
     h("div.row.top", h("div.grow", title(T("Terminal", "终端"), live
       ? T("This is Claude Code itself. Watch it direct the agents, or click it and type.", "这就是 Claude Code 本身：看它怎么分派各个角色，点一下就能打字。")
       : target === "setup" ? T("What is being downloaded and installed, step by step.", "逐步看下载和安装了什么。")
-      : run?.agent === "pi" ? T("What pi and its role agents do, line by line. pi runs without a terminal of its own.", "逐行看 pi 和各个角色做了什么。pi 没有自己的终端。")
+      : run?.agent === "pi" ? T("What pi and its role agents do and are writing right now. While it runs you can say something to the supervisor at the bottom.", "看 pi 和各个角色做了什么、现在正在写什么。运行中可以在底部对监督者说话。")
       : T("What Claude Code did, line by line.", "逐行看 Claude Code 做了什么。"))),
       choices.length > 1 && segments(choices, target, (value) => set({ target: value }))),
     run && h("div.row", waits ? badge(T("waiting for you", "等你操作"), "amber") : badge(run.label, run.color), h("span.grow.cut.strong", run.request), h("span.muted", run.elapsed), run.running && stop(run.id)),
@@ -765,6 +781,7 @@ function terminalPage() {
       return h("div.member", { class: seen ? "" : "absent", style: working.has(role) ? `background:${tint(who.color, 0.18)}` : null, title: who.duty }, avatar(role),
         h("span.cut", { style: `color:${who.color}` }, who.name), h("span.mono.cut", run.models[role] ? run.models[role].split("/").pop() : T("default", "默认")));
     })),
+    run && progressReport(run),
     live && question && h("div.note.amber", question),
     h("div.screen", { "data-key": `${target}-${live}-${live || S.lang}` },
       !live && target && h("div.tools",
@@ -772,7 +789,28 @@ function terminalPage() {
         h("button", { onclick: () => { const log = document.querySelector(".log"); log.scrollTop = log.scrollHeight; } }, T("Jump to latest", "回到最新"))),
       live ? h("div.live", { "data-keep": true }) : target ? h("div.log", { "data-keep": true }, h("div.idle", run && !run.running ? T("This run left no output.", "这次运行没有留下输出。") : T("Waiting for the first line…", "等待第一行输出…")))
         : h("div.idle", T("Nothing to show yet. Start a port on the Run page and follow it here.", "还没有内容。在“运行”页启动一次移植，就能在这里看着它做。")),
-      run?.errors && h("div.log.failure", { style: "flex:none;padding:8px 16px;white-space:pre-wrap" }, h("span.text.failure", run.errors)))];
+      run?.errors && h("div.log.failure", { style: "flex:none;padding:8px 16px;white-space:pre-wrap" }, h("span.text.failure", run.errors)),
+      run?.listens && h("div.say",
+        h("div.row", avatar("researcher"), textInput("say", T("Say something to the supervisor of this run…", "对这次运行的监督者说一句话…"), { class: "grow", onkeydown: onEnter(() => say(run.id)) }),
+          primary(T("Send", "发送"), () => say(run.id), !!(ui.say || "").trim())),
+        h("div.hint", T("The supervisor reads it after its current step. While a role agent is working, that is when the agent reports back.", "监督者做完当前这一步后看到。它正在等某个角色干活时，要等那个角色交回来。"))))];
+}
+
+/** How far the project is, in a few words from a model that does none of the work. */
+function progressReport({ brief, running }) {
+  if (!brief || !(brief.text || brief.problem || running)) return null;
+  const who = persona(P.narrator);
+  return h("div.panel.brief", avatar(P.narrator), h("span.strong", { style: `color:${who.color}` }, who.name),
+    h("div.grow",
+      brief.text ? h("div", brief.text) : !brief.problem && h("div.muted", T("The first progress report comes about 10 minutes into the run.", "运行约 10 分钟后给出第一次进度汇报。")),
+      brief.problem && h("div.note.amber", T(`The latest report failed: ${brief.problem}`, `最近一次汇报没有做成：${brief.problem}`))),
+    brief.at && h("span.muted", brief.at));
+}
+
+/** Hand what was typed to the supervisor of a running pi run. */
+async function say(run) {
+  const text = (ui.say || "").trim();
+  if (text && await act("say", { run, text })) set({ say: "" });
 }
 
 /** Attach the terminal or the log to the box that the page has for it now. */
@@ -843,7 +881,7 @@ function outcomeCard() {
   const name = S.dir.split("/").pop();
   const [next, button] = S.desk.liveRun
     ? [S.runs.find((one) => one.id === S.desk.liveRun)?.agent === "pi"
-        ? T("The run does not notice by itself, and pi has no terminal to tell it in: it takes the decision into account the next time it reads the project's status.", "正在进行的运行不会自己发现，pi 也没有可以告诉它的终端：它下一次查看项目状态时才会用上这个决定。")
+        ? T("The run does not notice by itself. Tell its supervisor on the Terminal page, in the box at the bottom.", "正在进行的运行不会自己发现。去“终端”页，在底部的输入框里告诉监督者一声。")
         : T("The run does not notice by itself. Tell Claude Code to continue in the terminal.", "正在进行的运行不会自己发现。去终端对 Claude Code 说一声“继续”。"), pill(T("Go to the terminal", "去终端"), () => { ui.target = S.desk.liveRun; go("terminal"); })]
     : [T("Nothing is running. To have the agents go on from here, start another run.", "现在没有在进行的运行。要让各个角色接着做，再启动一次。"),
       pill(T("Continue the port", "接着做"), () => { ui.request = T(`The project ${name} already exists; continue from the position recorded in veriport/ledger.md`, `${name} 这个项目已经建好，从 veriport/ledger.md 记录的位置接着做`); go("run"); })];
@@ -953,7 +991,7 @@ function timelinePage() {
   }
   return [resultsHead(S.summary),
     h("div.card", h("div.row.small.wrap", h("h2", T("Roles", "角色")), h("span.muted", T("Click a role to see only its events.", "点一个角色只看它的事件。"))),
-      h("div.roles", P.cast.filter((who) => who.key !== "agent").map((who) => {
+      h("div.roles", P.cast.filter((who) => who.key !== "agent" && who.key !== P.narrator).map((who) => {
         const [total, on] = [E.rows.filter((row) => involves(row, who.key)).length, ui.actor === who.key];
         return h("button", { class: total ? "" : "none", title: who.duty, style: on ? `border-color:${who.color};background:${tint(who.color, 0.08)}` : null, onclick: () => set({ actor: on ? "" : who.key }) }, avatar(who.key, 36),
           h("div.grow", h("div.cut.strong", { style: `color:${who.color}` }, who.name), h("div.muted.cut", T(`${who.nick} · ${total}`, `${who.nick} · ${total} 条`))));

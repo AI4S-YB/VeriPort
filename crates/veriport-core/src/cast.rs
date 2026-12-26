@@ -44,7 +44,7 @@ fn pick((en, zh): (&'static str, &'static str)) -> &'static str {
     }
 }
 
-pub const CAST: [Persona; 11] = [
+pub const CAST: [Persona; 12] = [
     Persona {
         key: "main",
         name: ("supervisor", "监督者"),
@@ -274,6 +274,27 @@ pub const CAST: [Persona; 11] = [
             ".##########.",
             "...#oooo#...",
             ".##oooooo##.",
+        ],
+    },
+    Persona {
+        key: "narrator",
+        name: ("progress report", "进度汇报"),
+        nick: ("Herald", "传令"),
+        duty: ("Reads the log and says every 10 minutes how far the project is; does no work itself", "每 10 分钟看一次记录，说说进展到哪了；不参与干活"),
+        color: 0xb45309,
+        sprite: [
+            "............",
+            "..........##",
+            "........##o#",
+            ".#######ooo#",
+            "#o+++oooooo#",
+            "#o+++oooooo#",
+            "#o+++oooooo#",
+            ".#######ooo#",
+            "..#o#...##o#",
+            "..#o#.....##",
+            "..#oo#......",
+            "...##.......",
         ],
     },
 ];

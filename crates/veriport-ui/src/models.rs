@@ -8,6 +8,7 @@ impl Dashboard {
     pub fn picked_model(&self) -> &str {
         match self.picking {
             None => &self.config.model,
+            Some(launch::NARRATOR) => &self.config.summary_model,
             Some(role) => self.config.role_models.get(role).unwrap_or(&self.config.subagent_model),
         }
     }
@@ -16,6 +17,7 @@ impl Dashboard {
     pub fn effective_model(&self) -> &str {
         match self.picking {
             None => &self.config.model,
+            Some(launch::NARRATOR) => self.config.narrator_model().unwrap_or_default(),
             Some(role) => self.config.model_of(role),
         }
     }
@@ -30,7 +32,8 @@ impl Dashboard {
 
     /// 把输入框里的字换成正在选的那一个的模型。
     fn show_picked(&mut self, cx: &mut Context<Self>) {
-        let model = self.picked_model().to_string();
+        // “不汇报”不是模型名，不放进输入框。
+        let model = Some(self.picked_model()).filter(|model| *model != launch::NO_SUMMARY).unwrap_or_default().to_string();
         self.model_input.update(cx, |input, cx| input.set_text(&model, cx));
         cx.notify();
     }
@@ -51,16 +54,18 @@ impl Dashboard {
             }))
     }
 
-    /// 左边是监督者和六个角色，右边是选中的那一个可以用的模型。
+    /// 左边是监督者、六个角色和写进度汇报的，右边是选中的那一个可以用的模型。
     fn roster(&self, detection: &Detection, cx: &mut Context<Self>) -> Div {
         let mut team = div().flex_none().w(px(284.)).flex().flex_col().p(px(8.)).gap(px(2.)).border_r_1().border_color(rgb(BORDER));
-        for (index, role) in std::iter::once(None).chain(launch::ROLES.into_iter().map(Some)).enumerate() {
+        for (index, role) in std::iter::once(None).chain(launch::ROLES.into_iter().map(Some)).chain((!self.own_login).then_some(Some(launch::NARRATOR))).enumerate() {
             let persona = cast::persona(role.unwrap_or("main"));
             let own = match role {
                 None => &self.config.model,
+                Some(launch::NARRATOR) => &self.config.summary_model,
                 Some(role) => self.config.role_models.get(role).unwrap_or(&self.config.subagent_model),
             };
             let model = match (own.is_empty(), role) {
+                (false, Some(launch::NARRATOR)) if own == launch::NO_SUMMARY => muted(t!("off", "不汇报")),
                 (false, _) => mono(own.clone()).text_color(rgb(TEXT)),
                 (true, Some(_)) => muted(t!("same as the supervisor", "同监督者")),
                 (true, None) if self.own_login => muted(tf!("{}'s default", "{} 的默认模型", launch::agent_label(&self.config.agent))),
@@ -137,6 +142,10 @@ impl Dashboard {
         if let Some(label) = inherit {
             options = options.child(option(("inherit", 0), label, picked.is_empty(), String::new(), cx));
         }
+        if self.picking == Some(launch::NARRATOR) {
+            let off = launch::NO_SUMMARY;
+            options = options.child(option(("no-summary", 0), div().child(t!("No progress reports", "不汇报")), picked == off, off.to_string(), cx));
+        }
 
         let mut filter = None;
         let with_pi = self.config.agent == "pi";
@@ -188,7 +197,7 @@ impl Dashboard {
             let label = if self.testing { t!("Testing…", "测试中…") } else { t!("Test this model", "测试这个模型") };
             actions = actions.child(pill("test-model", label, false).when(!ready, |this| this.opacity(0.5)).when(ready, |this| this.on_click(cx.listener(|this, _, _, cx| this.test_model(cx)))));
         }
-        if self.picking.is_some() && !picked.is_empty() {
+        if self.picking.is_some_and(|role| role != launch::NARRATOR) && !picked.is_empty() {
             actions = actions.child(pill("roles-all", t!("Use it for all six roles", "六个角色都用它"), false).on_click(cx.listener(move |this, _, _, cx| {
                 this.config.subagent_model.clear();
                 this.config.role_models = launch::ROLES.iter().map(|role| (role.to_string(), model.clone())).collect();

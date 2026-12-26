@@ -262,7 +262,7 @@ impl Follower {
     /// 是 pi 的事件就处理并返回真。
     fn read_pi(&mut self, value: &Value, out: &mut Vec<Entry>) -> bool {
         let kind = value.get("type").and_then(Value::as_str).unwrap_or_default();
-        if !matches!(kind, "session" | "message_end" | "tool_execution_start" | "tool_execution_update" | "tool_execution_end" | "agent_end") {
+        if !matches!(kind, "session" | "message_end" | "tool_execution_start" | "tool_execution_update" | "tool_execution_end" | "agent_end" | "veriport_user") {
             // pi 的其他事件（回合开始之类）不显示，也不交给 Claude Code 那一套去认。
             return matches!(kind, "agent_start" | "agent_settled" | "turn_start" | "turn_end" | "message_start" | "message_update");
         }
@@ -290,6 +290,15 @@ impl Follower {
                 }
                 if let Some(error) = message.get("errorMessage").and_then(Value::as_str) {
                     self.pi_push(out, Kind::Failure, "main", tf!("model error: {error}", "模型出错：{error}"), OUTPUT_LINES, None);
+                }
+            }
+            // 研究者在界面里写给监督者的话，由 `veriport drive` 记进来。
+            "veriport_user" => {
+                self.pi_clock(value.get("at").and_then(Value::as_i64));
+                let text = value.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
+                match value.get("how").and_then(Value::as_str) {
+                    Some("failed") => self.pi_push(out, Kind::Failure, "researcher", tf!("not delivered: {text}", "没有送到：{text}"), SAY_LINES, None),
+                    _ => self.pi_push(out, Kind::Say, "researcher", text, SAY_LINES, None),
                 }
             }
             "tool_execution_start" => {
@@ -326,6 +335,8 @@ impl Follower {
                         let (text, summary) = pi_call(field("tool"), &details["args"]);
                         self.pi_push(out, Kind::Call, role, text, OUTPUT_LINES, Some((pi_tool(field("tool")), summary, key)));
                     }
+                    // 还没写完的话不进记录，由“正在写”文件显示。
+                    Some("stream") => {}
                     // 早先的扩展只转述“工具: 参数”一行。
                     _ => self.pi_push(out, Kind::Call, role, field("call").to_string(), OUTPUT_LINES, None),
                 }

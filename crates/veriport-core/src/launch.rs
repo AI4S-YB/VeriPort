@@ -334,6 +334,7 @@ pub struct Connection {
     pub model: String,
     pub subagent_model: String,
     pub role_models: BTreeMap<String, String>,
+    pub summary_model: String,
 }
 
 impl std::fmt::Debug for Connection {
@@ -422,11 +423,13 @@ fn request(url: &str, key: &str, auth: Auth, body: Option<&str>, seconds: u32) -
         Auth::ApiKey => format!("header = \"x-api-key: {key}\"\n"),
     };
     config += "header = \"anthropic-version: 2023-06-01\"\n";
+    if let Some(body) = body {
+        // 正文也经标准输入：放在命令行里会出现在进程列表里，长了还会超过系统的上限。
+        let escaped = body.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
+        config += &format!("header = \"content-type: application/json\"\ndata-binary = \"{escaped}\"\n");
+    }
     let mut command = crate::background_command(curl);
     command.args(["-s", "-S", "--max-time", &seconds.to_string(), "-w", "\n%{http_code}", "-K", "-"]);
-    if let Some(body) = body {
-        command.args(["-H", "content-type: application/json", "--data-binary", body]);
-    }
     let run = || -> std::io::Result<std::process::Output> {
         let mut child = command.arg(url).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         if let Some(mut stdin) = child.stdin.take() {
@@ -491,10 +494,35 @@ pub fn probe_gateway(url: &str, blocked: &[String]) -> Gateway {
 
 /// 真的向模型发一句话（最多一个词的回答），确认地址、密钥和模型名都对。返回可用的认证方式。
 pub fn test_model(url: &str, model: &str) -> Result<Auth> {
+    let body = serde_json::json!({"model": model.trim(), "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]});
+    Ok(message(url, &body, 60)?.1)
+}
+
+/// 模型的一次回答。
+pub struct Answer {
+    pub text: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+/// 问模型一句话，不带工具，不经过任何 Agent。
+pub fn ask(url: &str, model: &str, system: &str, text: &str) -> Result<Answer> {
+    // 会先思考的模型把思考也算在上限里，所以留得比回答本身宽。
+    let body = serde_json::json!({"model": model.trim(), "max_tokens": 4000, "system": system, "messages": [{"role": "user", "content": text}]});
+    let (value, _) = message(url, &body, 180)?;
+    let text = value["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "text").filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n");
+    if text.trim().is_empty() {
+        bail!("{}", t!("the model answered without any text", "模型的回答里没有文字"));
+    }
+    let tokens = |key: &str| value["usage"][key].as_u64().unwrap_or(0);
+    Ok(Answer { text, input_tokens: tokens("input_tokens"), output_tokens: tokens("output_tokens") })
+}
+
+/// 向 `/v1/messages` 发一次请求，返回回答和可用的认证方式。
+fn message(url: &str, body: &serde_json::Value, seconds: u32) -> Result<(serde_json::Value, Auth)> {
     let url = normalize_base_url(url)?;
     let (key, auth) = credentials(&url);
-    let body = serde_json::json!({"model": model.trim(), "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}).to_string();
-    let (status, answer, auth) = request_either(&format!("{url}/v1/messages"), &key, auth, Some(&body), 60).map_err(|problem| anyhow::anyhow!(problem))?;
+    let (status, answer, auth) = request_either(&format!("{url}/v1/messages"), &key, auth, Some(&body.to_string()), seconds).map_err(|problem| anyhow::anyhow!(problem))?;
     let value: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
     if status != 200 || value.get("error").is_some_and(|error| !error.is_null()) {
         bail!("{}", error_message(status, &answer));
@@ -502,7 +530,7 @@ pub fn test_model(url: &str, model: &str) -> Result<Auth> {
     if value.get("content").is_none() {
         bail!("{}", t!("the answer is not in the Anthropic Messages format", "返回的不是 Anthropic Messages 格式，这个地址可能只兼容 OpenAI 接口"));
     }
-    Ok(auth)
+    Ok((value, auth))
 }
 
 pub fn detect(gateway: &str) -> Detection {
@@ -537,6 +565,11 @@ pub const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 /// 各角色单独选了模型的运行里设为 1：hook 据此去掉主会话临时给角色指定的模型。
 pub const ROLE_MODELS_ENV: &str = "VERIPORT_ROLE_MODELS";
 
+/// 进度汇报在“模型”页里的名字：不是角色 Agent，只读记录、写进展，见 [`crate::narrate`]。
+pub const NARRATOR: &str = "narrator";
+/// [`Config::summary_model`] 填它表示不要进度汇报。
+pub const NO_SUMMARY: &str = "off";
+
 /// 契约要由研究者本人批准的运行里设为 1：hook 据此拦下 Agent 的 `veriport approve`。
 pub const APPROVAL_ENV: &str = "VERIPORT_RESEARCHER_APPROVES";
 
@@ -554,6 +587,8 @@ pub struct Config {
     pub subagent_model: String,
     /// 单独选了模型的角色：[`ROLES`] 里的名字 → 模型。
     pub role_models: BTreeMap<String, String>,
+    /// 写进度汇报的模型；空表示与主会话相同，[`NO_SUMMARY`] 表示不汇报。
+    pub summary_model: String,
     /// 模型网关的地址；空表示用用户自己的 Claude Code 登录和配置。
     pub gateway: String,
     pub permission_mode: String,
@@ -573,6 +608,7 @@ impl Default for Config {
             model: String::new(),
             subagent_model: String::new(),
             role_models: BTreeMap::new(),
+            summary_model: String::new(),
             gateway: DEFAULT_GATEWAY.to_string(),
             permission_mode: PERMISSION_MODES[0].to_string(),
             max_hours: 3.0,
@@ -593,12 +629,29 @@ impl Config {
         [own, &self.subagent_model, &self.model].into_iter().find(|model| !model.is_empty()).unwrap_or_default()
     }
 
+    /// 进度汇报用的模型；不汇报时为空。用 Agent 自己的登录时没有可以直接调用的接口，也不汇报。
+    pub fn narrator_model(&self) -> Option<&str> {
+        let model = if self.summary_model.is_empty() { &self.model } else { &self.summary_model };
+        Some(model.as_str()).filter(|model| self.via_gateway() && !model.is_empty() && *model != NO_SUMMARY)
+    }
+
+    /// 换了模型服务：选过的汇报模型不一定还有。“不汇报”是用户的选择，留着。
+    pub fn forget_summary_model(&mut self) {
+        if self.summary_model != NO_SUMMARY {
+            self.summary_model.clear();
+        }
+    }
+
     /// 选定主会话（`role` 为空）或某个角色的模型；角色选空表示同主会话。
     pub fn pick(&mut self, role: Option<&str>, model: String) {
         let Some(role) = role else {
             self.model = model;
             return;
         };
+        if role == NARRATOR {
+            self.summary_model = model;
+            return;
+        }
         // 旧的“全部角色”设置先摊到每个角色上，改其中一个才不会牵动别的。
         if !self.subagent_model.is_empty() {
             let shared = std::mem::take(&mut self.subagent_model);
@@ -631,7 +684,7 @@ impl Config {
         for role in self.role_models.keys().filter(|role| !ROLES.contains(&role.as_str())) {
             problems.push(tf!("there is no role {role}; the roles are {}", "没有 {role} 这个角色；角色有 {}", ROLES.join(", ")));
         }
-        let mut models: Vec<&String> = [&self.model, &self.subagent_model].into_iter().chain(self.role_models.values()).collect();
+        let mut models: Vec<&String> = [&self.model, &self.subagent_model, &self.summary_model].into_iter().chain(self.role_models.values()).collect();
         models.sort();
         models.dedup();
         for model in models {
@@ -661,6 +714,7 @@ pub fn load_config(workdir: &Path) -> Config {
         if last.is_none() || config.gateway.trim_end_matches('/') != saved.base_url {
             (config.gateway, config.model, config.subagent_model) = (saved.base_url, saved.model, saved.subagent_model);
             config.role_models = saved.role_models;
+            config.summary_model = saved.summary_model;
         }
     }
     config
@@ -996,6 +1050,19 @@ exit "$status"
             arguments.extend(headless.iter().map(|flag| flag.to_string()));
             host(arguments, log.clone(), PathBuf::new())?
         }
+        // pi 由 `veriport drive` 经 RPC 驱动：做完照样退出，中途能收到研究者的话，逐字输出另存一个小文件。
+        #[cfg(not(windows))]
+        None if with_pi => {
+            let prompt = arguments.remove(0);
+            let mut pi = vec![text(claude.clone())];
+            pi.extend(arguments);
+            pi.extend(["--mode", "rpc"].map(String::from));
+            let job = crate::drive::Job { command: pi, prompt, live: log.with_extension("live"), inbox: log.with_extension("inbox") };
+            let mut command = crate::background_command("sh");
+            command.arg("-c").arg(script).arg("veriport-run").arg(veriport).arg("drive");
+            command.env(crate::drive::JOB_ENV, serde_json::to_string(&job)?);
+            command
+        }
         #[cfg(not(windows))]
         None => {
             let mut command = crate::background_command("sh");
@@ -1115,13 +1182,35 @@ exit "$status"
         exit,
         session,
     };
-    fs::write(runs.join(format!("{id}.run.json")), serde_json::to_string_pretty(&run)? + "\n")?;
+    let record = runs.join(format!("{id}.run.json"));
+    fs::write(&record, serde_json::to_string_pretty(&run)? + "\n")?;
+    if let Some(model) = config.narrator_model() {
+        narrate(veriport, &record, model);
+    }
     // 不等它结束：句柄丢掉后进程继续运行，由托管进程写下退出码。
     drop(child);
     Ok(run)
 }
 
 /// 用户自己的 Claude Code 配置目录。
+/// 另起一个进程写进度汇报。它不在这次运行的进程组里，起不来也不影响运行。
+fn narrate(veriport: &Path, record: &Path, model: &str) {
+    let job = crate::narrate::Job { run: record.to_path_buf(), model: model.to_string(), every_seconds: crate::narrate::EVERY.as_secs() };
+    let Ok(job) = serde_json::to_string(&job) else { return };
+    let mut command = crate::background_command(veriport);
+    command.arg("narrate").env(crate::narrate::JOB_ENV, job).env(crate::lang::ENV, crate::lang::current().code());
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    if let Ok(mut child) = command.spawn() {
+        // 界面开着的时候替它收尾，不留下僵尸进程。
+        std::thread::spawn(move || child.wait());
+    }
+}
+
 fn claude_home() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
@@ -1206,6 +1295,41 @@ impl Run {
             Some(elapsed) => tf!("{} min {} s", "{} 分 {} 秒", elapsed.num_minutes(), elapsed.num_seconds() % 60),
             None => String::new(),
         }
+    }
+
+    /// 进度汇报存在哪里。
+    pub fn brief_path(&self) -> PathBuf {
+        self.log.with_extension("brief.json")
+    }
+
+    /// 到现在为止的进度汇报；还没有写过时为空。
+    pub fn brief(&self) -> Option<crate::narrate::Brief> {
+        crate::narrate::Brief::read(&self.brief_path())
+    }
+
+    /// 监督者和各个角色还没写完的话。只有 pi 的运行有，运行结束就没有了。
+    pub fn live(&self) -> Vec<crate::drive::Live> {
+        // 被强行停下的运行来不及删掉这个文件，所以只在运行中读它。
+        if self.state() != State::Running {
+            return Vec::new();
+        }
+        crate::drive::read_live(&self.log.with_extension("live"))
+    }
+
+    /// 这次运行能不能收到研究者写的话：由 `veriport drive` 驱动、还在运行的 pi 才能。
+    pub fn listens(&self) -> bool {
+        self.log.with_extension("inbox").is_file() && self.state() == State::Running
+    }
+
+    /// 对监督者说一句话。它在当前这一步做完后看到；正在等某个角色干活时，要等那个角色交回来。
+    pub fn tell(&self, text: &str) -> Result<()> {
+        if text.trim().is_empty() {
+            bail!("{}", t!("nothing to send", "没有要发送的内容"));
+        }
+        if !self.listens() {
+            bail!("{}", t!("this run no longer takes messages", "这次运行已经不接收消息"));
+        }
+        crate::drive::post(&self.log.with_extension("inbox"), text)
     }
 
     /// 停止这次运行：向它的进程组发终止信号。只对从这里启动、仍在运行的进程有效。

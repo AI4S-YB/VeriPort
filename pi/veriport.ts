@@ -274,6 +274,10 @@ export default function (pi: ExtensionAPI) {
 						stdio: ["ignore", "pipe", "pipe"],
 					});
 					let buffer = "";
+					// What the role agent is writing right now, sent on at most a few times a second.
+					let writing = "";
+					let thinking = false;
+					let lastStream = 0;
 					const onLine = (line: string) => {
 						if (!line.trim()) return;
 						let event: any;
@@ -286,7 +290,21 @@ export default function (pi: ExtensionAPI) {
 						// the desktop app and the web page can show what every role is doing from one file.
 						const tell = (details: Record<string, unknown>) =>
 							onUpdate?.({ content: [{ type: "text", text: String(details.call ?? "") }], details: { role, at: Date.now(), ...details } });
-						if (event.type === "tool_execution_start") {
+						if (event.type === "message_start") {
+							writing = "";
+						} else if (event.type === "message_update") {
+							const update = event.assistantMessageEvent ?? {};
+							if ((update.type === "text_delta" || update.type === "thinking_delta") && typeof update.delta === "string") {
+								const nowThinking = update.type === "thinking_delta";
+								if (nowThinking !== thinking) writing = "";
+								thinking = nowThinking;
+								writing += update.delta;
+								if (process.env.VERIPORT_PI_STREAM === "1" && Date.now() - lastStream >= 250) {
+									lastStream = Date.now();
+									tell({ kind: "stream", text: writing.slice(-1500), thinking });
+								}
+							}
+						} else if (event.type === "tool_execution_start") {
 							calls += 1;
 							const input = event.args ?? {};
 							const kept: Record<string, string> = {};

@@ -220,6 +220,15 @@ impl GuardConfig {
                 .to_string(),
             );
         }
+        if runs("drive") || runs("narrate") || runs("tty-host") {
+            return Decision::Deny(
+                t!(
+                    "veriport: drive, narrate and tty-host are the launcher's own helpers; they are not run by hand or by an agent",
+                    "veriport：drive、narrate 和 tty-host 是启动器自己用的，不由人或 Agent 运行"
+                )
+                .to_string(),
+            );
+        }
         if runs("launch") || runs("runs") {
             return Decision::Deny(
                 t!(

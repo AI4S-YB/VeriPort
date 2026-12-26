@@ -24,7 +24,7 @@ fn start(name: &str, body: &str, max_hours: f64) -> (PathBuf, Run) {
         gateway: Gateway { url: "http://127.0.0.1:1".into(), reachable: true, ..Default::default() },
         ..Default::default()
     };
-    let config = Config { request: "rewrite x".into(), model: "m".into(), gateway: "http://127.0.0.1:1".into(), terminal: true, max_hours, agent: "claude".into(), ..Default::default() };
+    let config = Config { request: "rewrite x".into(), model: "m".into(), gateway: "http://127.0.0.1:1".into(), terminal: true, max_hours, agent: "claude".into(), summary_model: launch::NO_SUMMARY.into(), ..Default::default() };
     let run = launch::start(&dir.join("work"), &config, &detection).unwrap();
     (dir, run)
 }

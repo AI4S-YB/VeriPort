@@ -185,6 +185,7 @@ impl App {
         self.connection.model = self.config.model.clone();
         self.connection.subagent_model = self.config.subagent_model.clone();
         self.connection.role_models = self.config.role_models.clone();
+        self.connection.summary_model = self.config.summary_model.clone();
         launch::save_connection(&self.connection)
     }
 
@@ -192,6 +193,7 @@ impl App {
         self.config.model.clear();
         self.config.subagent_model.clear();
         self.config.role_models.clear();
+        self.config.forget_summary_model();
         self.tested = None;
     }
 
@@ -408,7 +410,7 @@ impl Shared {
 
     /// `role` 为空是监督者。
     pub fn pick_model(&self, role: Option<&str>, model: &str) -> Result<()> {
-        if role.is_some_and(|role| !launch::ROLES.contains(&role)) {
+        if role.is_some_and(|role| role != launch::NARRATOR && !launch::ROLES.contains(&role)) {
             bail!("unknown role");
         }
         let mut app = self.app();
@@ -501,6 +503,16 @@ impl Shared {
     pub fn run(&self, id: &str) -> Result<Run> {
         let runs = self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         runs.iter().find(|run| run.id == id).cloned().context(t!("no such run", "没有这次运行"))
+    }
+
+    /// 对正在运行的监督者说一句话（只有 pi 的运行能收到）。
+    pub fn say(&self, id: &str, text: &str) -> Result<()> {
+        self.run(id)?.tell(text)
+    }
+
+    /// 监督者和各角色还没写完的话。
+    pub fn live(&self, target: &str) -> Vec<veriport_core::drive::Live> {
+        self.run(target).map(|run| run.live()).unwrap_or_default()
     }
 
     pub fn stop(&self, id: &str) -> Result<()> {

@@ -15,6 +15,8 @@ use crate::*;
 
 pub const SCREEN: u32 = 0x10161d;
 pub const SCREEN_TEXT: u32 = 0xe6edf3;
+/// “正在写”的一段最多显示结尾这么多行。
+const LIVE_LINES: usize = 8;
 
 /// 正在看什么。
 #[derive(Clone, PartialEq, Eq)]
@@ -47,13 +49,21 @@ pub struct Terminal {
     /// 出场过的角色，以及现在在干活的。
     seen: BTreeSet<String>,
     working: BTreeSet<String>,
+    /// 监督者和各角色还没写完的话（只有 pi 的运行有）。
+    live: Vec<veriport_core::drive::Live>,
+    /// 独立的模型写的进度汇报。
+    brief: Option<veriport_core::narrate::Brief>,
+    /// 这次运行能收到研究者写的话。
+    listens: bool,
+    /// 上一句话没送出去的原因。
+    say_error: Option<String>,
 }
 
 impl Terminal {
     pub fn new() -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
-        Self { target: None, log: None, followers: BTreeMap::new(), history: Default::default(), role: None, raw: false, list, screen: None, seen: Default::default(), working: Default::default() }
+        Self { target: None, log: None, followers: BTreeMap::new(), history: Default::default(), role: None, raw: false, list, screen: None, seen: Default::default(), working: Default::default(), live: Vec::new(), brief: None, listens: false, say_error: None }
     }
 
     /// 换一个来看，从头读起。
@@ -112,7 +122,7 @@ impl Terminal {
         let before = history.visible.len();
         let mut reorder = false;
         for entry in new {
-            if !entry.who.is_empty() {
+            if !entry.who.is_empty() && entry.who != "researcher" {
                 self.seen.insert(entry.who.clone());
                 if !merge {
                     self.working = BTreeSet::from([entry.who.clone()]);
@@ -166,6 +176,18 @@ impl Terminal {
         if self.log.is_none() {
             self.log = run.transcript();
         }
+        // 由 `veriport drive` 驱动的 pi：还没写完的话在一个小文件里，收件箱在就能对它说话。
+        let (live, listens) = if running && run.session.is_none() {
+            (veriport_core::drive::read_live(&run.log.with_extension("live")), run.log.with_extension("inbox").is_file())
+        } else {
+            (Vec::new(), false)
+        };
+        changed |= live != self.live || listens != self.listens;
+        let brief = run.brief();
+        changed |= brief != self.brief;
+        self.brief = brief;
+        self.live = live;
+        self.listens = listens;
         self.poll_logs(run.session.is_some(), running, working) || changed
     }
 
@@ -209,6 +231,24 @@ impl Dashboard {
             return self.terminal.screen.take().is_some();
         }
         self.terminal.screen.as_ref().is_some_and(|s| s.update(cx, |screen, _| screen.follow_approval()))
+    }
+
+    /// 把输入框里的话交给正在运行的监督者。
+    pub fn say(&mut self, cx: &mut Context<Self>) {
+        let text = self.say_input.read(cx).text().trim().to_string();
+        let Some(Target::Run(id)) = &self.terminal.target else { return };
+        let Some((run, ..)) = self.runs.iter().find(|(run, ..)| &run.id == id) else { return };
+        if text.is_empty() {
+            return;
+        }
+        match run.tell(&text) {
+            Ok(()) => {
+                self.terminal.say_error = None;
+                self.say_input.update(cx, |input, cx| input.set_text("", cx));
+            }
+            Err(error) => self.terminal.say_error = Some(format!("{error:#}")),
+        }
+        cx.notify();
     }
 
     pub fn show_terminal(&mut self, target: Target, cx: &mut Context<Self>) {
@@ -267,7 +307,8 @@ impl Dashboard {
             let persona = cast::persona(role);
             let model = if role == "main" { &run.config.model } else { run.config.model_of(role) };
             let model = if model.is_empty() { t!("default", "默认") } else { model.rsplit('/').next().unwrap_or(model) };
-            let working = running && self.terminal.working.contains(role);
+            // 正在写字的也算在干活。
+            let working = running && (self.terminal.working.contains(role) || self.terminal.live.iter().any(|live| live.who == role));
             let selected = self.terminal.role == Some(role) && !self.terminal.raw;
             strip = strip.child(
                 div()
@@ -300,6 +341,30 @@ impl Dashboard {
             );
         }
         strip.flex_none()
+    }
+
+    /// 项目进展到哪了：独立的模型隔一段时间写的一小段话。
+    fn progress_report(&self, run: &Run, running: bool) -> Option<Div> {
+        run.config.narrator_model()?;
+        let persona = cast::persona(launch::NARRATOR);
+        let brief = self.terminal.brief.as_ref();
+        let latest = brief.and_then(|brief| brief.reports.last());
+        let problem = brief.map(|brief| brief.problem.as_str()).filter(|problem| !problem.is_empty());
+        let mut body = div().flex_1().min_w_0().flex().flex_col().gap_1();
+        body = match latest {
+            Some(report) => body.child(div().child(report.text.clone())),
+            None if problem.is_some() => body,
+            None if running => body.child(muted(t!("The first progress report comes about 10 minutes into the run.", "运行约 10 分钟后给出第一次进度汇报。"))),
+            None => return None,
+        };
+        body = body.children(problem.map(|problem| note(tf!("The latest report failed: {problem}", "最近一次汇报没有做成：{problem}"), AMBER)));
+        Some(
+            panel().flex_none().flex_row().items_start().gap_3().px_3().py_2()
+                .child(cast::avatar(persona.key, 24.))
+                .child(div().flex_none().pt(px(2.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(persona.name()))
+                .child(body.pt(px(2.)))
+                .children(latest.map(|report| muted(report.at.clone()).flex_none().pt(px(2.)))),
+        )
     }
 
     pub fn terminal_page(&self, cx: &mut Context<Self>) -> Div {
@@ -425,6 +490,7 @@ impl Dashboard {
             if empty {
                 screen = screen.child(div().p_4().text_color(rgb(MUTED)).child(match (target, current) {
                     _ if self.terminal.role.is_some() => t!("No activity recorded for this agent yet.", "这个角色还没有操作记录。"),
+                    _ if running && self.terminal.screen.is_none() => t!("Waiting for activity.", "等待首条记录。"),
                     _ if running => t!("Waiting for activity. Open Live terminal to type.", "等待首条记录。需要输入时可打开实时终端。"),
                     (Some(_), Some(_)) => t!("This run left no output.", "这次运行没有留下输出。"),
                     (Some(Target::Setup), _) => t!("Starting…", "正在开始…"),
@@ -444,6 +510,38 @@ impl Dashboard {
                 }).flex_1().w_full());
             }
         }
+        if dialogue && running && !self.terminal.raw {
+            // 正在写的话：还没进记录，写完后由上面的一条活动代替。
+            for live in self.terminal.live.iter().filter(|live| self.terminal.role.is_none_or(|role| live.who == role)) {
+                let persona = cast::persona(&live.who);
+                let lines: Vec<&str> = live.text.lines().collect();
+                let tail = lines[lines.len().saturating_sub(LIVE_LINES)..].join("\n");
+                screen = screen.child(
+                    div().flex_none().flex().items_start().gap_2().px_3().py_2().border_t_1().border_color(rgb(BORDER)).bg(rgb(cast::tint(persona.color, 0.06)))
+                        .child(mono("···").text_color(rgb(MUTED)).w(px(63.)).flex_none())
+                        .child(div().w(px(98.)).truncate().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(persona.name()))
+                        .child(badge(if live.thinking { t!("Thinking", "思考中") } else { t!("Writing", "正在写") }.to_owned(), if live.thinking { MUTED } else { BLUE }).flex_none())
+                        .child(div().flex_1().min_w_0().text_color(rgb(if live.thinking { MUTED } else { TEXT })).child(tail)),
+                );
+            }
+            if self.terminal.listens {
+                let ready = !self.say_input.read(cx).text().trim().is_empty();
+                screen = screen.child(
+                    div().flex_none().flex().flex_col().gap_1().px_3().py_2().border_t_1().border_color(rgb(BORDER))
+                        .child(div().flex().items_center().gap_2()
+                            .child(cast::avatar("researcher", 20.))
+                            .child(div().flex_1().min_w_0().text_size(px(13.)).child(self.say_input.clone()))
+                            .child(primary("say-send", t!("Send", "发送"), ready).when(ready, |this| this.on_click(cx.listener(|this, _, _, cx| this.say(cx))))))
+                        .child(match &self.terminal.say_error {
+                            Some(error) => note(error.clone(), RED),
+                            None => muted(t!(
+                                "The supervisor reads it after its current step. While a role agent is working, that is when the agent reports back.",
+                                "监督者做完当前这一步后看到。它正在等某个角色干活时，要等那个角色交回来。"
+                            )),
+                        }),
+                );
+            }
+        }
         if let Some((_, State::Failed(_) | State::Lost, progress, ..)) = current {
             if !progress.errors.is_empty() {
                 screen = screen.child(div().flex_none().px_4().py_2().text_color(rgb(RED)).child(progress.errors.clone()));
@@ -451,7 +549,7 @@ impl Dashboard {
         }
         div().flex_1().min_h_0().flex().flex_col().gap_3().child(head).child(status)
             .children(self.terminal.screen.as_ref().filter(|_| running).map(|s| self.approval_bar(s, cx)))
-            .children(crew).children(current.and_then(|(run, ..)| self.resume_problem(run))).children(request).child(screen)
+            .children(crew).children(current.and_then(|(run, ..)| self.progress_report(run, running))).children(current.and_then(|(run, ..)| self.resume_problem(run))).children(request).child(screen)
     }
 
     /// 运行中多久没有新消息了：超过一分钟才说。长时间的命令本来就没有输出，所以只陈述，不判断。

@@ -95,6 +95,12 @@ enum Command {
     /// Hold the terminal of a run started from the desktop app (used internally)
     #[command(hide = true)]
     TtyHost,
+    /// Drive a headless pi run over its RPC protocol (used internally)
+    #[command(hide = true)]
+    Drive,
+    /// Write the periodic progress report of a run (used internally)
+    #[command(hide = true)]
+    Narrate,
     /// Launch a port: headless Claude Code loads the plugin, starts from /veriport:port and runs in the background. -C is the working directory
     Launch {
         /// One sentence, e.g. "rewrite fastx_trimmer in Rust"
@@ -112,6 +118,9 @@ enum Command {
         /// Model of one role, e.g. implementer=deepseek/deepseek-flash; repeat for other roles (profiler, spec-writer, validator, implementer, triager, perf)
         #[arg(long = "role-model", value_name = "ROLE=MODEL", value_parser = role_model)]
         role_models: Vec<(String, String)>,
+        /// Model that reports every 10 minutes how far the project is, separately from the agent; defaults to the main session's model, off turns it off. Needs the gateway
+        #[arg(long, default_value = "")]
+        summary_model: String,
         /// Address of the model gateway
         #[arg(long, default_value_t = launch::default_gateway())]
         gateway: String,
@@ -405,6 +414,8 @@ enum FindingCommand {
 enum RunsCommand {
     /// Stop a run that is still running (only works for processes started from here)
     Stop { id: String },
+    /// Say something to the supervisor of a running pi run; it reads it after its current step
+    Say { id: String, text: String },
 }
 
 fn print_detection(detection: &launch::Detection) {
@@ -440,6 +451,14 @@ fn print_run(run: &launch::Run) {
     let model = if run.config.model.is_empty() { t!("default model", "默认模型") } else { &run.config.model };
     let agent = if run.config.agent == "pi" { "pi" } else { "Claude Code" };
     println!("{}  {}  {}  {}  {}  {}", run.id, state.label(), elapsed, agent, model, run.config.request);
+    if let Some(brief) = run.brief() {
+        if let Some(report) = brief.reports.last() {
+            println!("{}", tf!("    progress at {}: {}", "    {} 的进展：{}", report.at, report.text));
+        }
+        if !brief.problem.is_empty() {
+            println!("{}", tf!("    the last progress report failed: {}", "    最近一次进度汇报没有做成：{}", brief.problem));
+        }
+    }
     let progress = run.progress();
     for line in &progress.recent {
         println!("    {line}");
@@ -750,13 +769,24 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             let code = veriport_core::tty::host(&serde_json::from_str(&job)?)?;
             Ok(ExitCode::from(code.clamp(0, 255) as u8))
         })(),
-        Command::Launch { request, agent, model, subagent_model, role_models, gateway, own_login, permission_mode, max_hours, confirm_contract } => (|| {
+        Command::Drive => (|| {
+            let job = std::env::var(veriport_core::drive::JOB_ENV).context("drive is started by veriport launch")?;
+            let code = veriport_core::drive::run(serde_json::from_str(&job)?)?;
+            Ok(ExitCode::from(code.clamp(0, 255) as u8))
+        })(),
+        Command::Narrate => (|| {
+            let job = std::env::var(veriport_core::narrate::JOB_ENV).context("narrate is started by veriport launch")?;
+            veriport_core::narrate::run(serde_json::from_str(&job)?)?;
+            Ok(ExitCode::SUCCESS)
+        })(),
+        Command::Launch { request, agent, model, subagent_model, role_models, summary_model, gateway, own_login, permission_mode, max_hours, confirm_contract } => (|| {
             let config = launch::Config {
                 agent: agent.clone(),
                 request: request.clone(),
                 model: model.clone(),
                 subagent_model: subagent_model.clone(),
                 role_models: role_models.iter().cloned().collect(),
+                summary_model: summary_model.clone(),
                 gateway: if *own_login { String::new() } else { gateway.clone() },
                 permission_mode: permission_mode.clone(),
                 max_hours: *max_hours,
@@ -790,6 +820,13 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                     };
                     run.stop()?;
                     println!("{}", tf!("Stopped {id}", "已停止 {id}"));
+                }
+                Some(RunsCommand::Say { id, text }) => {
+                    let Some(run) = runs.iter().find(|run| &run.id == id) else {
+                        bail!("{}", tf!("no run with id {id}", "没有编号为 {id} 的运行"));
+                    };
+                    run.tell(text)?;
+                    println!("{}", t!("Sent. The supervisor reads it after its current step.", "已发送。监督者做完当前这一步后会看到。"));
                 }
             }
             Ok(ExitCode::SUCCESS)
@@ -952,6 +989,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         | Command::Doctor { .. }
         | Command::Launch { .. }
         | Command::TtyHost
+        | Command::Drive
+        | Command::Narrate
         | Command::Web { .. }
         | Command::Runs { .. }
         | Command::Guard

@@ -110,6 +110,7 @@ input:focus { outline: 2px solid #2563c955; border-color: var(--blue); }
 .mode.on .strong { color: var(--text); }
 
 /* terminal */
+.brief { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; flex: none; line-height: 24px; }
 .crew { display: flex; gap: 4px; padding: 6px; flex: none; }
 .member { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 4px; border-radius: 7px; font-size: 12px; font-weight: 600; }
 .member > * { max-width: 100%; }
@@ -126,6 +127,13 @@ input:focus { outline: 2px solid #2563c955; border-color: var(--blue); }
 .log .text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.6em; }
 .log .call { color: #7ee787; } .log .output { color: var(--screen-muted); } .log .failure { color: #ff7b72; } .log .denied { color: #e3b341; } .log .note { font-size: inherit; color: #79c0ff; }
 .log a { color: #79c0ff; }
+.log > div.writing { padding-top: 4px; padding-bottom: 4px; background: rgba(255, 255, 255, 0.04); }
+.log .writing .text { color: var(--screen-text); } .log .writing.thinking .text { color: var(--screen-muted); font-style: italic; }
+.log .caret { color: #79c0ff; animation: caret 1s steps(2) infinite; }
+@keyframes caret { 50% { opacity: 0; } }
+.say { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-top: 1px solid #232c36; }
+.say input { background: #0b1016; color: var(--screen-text); border-color: #2c3742; }
+.say .hint { font-size: 12px; color: var(--screen-muted); }
 .tools { flex: none; display: flex; justify-content: flex-end; gap: 4px; padding: 6px 8px; border-bottom: 1px solid #232c36; font: 12px var(--mono); }
 .tools button { border: 0; border-radius: 5px; padding: 2px 8px; background: none; color: var(--screen-muted); }
 .tools button:hover { color: var(--screen-text); background: #232c36; }

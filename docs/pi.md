@@ -13,7 +13,8 @@ Both agents run the same workflow: the same entry skill (`skills/port`), the sam
 | Model | A gateway, or pi's own login | A gateway, or your Claude Code login |
 | A command that never returns | Stopped after 10 minutes unless it sets its own `timeout`; pi itself has no limit, so the extension adds one | Claude Code's own limit |
 | `veriport launch`, `veriport runs` | Yes | Yes |
-| Desktop app and web page | Yes. Choose the agent on the New task page. pi runs without a terminal of its own: the Agent activity page (Terminal page on the web) shows what the supervisor and each role do, read from the run's log | Yes, with Claude Code's own terminal, which you can type into |
+| Desktop app and web page | Yes. Choose the agent on the New task page. pi runs without a terminal of its own: the Agent activity page (Terminal page on the web) shows what the supervisor and each role do, read from the run's log, and what they are writing right now, word by word |
+| Saying something to a running run | Type in the box at the bottom of the Agent activity page (Terminal page on the web), or run `veriport runs say <id> "<text>"`. The supervisor reads it after its current step; while it waits for a role agent, that is when the agent reports back | Type in Claude Code's own terminal | Yes, with Claude Code's own terminal, which you can type into |
 | Resuming an interrupted task | In the desktop app: the same pi session is continued (`pi --session`) | In the desktop app |
 
 ## Set it up
@@ -52,6 +53,15 @@ veriport -C ~/ports launch --request "rewrite fastx_trimmer in Rust" --own-login
 
 `--role-model implementer=<model>` gives one role its own model, with either agent.
 
+## Progress reports
+
+During a run, a separate model call reads the run's log about every 10 minutes and says in one to three sentences how far the project is, and once more when the run ends. It does not go through pi: the agent that does the work only hands out tasks and spends no turns on reporting. The reports appear on the Agent activity page (the Terminal page on the web) and in `veriport runs`.
+
+- It uses the supervisor's model by default. Choose a cheaper one under "progress report" on the Models page or with `--summary-model <model>`; "No progress reports" or `--summary-model off` turns it off.
+- Each report costs one model call; nothing is called when there is no new activity.
+- It needs the model gateway. With the agent's own sign-in there is no interface to call directly.
+- The reports are for people only. They are not part of the acceptance report and do not affect the verdict; `veriport report` decides that.
+
 ## Trial run and real run
 
 pi has no mode that asks before acting, so the two permission modes mean this:
@@ -74,6 +84,7 @@ In `<working directory>/.veriport-runs/`:
 | File | What it is |
 |---|---|
 | `<id>.jsonl` | pi's JSON event stream, without the token-by-token updates |
+| `<id>.brief.json` | the progress reports |
 | `<id>.err`, `<id>.exit` | Error output and the exit code |
 | `pi-sessions/` | pi's own session files: the supervisor's and one per role agent call |
 | `pi-config/` | The pi configuration directory of gateway runs |
@@ -89,5 +100,9 @@ Tested on macOS with pi 1.4.0, through a gateway:
 - Real runs from one sentence went through project creation, profiling, the first gate, the contract and the validator, and reached the implementer.
 - A run started from the desktop app shows the supervisor and the roles on the Agent activity page; the web page shows the same run on its Run and Terminal pages.
 - pi continues a session given with `--session`, which is what resuming a task relies on.
+- Live text: what the supervisor and a role are writing shows up word by word in the desktop app and on the web page.
+- Messages to a running run: text sent from the web page's box and with `veriport runs say` reached the supervisor after the passage it was writing, and it acted on it.
 
-Not tested: pi's own login (`--own-login`), Linux and Windows, loading the extension by hand in interactive pi, installing pi from the Setup page, starting a pi run from the web page, the Resume button on a real interrupted pi run, and a port that runs all the way to a signed evaluation of every milestone.
+Messages and live text rely on pi's RPC mode (`pi --mode rpc`), driven by `veriport drive`; this is used on macOS and Linux only. On Windows pi still runs with `--mode json` and has neither.
+
+Not tested: pi's own login (`--own-login`), Linux and Windows, loading the extension by hand in interactive pi, installing pi from the Setup page, starting a pi run from the web page, the Resume button on a real interrupted pi run, typing into the desktop app's message box (it takes the same path as `veriport runs say`), whether a message sent while the supervisor waits for a role agent arrives once that agent reports back, and a port that runs all the way to a signed evaluation of every milestone.

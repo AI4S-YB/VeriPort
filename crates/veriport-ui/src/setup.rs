@@ -257,6 +257,7 @@ impl Dashboard {
         self.connection.model = self.config.model.clone();
         self.connection.subagent_model = self.config.subagent_model.clone();
         self.connection.role_models = self.config.role_models.clone();
+        self.connection.summary_model = self.config.summary_model.clone();
         if let Err(error) = launch::save_connection(&self.connection) {
             self.tested = Some(Err(tf!("not saved: {error:#}", "没有保存：{error:#}")));
         }
@@ -278,6 +279,7 @@ impl Dashboard {
             self.config.model.clear();
             self.config.subagent_model.clear();
             self.config.role_models.clear();
+            self.config.forget_summary_model();
             self.model_input.update(cx, |input, cx| input.set_text("", cx));
             self.provider.clear();
         }
@@ -300,9 +302,11 @@ impl Dashboard {
         }
         self.own_login = own;
         self.tested = None;
+        self.picking = None;
         self.config.model.clear();
         self.config.subagent_model.clear();
         self.config.role_models.clear();
+        self.config.forget_summary_model();
         self.model_input.update(cx, |input, cx| input.set_text("", cx));
         if own {
             self.config.gateway.clear();

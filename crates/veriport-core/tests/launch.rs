@@ -45,7 +45,7 @@ fn fake_claude(dir: &Path, body: &str) -> Detection {
 
 /// 这些测试里跑的是 Claude Code；pi 的在文件末尾。
 fn claude() -> Config {
-    Config { agent: "claude".into(), ..Default::default() }
+    Config { agent: "claude".into(), summary_model: launch::NO_SUMMARY.into(), ..Default::default() }
 }
 
 fn wait_for(run: &Run, done: impl Fn(State) -> bool) -> State {
@@ -236,90 +236,7 @@ fn fake_pi(dir: &Path) -> Detection {
     }
 }
 
-#[test]
-fn pi_is_the_default_agent_and_runs_with_the_veriport_extension() {
-    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::En);
-    let dir = scratch("pi");
-    let detection = fake_pi(&dir);
-    let work = dir.join("work");
-    let mut config = Config { request: "rewrite x in Rust".into(), model: "deepseek/deepseek-flash".into(), gateway: "http://127.0.0.1:3425/".into(), ..Default::default() };
-    assert_eq!(config.agent, "pi");
-    config.role_models.insert("implementer".into(), "kimi/k3".into());
-    let run = launch::start(&work, &config, &detection).unwrap();
-    assert_eq!(wait_for(&run, |state| state != State::Running), State::Finished);
-
-    let args = fs::read_to_string(dir.join("args.txt")).unwrap();
-    let args: Vec<&str> = args.lines().collect();
-    assert_eq!(args[..2], ["-p", "/skill:port rewrite x in Rust"]);
-    let after = |flag: &str| args[args.iter().position(|arg| *arg == flag).unwrap_or_else(|| panic!("no {flag} in {args:?}")) + 1];
-    assert!(after("--extension").ends_with("pi/veriport.ts"));
-    assert!(after("--skill").ends_with("skills/port"));
-    assert!(after("--append-system-prompt").ends_with("pi/supervisor.md"));
-    assert_eq!(after("--provider"), "veriport");
-    assert_eq!(after("--model"), "deepseek/deepseek-flash");
-    assert_eq!(after("--mode"), "json");
-    assert!(after("--tools").contains("veriport_role"));
-    // 用户平时的扩展、技能和项目配置不带进来；Claude Code 的参数一个都没有。
-    for flag in ["--no-extensions", "--no-skills", "--no-mcp", "--no-approve"] {
-        assert!(args.contains(&flag), "{flag} missing");
-    }
-    assert!(!args.iter().any(|arg| arg.starts_with("--plugin-dir") || arg.starts_with("--permission-mode") || arg.starts_with("--output-format")));
-
-    let env = fs::read_to_string(dir.join("env.txt")).unwrap();
-    assert!(env.contains("VERIPORT_PI_BASE_URL=http://127.0.0.1:3425\n"), "{env}");
-    assert!(env.contains("VERIPORT_PI_ROLE_MODELS={") && env.contains("\"implementer\":\"kimi/k3\"") && env.contains("\"profiler\":\"deepseek/deepseek-flash\""), "{env}");
-    // 模型来源里登记了这次用到的每一个模型。
-    assert!(env.contains("VERIPORT_PI_MODELS=[\"deepseek/deepseek-flash\",\"kimi/k3\"]\n"), "{env}");
-    // 默认是试运行：扩展拦下命令。独立的 pi 配置目录在工作目录下面。
-    assert!(env.contains("VERIPORT_PI_NO_COMMANDS=1\n"), "{env}");
-    assert!(env.contains(&format!("PI_CODING_AGENT_DIR={}", work.canonicalize().unwrap().join(".veriport-runs/pi-config").display())), "{env}");
-    assert!(!env.contains("VERIPORT_ROLE="), "{env}");
-
-    // 逐字增量和普通工具的输出片段不进记录；角色的每一步留着。
-    let log = fs::read_to_string(&run.log).unwrap();
-    assert!(!log.contains("message_update") && !log.contains("\"c2\""), "{log}");
-    let progress = run.progress();
-    assert_eq!(progress.who, ["main", "profiler", ""], "{:?}", progress.recent);
-    assert!(progress.recent[0].contains("profiler: profile x"), "{:?}", progress.recent);
-    assert!(progress.recent[1].contains("bash: x --help"), "{:?}", progress.recent);
-    assert!(progress.recent[2].starts_with("not permitted  write"), "{:?}", progress.recent);
-    assert_eq!(progress.result.as_deref(), Some("finished, 1 turns: not recommended"));
-
-    // 界面要的“带终端”对 pi 不适用：照样无界面运行，活动从这份记录里读，角色是谁也从这里看。
-    let from_ui = Config { terminal: true, ..config.clone() };
-    assert_eq!(from_ui.problems(&detection), Vec::<String>::new());
-    let run = launch::start(&work, &from_ui, &detection).unwrap();
-    assert_eq!(wait_for(&run, |state| state != State::Running), State::Finished);
-    assert!(run.session.is_none() && run.transcript() == Some(run.log.clone()));
-    assert!(!fs::read_to_string(&run.log).unwrap().contains("turn_start"));
-    assert_eq!(run.crew().get("profiler"), Some(&false), "结束了的运行里没有人还在干活");
-    let (lines, _) = veriport_core::transcript::Follower::new(&run.log).poll();
-    let shown: Vec<(&str, &str)> = lines.iter().map(|line| (line.who.as_str(), line.text.as_str())).collect();
-    assert_eq!(shown[..3], [("", "Session started: pi"), ("main", "→ profiler  profile x"), ("main", "t")], "{shown:?}");
-    assert!(shown.contains(&("profiler", "bash: x --help")) && shown.contains(&("main", "veriport: refused")), "{shown:?}");
-
-    // 接着做：载入 pi 的原会话，不再重发任务；同一条会话的几次运行算一个任务。
-    assert_eq!(run.pi_session().as_deref(), Some("01a2b076-24af-7627-ad7c-312fcdd4a4a3"));
-    assert!(run.resumable());
-    let detection = Detection { gateway: Gateway { url: config.gateway.clone(), ..detection.gateway.clone() }, ..detection };
-    let next = launch::resume(&work, &run, &detection).unwrap();
-    assert_eq!(wait_for(&next, |state| state != State::Running), State::Finished);
-    let args = fs::read_to_string(dir.join("args.txt")).unwrap();
-    let args: Vec<&str> = args.lines().collect();
-    assert!(args[1].starts_with("Continue the interrupted VeriPort task"), "{args:?}");
-    assert_eq!(args[args.iter().position(|arg| *arg == "--session").unwrap() + 1], "01a2b076-24af-7627-ad7c-312fcdd4a4a3");
-    assert!(launch::tasks(&work).iter().any(|(task, attempts)| task.id == next.id && *attempts >= 2));
-    let error = launch::resume(&work, &run, &detection).unwrap_err().to_string();
-    assert!(error.contains("newer run"), "{error}");
-
-    // 真实运行不拦命令；用 pi 自己的登录时不设模型来源，也不换配置目录。
-    let real = Config { permission_mode: "bypassPermissions".into(), gateway: String::new(), ..config.clone() };
-    let run = launch::start(&work, &real, &detection).unwrap();
-    assert_eq!(wait_for(&run, |state| state != State::Running), State::Finished);
-    let env = fs::read_to_string(dir.join("env.txt")).unwrap();
-    assert!(env.contains("VERIPORT_PI_NO_COMMANDS=0\n") && !env.contains("VERIPORT_PI_BASE_URL") && !env.contains("PI_CODING_AGENT_DIR"), "{env}");
-    assert!(!fs::read_to_string(dir.join("args.txt")).unwrap().contains("--provider"));
-}
+// pi 的启动（参数、环境、记录、接着做）要用真的 `veriport drive`，测试在 veriport-cli 的 tests/pi_launch.rs。
 
 #[test]
 fn pi_needs_its_program_and_extension_and_old_runs_are_claude_runs() {
@@ -338,4 +255,30 @@ fn pi_needs_its_program_and_extension_and_old_runs_are_claude_runs() {
     // 没有写明 Agent 的记录来自加入 pi 之前：那是 Claude Code 跑的。
     let old: Config = serde_json::from_str(r#"{"request":"x","model":"m"}"#).unwrap();
     assert_eq!(old.agent, "claude");
+}
+
+#[test]
+fn a_run_starts_the_separate_progress_reporter_unless_it_is_off() {
+    let dir = scratch("narrator");
+    let detection = fake_claude(&dir, "");
+    let told = dir.join("narrate.txt");
+    fs::write(dir.join("bin/veriport"), format!("#!/bin/sh\nprintf '%s %s' \"$1\" \"$VERIPORT_NARRATE_JOB\" > \"{0}.part\"\nmv \"{0}.part\" \"{0}\"\n", told.display())).unwrap();
+    let base = Config { request: "x".into(), model: "kimi/k3".into(), ..claude() };
+
+    let run = launch::start(&dir.join("off"), &base, &detection).unwrap();
+    assert_eq!(wait_for(&run, |state| state != State::Running), State::Finished);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!told.exists());
+
+    let run = launch::start(&dir.join("on"), &Config { summary_model: "deepseek/deepseek-flash".into(), ..base }, &detection).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !told.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let text = fs::read_to_string(&told).unwrap();
+    let job: veriport_core::narrate::Job = serde_json::from_str(text.strip_prefix("narrate ").unwrap()).unwrap();
+    assert_eq!((job.model.as_str(), job.every_seconds), ("deepseek/deepseek-flash", 600));
+    assert!(job.run.ends_with(format!("{}.run.json", run.id)) && job.run.is_file());
+    let _ = wait_for(&run, |state| state != State::Running);
+    let _ = fs::remove_dir_all(&dir);
 }

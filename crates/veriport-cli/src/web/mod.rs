@@ -223,7 +223,8 @@ impl Site {
                         json!([kind, line.who, line.at, line.text])
                     })
                     .collect();
-                Response::json(200, &json!({"start": start, "lines": lines, "more": more}))
+                let live: Vec<Value> = shared.live(request.query("target")).iter().map(|live| json!([live.who, live.text, live.thinking])).collect();
+                Response::json(200, &json!({"start": start, "lines": lines, "more": more, "live": live}))
             }
             "/api/screen" => self.screen(request)?,
             _ => Response::error(404, "not found"),
@@ -314,6 +315,7 @@ impl Site {
                 said = json!(shared.start(text("request"), text("permissionMode"), hours, body.get("confirmContract").and_then(Value::as_bool).unwrap_or(false))?);
             }
             "/api/stop" => shared.stop(text("run"))?,
+            "/api/say" => shared.say(text("run"), text("text"))?,
             "/api/decide" => said = json!(shared.record(text("dir"), text("id"), text("decision"), text("by"), text("note"))?),
             "/api/approve" => said = json!(shared.approve(text("dir"), text("by"))?),
             _ => return Ok(Response::error(404, "not found")),

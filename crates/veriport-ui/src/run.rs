@@ -202,6 +202,7 @@ impl Dashboard {
             self.config.model.clear();
             self.config.subagent_model.clear();
             self.config.role_models.clear();
+            self.config.forget_summary_model();
             self.model_input.update(cx, |input, cx| input.set_text("", cx));
             self.save_connection();
             self.check_login(cx);

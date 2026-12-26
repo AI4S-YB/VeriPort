@@ -92,6 +92,8 @@ struct Dashboard {
     url_input: Entity<TextInput>,
     key_input: Entity<TextInput>,
     model_input: Entity<TextInput>,
+    /// “Agent 活动”页底部：写给正在运行的监督者的话。
+    say_input: Entity<TextInput>,
     /// 存下的模型来源，见“环境”页。
     connection: launch::Connection,
     /// 用 Claude 账号登录，而不是 Base URL。
@@ -167,6 +169,12 @@ impl Dashboard {
             }
         })
         .detach();
+        let say_input = cx.new(|cx| TextInput::new("", false, || t!("Say something to the supervisor of this run…", "对这次运行的监督者说一句话…"), cx));
+        cx.subscribe(&say_input, |this, _, event, cx| match event {
+            InputEvent::Submitted => this.say(cx),
+            InputEvent::Edited => cx.notify(),
+        })
+        .detach();
         let mut this = Self {
             dir: dir.unwrap_or_else(|| workdir.clone()),
             provider: config.model.split_once('/').map(|(provider, _)| provider.to_string()).unwrap_or_default(),
@@ -183,6 +191,7 @@ impl Dashboard {
             url_input,
             key_input,
             model_input,
+            say_input,
             connection,
             own_login,
             logged_in: None,
@@ -882,7 +891,7 @@ impl Dashboard {
         for (index, persona) in cast::CAST.iter().enumerate() {
             let count = self.events.iter().filter(|event| cast::involves(event, persona.key)).count();
             // “某个角色”只在运行记录里用，时间线上的事件都有确定的角色。
-            if persona.key == "agent" {
+            if matches!(persona.key, "agent" | launch::NARRATOR) {
                 continue;
             }
             let selected = self.actor == Some(persona.key);

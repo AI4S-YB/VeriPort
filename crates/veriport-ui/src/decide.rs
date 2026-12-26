@@ -282,10 +282,10 @@ impl Dashboard {
         let (next, button) = match self.live_run().map(|run| (run.id.clone(), run.config.agent == "pi")) {
             Some((id, true)) => (
                 t!(
-                    "The run does not notice by itself, and pi has no terminal to tell it in: it takes the decision into account the next time it reads the project's status.",
-                    "正在进行的运行不会自己发现，pi 也没有可以告诉它的终端：它下一次查看项目状态时才会用上这个决定。"
+                    "The run does not notice by itself. Tell its supervisor on the Agent activity page, in the box at the bottom.",
+                    "正在进行的运行不会自己发现。去“Agent 活动”页，在底部的输入框里告诉监督者一声。"
                 ),
-                pill("desk-terminal", t!("See what it is doing", "看它在做什么"), false).on_click(cx.listener(move |this, _, _, cx| {
+                pill("desk-terminal", t!("Tell the supervisor", "去告诉监督者"), false).on_click(cx.listener(move |this, _, _, cx| {
                     this.show_terminal(terminal::Target::Run(id.clone()), cx);
                     cx.notify();
                 })),
