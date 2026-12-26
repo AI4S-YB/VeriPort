@@ -57,6 +57,42 @@ fn until(run: &Run, done: impl Fn() -> bool) {
 }
 
 #[test]
+fn stopped_task_resumes_the_same_conversation_once() {
+    let dir = fixture().parent().unwrap().join("resume");
+    let detection = Detection {
+        claude: Tool { path: Some(fixture().clone()), ..Tool::default() },
+        veriport: Tool { path: Some(env!("CARGO_BIN_EXE_veriport").into()), ..Tool::default() },
+        plugin: Some(dir.clone()),
+        gateway: launch::Gateway { url: launch::DEFAULT_GATEWAY.into(), reachable: true, ..Default::default() },
+        ..Default::default()
+    };
+    let config = Config { terminal: true, model: "test".into(), request: "resume 中文 \"a & b\" C:\\with space\\".into(), ..Default::default() };
+    let old = launch::start(&dir, &config, &detection).unwrap();
+    until(&old, || screen(&old).contains("ready to stop"));
+    assert!(launch::resume(&dir, &old, &detection).is_err());
+    old.stop().unwrap();
+    until(&old, || old.state() == State::Failed(143));
+    let history = screen(&old);
+    let id = old.session.as_ref().unwrap().id.clone();
+    let next = launch::resume(&dir, &old, &detection).unwrap();
+    until(&next, || screen(&next).contains(&format!("resumed {id}")));
+    assert_eq!(next.session.as_ref().unwrap().id, id);
+    assert_ne!(old.exit, next.exit);
+    assert_eq!(screen(&old), history);
+    assert!(launch::resume(&dir, &old, &detection).is_err());
+    next.stop().unwrap();
+    until(&next, || next.state() == State::Failed(143));
+    assert!(launch::resume(&dir, &old, &detection).is_err());
+    assert_eq!(launch::list(&dir).len(), 2);
+    let tasks = launch::tasks(&dir);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].0.id, next.id);
+    assert_eq!(tasks[0].1, 2);
+    fs::remove_file(next.transcript().unwrap()).unwrap();
+    assert!(launch::resume(&dir, &next, &detection).is_err());
+}
+
+#[test]
 fn conpty_input_resize_reconnect_and_exit() {
     let run = launch("interactive", true, 30);
     until(&run, || screen(&run).contains("is-a-terminal"));

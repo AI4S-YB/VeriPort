@@ -1,4 +1,4 @@
-//! 嵌在“终端”页里的终端：显示后台那个 Claude Code 的画面，并把按键送过去。
+//! “Agent 活动”页的可选终端：显示后台那个 Claude Code 的画面，并把按键送过去。
 //!
 //! 画面的解析交给 alacritty 的终端内核；程序由 `veriport tty-host` 托管（见 veriport_core::tty），
 //! 这里只读它的屏幕记录、画出来。
@@ -24,6 +24,9 @@ use veriport_core::tty::{Link, Message};
 
 use crate::terminal::{SCREEN, SCREEN_TEXT};
 use crate::*;
+
+mod approval;
+pub use approval::{Approval, Mode, Prompt, Request};
 
 const FONT_SIZE: f32 = 12.5;
 const LINE_HEIGHT: f32 = 17.;
@@ -81,6 +84,8 @@ pub struct Screen {
     keys: PathBuf,
     link: Option<Link>,
     title: String,
+    /// 只由当前活动页上的按钮开启，不写进配置。
+    pub approval: Approval,
     focus: FocusHandle,
     want_focus: bool,
     /// 输入法正在拼写、还没有上屏的字。
@@ -217,6 +222,7 @@ impl Screen {
             keys,
             link: None,
             title: String::new(),
+            approval: Approval::default(),
             focus: cx.focus_handle(),
             want_focus: true,
             composing: String::new(),
@@ -232,6 +238,8 @@ impl Screen {
         let Ok(mut file) = fs::File::open(&self.path) else { return false };
         let Ok(meta) = file.metadata() else { return false };
         if self.file != file_number(&meta) || meta.len() < self.offset {
+            self.caught_up = false;
+            self.approval.step(None, false);
             if self.file != 0 {
                 self.term = Term::new(Config::default(), &self.size, self.outbox.clone());
                 self.parser = Processor::new();
@@ -239,6 +247,10 @@ impl Screen {
             (self.file, self.offset) = (file_number(&meta), 0);
         }
         if meta.len() <= self.offset || file.seek(SeekFrom::Start(self.offset)).is_err() {
+            if !self.caught_up && self.link.is_none() {
+                // 活动视图中没有绘制画布，也要让重新连接的 Claude Code 按当前网格重画。
+                self.message(Message::Size { cols: self.size.cols as u16, rows: self.size.rows as u16 });
+            }
             self.caught_up = true;
             return false;
         }
@@ -280,30 +292,90 @@ impl Screen {
         self.title.starts_with('✳')
     }
 
-    /// Claude Code 开始前会当面问两件事，默认选中的都是“不”，直接按回车就退出了。认出来，好在旁边解释。
+    /// 只处理已经读到文件末尾的实时画面。回放、回滚和输入法拼写期间不发按键。
+    fn current(&self) -> bool {
+        self.caught_up && self.term.grid().display_offset() == 0 && !self.pressed && self.composing.is_empty()
+            && fs::metadata(&self.path).is_ok_and(|meta| file_number(&meta) == self.file && meta.len() == self.offset)
+    }
+
+    pub fn follow_approval(&mut self) -> bool {
+        if !self.current() {
+            return false;
+        }
+        let prompt = Prompt::read(&self.term).filter(|p| p.request == Request::Workspace || self.waiting());
+        let changed = self.approval.prompt != prompt;
+        let stalled = self.approval.stalled;
+        let app_cursor = self.term.mode().contains(TermMode::APP_CURSOR);
+        if let Some(keys) = self.approval.step(prompt, app_cursor) {
+            if !self.message(Message::Keys(keys.into())) {
+                self.approval = Approval::default();
+            }
+            return true;
+        }
+        changed || stalled != self.approval.stalled
+    }
+
+    /// 点击到达时重新比对原问题，过期按钮不能回答另一条命令。
+    fn matches_prompt(&self, expected: &Prompt) -> bool {
+        self.current() && self.approval.prompt.as_ref() == Some(expected) && Prompt::read(&self.term).as_ref() == Some(expected)
+            && (expected.request == Request::Workspace || self.waiting()) && !self.approval.submitted
+    }
+
+    pub fn allow_future(&mut self, expected: &Prompt) {
+        let Some(rule) = expected.request.rule() else { return };
+        if self.matches_prompt(expected) && !self.approval.policy.allows(&expected.request) {
+            self.approval.toggle_rule(rule);
+            self.follow_approval();
+        }
+    }
+
+    pub fn answer(&mut self, expected: &Prompt, yes: bool) {
+        if self.matches_prompt(expected) {
+            self.approval.choose(yes);
+            self.follow_approval();
+        }
+    }
+
+    pub fn show_input(&mut self) {
+        self.want_focus = true;
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    pub fn needs_attention(&self) -> bool {
+        match &self.approval.prompt {
+            Some(prompt) => self.approval.stalled || !self.approval.submitted && !self.approval.policy.allows(&prompt.request),
+            None => self.question().is_some(),
+        }
+    }
+
+    /// 未能可靠定位单次同意选项时，提示用户到实时终端处理。
     pub fn question(&self) -> Option<&'static str> {
         let shown: String = self.term.grid().display_iter().map(|cell| cell.c).filter(|c| !c.is_whitespace()).collect();
         if shown.contains("Yes,Itrustthisfolder") {
             return Some(t!(
-                "Claude Code asks whether you trust this directory. To go on: press ↓ to choose Yes, then Return.",
-                "Claude Code 在问：是否信任这个目录。要继续，按 ↓ 选中 Yes，再按回车。"
+                "Open Live terminal to review Claude Code's directory trust prompt.",
+                "请打开「实时终端」，确认是否信任这个目录。"
             ));
         }
-        shown.contains("Yes,Iaccept").then(|| {
-            t!(
-                "Claude Code asks whether it may run commands without asking each time. To go on: press ↓ to choose Yes, then Return.",
-                "Claude Code 在问：是否允许它不经逐条确认就运行命令。同意就按 ↓ 选中 Yes，再按回车。"
-            )
-        })
+        if shown.contains("Yes,Iaccept") {
+            return Some(t!(
+                "Open Live terminal to decide whether Claude Code may run commands without asking.",
+                "请打开「实时终端」，确认是否允许 Claude Code 不经逐条确认就运行命令。"
+            ));
+        }
+        (self.waiting() && (shown.ends_with("Esctocancel·Tabtoamend") || shown.contains("Doyouwanttoproceed?")))
+            .then(|| t!("Review this prompt in Live terminal.", "有请求待处理，请在「实时终端」中查看并选择。"))
     }
 
-    fn message(&mut self, message: Message) {
+    fn message(&mut self, message: Message) -> bool {
         if self.link.is_none() {
             self.link = Link::open(&self.keys);
         }
-        if self.link.as_ref().is_some_and(|link| !link.send(message)) {
+        let sent = self.link.as_ref().is_some_and(|link| link.send(message));
+        if !sent {
             self.link = None;
         }
+        sent
     }
 
     fn send(&mut self, text: impl Into<String>) {
@@ -312,6 +384,8 @@ impl Screen {
 
     /// 用户按了键：回到最新的画面，再送过去。
     fn typed(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        // 手工接管时不能再跟着补一个回车。
+        self.approval = Approval::default();
         self.term.selection = None;
         self.term.scroll_display(Scroll::Bottom);
         self.send(text);
@@ -395,6 +469,7 @@ impl Screen {
         window.focus(&self.focus, cx);
         self.pressed = true;
         if self.mouse_reported(event.modifiers.shift) {
+            self.approval = Approval::default();
             self.report(0, event.position, true);
         } else {
             let (at, side) = self.grid_point(event.position);
@@ -440,11 +515,12 @@ impl Screen {
         self.scrolled -= lines;
         let (up, count) = (lines > 0., (lines.abs() as usize).min(20));
         if self.mouse_reported(event.modifiers.shift) {
+            self.approval = Approval::default();
             for _ in 0..count {
                 self.report(if up { 64 } else { 65 }, event.position, true);
             }
         } else if self.term.mode().contains(TermMode::ALT_SCREEN) {
-            self.send((if up { "\x1b[A" } else { "\x1b[B" }).repeat(count));
+            self.typed((if up { "\x1b[A" } else { "\x1b[B" }).repeat(count), cx);
         } else {
             self.term.scroll_display(Scroll::Delta(lines as i32));
         }

@@ -18,8 +18,8 @@ There are five steps. The first four are done once:
 
 1. On x64 Windows 10 version 1809 or newer, extract the entire Windows ZIP. Open `bin\veriport-ui.exe`. Keep `veriport.exe` beside it and the plugin files in the parent directory. If your existing archive only has the CLI, download the updated desktop build.
 2. Setup looks for native `claude.exe` and Rust and can install missing tools. Plugin hooks still need Git Bash from [Git for Windows](https://gitforwindows.org/). To build Rust programs, install Visual Studio Build Tools with Desktop development with C++ and the Windows SDK.
-3. Choose a login or gateway on Models. On Run, choose a working directory, enter a task and select **Ask me each time** for your first run. Start opens native Claude Code on Terminal. Accept the directory prompt only if you trust the folder.
-4. Paste with Ctrl+V and copy a selection with Ctrl+Shift+C. Ctrl+C interrupts when there is no selection. Closing the window leaves the session running. Reopen the same directory and click **Watch** to reconnect. **Stop** ends the run and its descendants.
+3. Choose a login or gateway on Models. On Tasks, choose a working directory, enter a task and select **Ask me each time** for your first run. Start opens **Agent activity**. Accept the directory prompt only if you trust the folder.
+4. Click an avatar to see the agent’s messages, tool calls and results. Click it again or select **All** to restore the merged log. Open **Live terminal** to type. Paste with Ctrl+V and copy a selection with Ctrl+Shift+C. Ctrl+C interrupts when there is no selection. Closing the window leaves the session running. Reopen the same directory and click **Watch** to reconnect. **Stop** ends the run and its descendants.
 
 Native ConPTY sessions work without WSL. Evaluation and benchmarks still depend on Unix scripts and Windows has no evaluation sandbox. For those stages, use the Linux CLI and Claude Code inside Linux or [WSL 2](https://learn.microsoft.com/windows/wsl/install), with a working directory on the Linux filesystem. The desktop app does not switch to WSL automatically. Verify isolation separately before running untrusted programs.
 
@@ -32,14 +32,28 @@ Download the macOS archive, unpack it and double-click `VeriPort.app`. The first
 
    ![Models](models.png)
 
-3. *Next* leads to the Run tab: write one sentence, choose the working directory, choose whether Claude Code asks before each command or works on its own, choose whether the contract (what is ported, and how good it has to be) waits for your approval, and start.
-4. The app then switches to the Terminal tab. This is Claude Code itself: you see it direct the agents, and you can click it and type. The first time in a directory it asks whether you trust the directory and whether it may run commands without asking; both start on *No*, so press ↓ and then Return to go on. The run continues when you close the window, and you can stop it at any time. After it has finished its turn Claude Code stays open and waits for you, until you stop it or the time limit is reached.
+3. *Next* leads to the Tasks tab: write one sentence, choose the working directory, choose whether Claude Code asks before each command or works on its own, choose whether the contract (what is ported, and how good it has to be) waits for your approval, and start.
+4. The app opens **Agent activity**. Click an avatar to filter the log or **All** to see everyone. Open **Live terminal** to type directly to Claude Code. The run continues when you close the window, until you stop it or reach the time limit.
 
    ![Terminal](terminal.png)
 
-5. When something needs you, the **Decisions** tab in the sidebar shows a number. Write your name once, pick an option and press *Record*. If you chose to approve the contract yourself, it appears here too, with an *Approve and lock* button. A running port does not notice by itself: go back to the Terminal tab and tell Claude Code to continue. If nothing is running, *Continue the port* fills in the sentence for the next run.
+5. **Decisions** shows items that need your attention. Enter your name, choose an option and click **Record**. If you chose to approve the contract yourself, it appears here too. Open **Live terminal** and tell Claude Code to continue. If the run ended, click **Continue the port** to prepare the next run.
 
    ![Decisions](decide.png)
+
+## Respond to requests in the desktop app
+
+**Agent activity** combines the main session with the subagent logs Claude Code retains. Filter live and finished runs by role. Multiple assignments to one role appear together. Missing transcripts or role metadata can leave gaps.
+
+On **Tasks**, use **Watch** to reconnect to a live run. **Resume** starts another run of an ended interactive task with the original Claude conversation, working directory, model and launch permissions. The time limit restarts. Keep the transcript and connect with the original login or gateway. Runs sharing a conversation appear under one task.
+
+In **Role activity**, expand a row to inspect the call and result. **Live terminal** shows Claude Code directly. Both views share the same controls. A mode change also applies to a pending request.
+
+- **Manual** is the default. Allow once, deny, or allow the detected tool for this run.
+- **By rule** starts with Bash and internal SendMessage requests selected. Click a tool to toggle it, including PowerShell. Adding a rule from a prompt in manual mode selects only that tool.
+- **Allow all** selects the one-time Yes option for every recognized tool prompt, including tools outside the rules. This lets tools run commands, access files and use the network without review. Use only for trusted tasks. It leaves Claude Code’s permanent permissions unchanged.
+
+Auto-approval stays active across pages and role filters for the selected run. Switching tasks, typing in the terminal, closing the window or resuming an ended task resets it to manual. Directory trust still needs a manual choice and contract approval follows the run settings. Check **Agent activity** for requests marked **Review**. Use **Live terminal** when the choices cannot be identified. A denial without a prompt cannot be overridden here.
 
 Good to know:
 
@@ -52,7 +66,7 @@ Steps 1 to 3 below are the command-line way; if you have set things up in the ap
 
 ## Linux and Windows (WSL): set it up in the browser
 
-There is no desktop app for Linux; a web page does the same, with the same pages and buttons as above. For the browser interface on Windows, install the Linux version inside WSL. The page opens in your Windows browser.
+Linux uses the browser interface with its interactive Terminal page. Agent filters and approval cards are desktop features. To use the browser interface on Windows, install the Linux version inside WSL. The page opens in your Windows browser.
 
 1. Download the Linux archive from the [Releases page](https://github.com/AI4S-YB/VeriPort/releases) (`x86_64` for most computers), then unpack and start it in a Linux or WSL terminal:
 
@@ -305,7 +319,7 @@ veriport-ui ~/ports --launch     # the desktop app
 veriport -C ~/ports web          # or in the browser (Linux, WSL, macOS)
 ```
 
-The Setup and Models pages do the installation and configuration of steps 2 and 3; the Run page takes the sentence, the working directory and whether Claude Code asks before each command, and starts and stops runs; the Terminal page is the running Claude Code itself. Runs started with `veriport launch`, and finished runs, are shown there line by line. When the directory already holds a project, Overview and Timeline show its results and history. The app starts in English; the button at the bottom left switches to Chinese.
+On desktop, Setup and Models handle installation and configuration. Start, watch, stop and resume tasks on Tasks. Open Agent activity to review each role’s log and respond to command requests. Overview and Timeline show project results and history. Use the button at the bottom left to switch languages.
 
 ### 5.4 Or inside interactive Claude Code
 

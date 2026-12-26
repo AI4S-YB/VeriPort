@@ -59,7 +59,7 @@ impl Dashboard {
     /// 当前项目正在进行的运行。
     fn live_run(&self) -> Option<&Run> {
         let here = self.dir.canonicalize().ok();
-        self.runs.iter().find(|(run, state, _)| *state == State::Running && run.project().and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| Some(dir) == here)).map(|(run, ..)| run)
+        self.runs.iter().find(|(run, state, ..)| *state == State::Running && run.project().and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| Some(dir) == here)).map(|(run, ..)| run)
     }
 
     pub fn read_decisions(&mut self) {
@@ -129,6 +129,7 @@ impl Dashboard {
         );
         self.request_input.update(cx, |input, cx| input.set_text(&request, cx));
         self.config.request = request;
+        self.new_task = true;
         self.go(Tab::Launch, cx);
     }
 
@@ -283,6 +284,7 @@ impl Dashboard {
                 t!("The run does not notice by itself. Tell Claude Code to continue in the terminal.", "正在进行的运行不会自己发现。去终端对 Claude Code 说一声“继续”。"),
                 pill("desk-terminal", t!("Go to the terminal", "去终端"), false).on_click(cx.listener(move |this, _, _, cx| {
                     this.show_terminal(terminal::Target::Run(id.clone()), cx);
+                    this.terminal.show_raw(cx);
                     cx.notify();
                 })),
             ),

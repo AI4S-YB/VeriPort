@@ -20,6 +20,16 @@ fn main() {
         args.next();
     }
     let request = args.next().unwrap();
+    if request.contains("veriport/ledger.md") {
+        let rest = args.collect::<Vec<_>>();
+        assert!(!request.starts_with("/veriport:port"));
+        assert!(!rest.iter().any(|s| s == "--session-id"));
+        let id = &rest[rest.iter().position(|s| s == "--resume").unwrap() + 1];
+        assert!(std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap()).join(format!("projects/test/{id}.jsonl")).exists());
+        println!("resumed {id}");
+        std::thread::sleep(Duration::from_secs(30));
+        return;
+    }
     let name = request.split_whitespace().nth(1).unwrap();
     assert_eq!(request, format!("/veriport:port {name} 中文 \"a & b\" C:\\with space\\"));
     assert_eq!(io::stdin().is_terminal(), interactive);
@@ -29,6 +39,14 @@ fn main() {
     assert_eq!(rest.iter().any(|s| s == "--session-id"), interactive);
     assert_eq!(rest.iter().any(|s| s == "stream-json"), !interactive);
     match name {
+        "resume" => {
+            let id = &rest[rest.iter().position(|s| s == "--session-id").unwrap() + 1];
+            let dir = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap()).join("projects/test");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{id}.jsonl")), "{\"type\":\"assistant\"}\n").unwrap();
+            println!("ready to stop");
+            std::thread::sleep(Duration::from_secs(30));
+        }
         "interactive" => {
             println!("is-a-terminal");
             let mut info = [0; 11];

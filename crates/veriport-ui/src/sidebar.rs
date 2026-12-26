@@ -32,6 +32,7 @@ enum Hint {
     None,
     Ok,
     Todo,
+    Pending,
     Count(usize, u32),
 }
 
@@ -56,12 +57,13 @@ impl Dashboard {
     }
 
     pub fn sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let running = self.runs.iter().filter(|(_, state, _)| *state == State::Running).count();
+        let running = self.runs.iter().filter(|(_, state, ..)| *state == State::Running).count();
         let todo = |ready: Option<bool>| match ready {
             Some(true) => Hint::Ok,
             Some(false) => Hint::Todo,
             None => Hint::None,
         };
+        let activity = if self.terminal.needs_attention(cx) { Hint::Pending } else { Hint::None };
         let busy = if running > 0 { Hint::Count(running, BLUE) } else { Hint::None };
         let waiting = match self.desk.waiting() {
             0 => Hint::None,
@@ -101,8 +103,8 @@ impl Dashboard {
             .child(self.nav("nav-setup", &SETUP, t!("Setup", "环境"), Tab::Setup, todo(self.environment_ready()), cx))
             .child(self.nav("nav-models", &MODELS, t!("Models", "模型"), Tab::Models, todo(self.models_ready()), cx))
             .child(group(t!("Work", "工作")))
-            .child(self.nav("nav-run", &RUN, t!("Run", "运行"), Tab::Launch, busy, cx))
-            .child(self.nav("nav-terminal", &SCREEN, t!("Terminal", "终端"), Tab::Terminal, Hint::None, cx))
+            .child(self.nav("nav-run", &RUN, t!("Tasks", "任务管理"), Tab::Launch, busy, cx))
+            .child(self.nav("nav-terminal", &SCREEN, t!("Agent activity", "Agent 活动"), Tab::Terminal, activity, cx))
             .child(self.nav("nav-decide", &DECIDE, t!("Decisions", "决定"), Tab::Decide, waiting, cx))
             .child(group(t!("Results", "结果")))
             .child(self.nav("nav-overview", &BARS, t!("Overview", "总览"), Tab::Overview, Hint::None, cx))
@@ -127,6 +129,7 @@ impl Dashboard {
         let active = self.tab == target;
         let hint = match hint {
             Hint::None => None,
+            Hint::Pending => Some(note(t!("Review", "待确认"), AMBER)),
             Hint::Ok => Some(note("✓", GREEN)),
             Hint::Todo => Some(div().flex_none().size(px(7.)).rounded_full().bg(rgb(0xe0a030))),
             Hint::Count(count, color) => Some(note(count.to_string(), color).font_weight(FontWeight::SEMIBOLD)),
