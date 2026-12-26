@@ -59,6 +59,7 @@ impl Dashboard {
     fn install_missing(&mut self, cx: &mut Context<Self>) {
         let Some(detection) = self.detection.clone() else { return };
         let source = self.source;
+        let with_pi = self.config.agent == "pi";
         self.start_job(cx, move |job| {
             if !cfg!(windows) && detection.evaluator.is_none() {
                 setup::setup_local_evaluator(&setup::default_evaluator_home())?;
@@ -69,7 +70,10 @@ impl Dashboard {
                     job.say(format!("  {error:#}"));
                 }
             }
-            if detection.claude.path.is_none() {
+            if with_pi && detection.pi.path.is_none() {
+                setup::install_pi(job)?;
+            }
+            if !with_pi && detection.claude.path.is_none() {
                 setup::install_claude(&setup::claude_sources(), source, job)?;
             }
             if detection.cargo.path.is_none() {
@@ -111,7 +115,7 @@ impl Dashboard {
         }
         let mut missing = Vec::new();
         for (absent, name) in [
-            (detection.claude.path.is_none(), "Claude Code"),
+            (detection.agent(&self.config.agent).path.is_none(), launch::agent_label(&self.config.agent)),
             (detection.cargo.path.is_none(), "Rust"),
             (!cfg!(windows) && !detection.linker, t!("build tools", "编译工具")),
             (!cfg!(windows) && detection.evaluator.is_none(), t!("the evaluator", "评估方")),
@@ -127,7 +131,7 @@ impl Dashboard {
                     .items_center()
                     .gap_4()
                     .child(cast::avatar("main", 36.))
-                    .child(div().flex_1().min_w_0().child(heading(if cfg!(windows) { t!("Claude Code and Rust detected", "已检测到 Claude Code 和 Rust") } else { t!("This computer is ready", "这台电脑已经准备好了") })).child(muted(t!("Next, connect a model.", "接下来接上模型。"))))
+                    .child(div().flex_1().min_w_0().child(heading(if cfg!(windows) { tf!("{} and Rust detected", "已检测到 {} 和 Rust", launch::agent_label(&self.config.agent)) } else { t!("This computer is ready", "这台电脑已经准备好了").to_string() })).child(muted(t!("Next, connect a model.", "接下来接上模型。"))))
                     .child(primary("setup-next", t!("Next: models", "下一步：模型"), true).on_click(cx.listener(|this, _, _, cx| this.go(Tab::Models, cx)))),
             );
         }
@@ -147,7 +151,7 @@ impl Dashboard {
                 )
                 .child(primary("install-all", t!("Set up everything", "一键配置"), true).on_click(cx.listener(|this, _, _, cx| this.install_missing(cx)))),
         );
-        if detection.claude.path.is_none() {
+        if self.config.agent != "pi" && detection.claude.path.is_none() {
             body = body.child(self.source_row(cx));
         }
         body.children(failed.map(|job| self.job_progress(job, cx)))
@@ -180,7 +184,27 @@ impl Dashboard {
             Some(path) => (Some(true), div().child(mono(short_path(path)).truncate()).child(muted(tool.version.clone()).truncate())),
             None => (Some(false), muted(t!("not installed", "没有安装"))),
         };
-        let (claude_ok, claude) = tool(&detection.claude);
+        // 选中的 Agent 必须有；另一个有没有都行。
+        let with_pi = self.config.agent == "pi";
+        let agent_row = |agent: &'static str| {
+            let chosen = (agent == "pi") == with_pi;
+            let (ok, detail) = tool(detection.agent(agent));
+            let detail = match (ok, agent) {
+                (Some(false), "pi") => muted(t!(
+                    "not installed; needs Node.js 22.19 or later: npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+                    "没有安装；需要 Node.js 22.19 以上：npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
+                )),
+                _ => detail,
+            };
+            let what = match (chosen, agent) {
+                (true, _) => t!("does the porting work", "移植工作由它来做"),
+                (false, "pi") => t!("the default agent; choose it on New task", "默认的 Agent，在“新建任务”里选"),
+                (false, _) => t!("the alternative agent; choose it on New task", "备选的 Agent，在“新建任务”里选"),
+            };
+            (if chosen { ok } else { ok.filter(|found| *found) }, launch::agent_label(agent), what, detail)
+        };
+        let (first, second) = if with_pi { ("pi", "claude") } else { ("claude", "pi") };
+        let (first, second) = (agent_row(first), agent_row(second));
         let (rust_ok, rust) = tool(&detection.cargo);
         let linker = if detection.linker {
             muted(t!("installed", "已安装"))
@@ -197,7 +221,8 @@ impl Dashboard {
             None => (None, muted(tf!("will be a folder on this computer: {}", "会放在本机的一个目录里：{}", short_path(&setup::default_evaluator_home())))),
         };
         let mut list = panel()
-            .child(item(true, claude_ok, "Claude Code", t!("does the porting work", "移植工作由它来做"), claude))
+            .child(item(true, first.0, first.1, first.2, first.3))
+            .child(item(false, second.0, second.1, second.2, second.3))
             .child(item(false, rust_ok, "Rust", t!("builds the port", "构建写出来的实现"), rust))
             .child(item(false, Some(detection.linker), t!("Build tools", "编译工具"), t!("Rust and the reference software need them", "Rust 和参考软件都要用"), linker))
             .child(item(false, evaluator_ok, t!("Evaluator", "评估方"), t!("checks the results independently and signs them", "独立核对结果并签名"), evaluator));
@@ -294,6 +319,11 @@ impl Dashboard {
     }
 
     pub fn check_login(&mut self, cx: &mut Context<Self>) {
+        // pi 的登录在 pi 自己那里，这里不查。
+        if self.config.agent == "pi" {
+            self.logged_in = None;
+            return;
+        }
         let Some(claude) = self.detection.as_ref().and_then(|detection| detection.claude.path.clone()) else { return };
         cx.spawn(async move |this, cx| {
             let logged_in = cx.background_executor().spawn(async move { launch::logged_in(&claude) }).await;

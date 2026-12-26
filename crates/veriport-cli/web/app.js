@@ -154,8 +154,8 @@ function accept(state) {
   if (ui.tab === null) {
     ui.tab = location.hash.slice(1) in ICONS ? location.hash.slice(1) : S.summary ? "overview" : S.firstTime && !S.runs.length ? "setup" : "run";
   }
-  // Without Claude Code there is nothing to run yet.
-  if (!before?.detection && S.detection && !S.detection.claude.path && ui.tab === "run") ui.tab = "setup";
+  // Without the agent there is nothing to run yet.
+  if (!before?.detection && S.detection && !agentTool().path && ui.tab === "run") ui.tab = "setup";
   const names = providers();
   if (!names.includes(ui.provider)) ui.provider = provider(S.config.model) && names.includes(provider(S.config.model)) ? provider(S.config.model) : names[0] || "";
   if (!before || before.eventCount !== S.eventCount || before.dir !== S.dir || before.lang !== S.lang) loadEvents();
@@ -239,9 +239,15 @@ async function copy(text) {
 
 // ───────────── setup ─────────────
 
+/** The agent that does the work: pi (the default) or Claude Code. */
+const withPi = () => S.config.agent === "pi";
+const agentName = (agent = S.config.agent) => (agent === "pi" ? "pi" : "Claude Code");
+const agentTool = (agent = S.config.agent) => S.detection[agent === "pi" ? "pi" : "claude"];
+const PI_INSTALL = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent";
+
 function missing() {
   const found = S.detection;
-  return [[!found.claude.path, "Claude Code"], [!found.cargo.path, "Rust"], [!found.evaluator, T("the evaluator", "评估方")]].filter(([absent]) => absent).map(([, name]) => name);
+  return [[!agentTool().path, agentName()], [!found.cargo.path, "Rust"], [!found.evaluator, T("the evaluator", "评估方")]].filter(([absent]) => absent).map(([, name]) => name);
 }
 
 function jobProgress(details = true) {
@@ -271,7 +277,7 @@ function setupPage() {
       h("div.row", avatar("implementer", 36),
         h("div.grow", h("h2", T(`Still missing: ${absent.join(", ")}`, `还缺：${absent.join("、")}`)), h("div.muted", T("VeriPort installs them for you. No administrator rights needed.", "由 VeriPort 来装，不需要管理员权限。"))),
         primary(T("Set up everything", "一键配置"), () => act("install", { source: ui.source }), found.curl)),
-      !found.claude.path && h("div.row.wrap", h("span.muted", T("Download Claude Code from", "Claude Code 从哪里下载")),
+      !withPi() && !found.claude.path && h("div.row.wrap", h("span.muted", T("Download Claude Code from", "Claude Code 从哪里下载")),
         segments([["", T("Fastest for you", "自动选最快的")], ...S.sources.map((source) => [source.id, source.label])], ui.source, (source) => set({ source }))),
       S.job && !S.job.outcome.ok && jobProgress());
   } else if (!blocked) {
@@ -291,7 +297,15 @@ function setupPage() {
   const tool = ({ path, version }) => (path ? [h("div.mono.cut", path), h("div.muted.cut", version)] : [h("span.muted", T("not installed", "没有安装"))]);
   return [head, manual, top,
     h("div.panel",
-      item(!!found.claude.path, "Claude Code", T("does the porting work", "移植工作由它来做"), ...tool(found.claude)),
+      ...(withPi() ? ["pi", "claude"] : ["claude", "pi"]).map((agent, index) => {
+        const found = agentTool(agent);
+        const detail = found.path || agent !== "pi" ? tool(found)
+          : [h("span.muted", T(`not installed; needs Node.js 22.19 or later: ${PI_INSTALL}`, `没有安装；需要 Node.js 22.19 以上：${PI_INSTALL}`))];
+        // The chosen agent is required; the other one is optional.
+        return item(index ? (found.path ? true : null) : !!found.path, agentName(agent), index
+          ? (agent === "pi" ? T("the default agent; choose it on New task", "默认的 Agent，在“新建任务”里选") : T("the alternative agent; choose it on New task", "备选的 Agent，在“新建任务”里选"))
+          : T("does the porting work", "移植工作由它来做"), ...detail);
+      }),
       item(!!found.cargo.path, "Rust", T("builds the port", "构建写出来的实现"), ...tool(found.cargo)),
       item(!blocked, T("Build tools", "编译工具"), T("Rust and the reference software need them", "Rust 和参考软件都要用"),
         h("span.muted", blocked ? T(`missing: ${[!found.linker && "C compiler", !found.curl && "curl"].filter(Boolean).join(", ")}`, `缺少：${[!found.linker && "C 编译器", !found.curl && "curl"].filter(Boolean).join("、")}`) : T("installed", "已安装"))),
@@ -338,12 +352,14 @@ function connectionCard() {
       : [null, T(`Reachable; ${gateway.problem}`, `地址能访问；${gateway.problem}`)];
     return h("div.panel", h("div.line", mark(ok), h("div.grow", h("div.mono.cut", url), h("div.muted", text)), pill(T("Change", "更改"), () => set({ editing: true }))));
   }
-  const mode = segments([[false, T("Base URL and API key", "Base URL 和 API Key")], [true, T("Claude account", "Claude 账号")]], viaLogin, (value) => set({ viaLogin: value }));
+  const mode = segments([[false, T("Base URL and API key", "Base URL 和 API Key")], [true, withPi() ? T("pi's own sign-in", "pi 自己的登录") : T("Claude account", "Claude 账号")]], viaLogin, (value) => set({ viaLogin: value }));
   let body;
   if (viaLogin && !ownLogin) {
-    body = field(T("Account", "账号"), h("div.row", h("div.grow.muted", url ? T("The saved address and key will be removed.", "存下的地址和密钥会随之去掉。") : T("Use your own Claude subscription.", "用你自己的 Claude 订阅。")), primary(T("Use my Claude account", "改用 Claude 账号"), async () => { if (await act("own-login")) set({ viaLogin: null, url: "", key: "", keyTouched: false, editing: false }); })));
+    body = field(T("Account", "账号"), h("div.row", h("div.grow.muted", url ? T("The saved address and key will be removed.", "存下的地址和密钥会随之去掉。") : withPi() ? T("Use the services you signed in to in pi.", "用你在 pi 里登录的服务。") : T("Use your own Claude subscription.", "用你自己的 Claude 订阅。")), primary(withPi() ? T("Use pi's own sign-in", "改用 pi 自己的登录") : T("Use my Claude account", "改用 Claude 账号"), async () => { if (await act("own-login")) set({ viaLogin: null, url: "", key: "", keyTouched: false, editing: false }); })));
   } else if (viaLogin) {
-    body = field(T("Account", "账号"), !S.detection?.claude.path
+    body = field(T("Account", "账号"), withPi()
+      ? h("div.muted", T("pi uses the services you signed in to in pi itself (run `pi`, then /login). VeriPort neither reads nor changes that sign-in.", "pi 用你在 pi 里登录的服务（运行 `pi`，输入 /login）。VeriPort 不读取也不改动这份登录。"))
+      : !S.detection?.claude.path
       ? h("div", T("Install Claude Code on the Setup page first.", "先到“环境”页安装 Claude Code。"))
       : h("div.row", h("span", { class: loggedIn ? "green" : loggedIn === false ? "amber" : "gray" }, loggedIn ? T("Signed in", "已登录") : loggedIn === false ? T("Not signed in", "还没有登录") : T("Checking…", "正在检查…")),
           loggedIn === false && primary(T("Sign in in the browser", "在浏览器里登录"), async () => { if (await act("login")) { ui.target = "setup"; go("terminal"); } })));
@@ -381,7 +397,7 @@ function team() {
     const [who, own, on] = [persona(role || "main"), ownModel(role), ui.picking === role];
     const text = own ? h("div.mono.cut", own)
       : role ? h("div.muted", T("same as the supervisor", "同监督者"))
-      : S.connection.ownLogin ? h("div.muted", T("Claude Code's default", "Claude Code 的默认模型"))
+      : S.connection.ownLogin ? h("div.muted", T(`${agentName()}'s default`, `${agentName()} 的默认模型`))
       : h("div.note.amber", T("choose a model", "请选一个模型"));
     return h("button.role", { style: on ? `background:${tint(who.color, 0.1)}` : null, onclick: () => set({ picking: role, filter: "" }) }, avatar(role || "main"),
       h("div.grow", h("div.strong", { style: on ? `color:${who.color}` : null }, who.name), text));
@@ -395,11 +411,15 @@ function picker() {
   const option = (label, on, model, blocked) => h("button.option", { class: on ? "on" : "", disabled: !!blocked, onclick: () => pickModel(model) }, h("span.radio"), h("span.grow.cut", label));
   const options = [];
   if (ui.picking) options.push(option(S.config.model ? T(`Same as the supervisor (${S.config.model})`, `同监督者（${S.config.model}）`) : T("Same as the supervisor", "同监督者"), !picked, ""));
-  else if (own) options.push(option(T("Claude Code's default", "Claude Code 的默认模型"), !picked, ""));
+  else if (own) options.push(option(T(`${agentName()}'s default`, `${agentName()} 的默认模型`), !picked, ""));
   let families = null;
   const all = own ? [] : S.detection?.gateway.models || [];
   const typed = ui.filter.trim();
-  if (own) {
+  if (own && withPi()) {
+    // What pi is signed in to is pi's own business: the model is typed the way pi names it.
+    options.push(h("div.muted", T("Type the model the way pi names it, provider/id; `pi --list-models` lists what your sign-in offers.", "按 pi 的写法填模型：服务方/模型名。`pi --list-models` 会列出你登录的服务提供哪些模型。")));
+    if (picked && !typed) options.push(option(h("span.mono", picked), true, picked));
+  } else if (own) {
     options.push(...S.aliases.map((alias) => option(h("span.mono", alias), picked === alias, alias)));
   } else {
     const names = providers();
@@ -430,7 +450,7 @@ function modelsLine(models) {
   const groups = new Map();
   for (const role of ["main", ...P.roles]) groups.set(models[role], [...(groups.get(models[role]) || []), role]);
   return h("div.row.wrap.grow", [...groups].map(([model, roles]) => h("span.row.small", roles.map((role) => avatar(role)),
-    model ? h("span.mono", model) : S.connection.ownLogin ? h("span.muted", T("Claude Code's default", "Claude Code 的默认模型")) : h("span.note.amber", T("not chosen yet", "还没有选")))));
+    model ? h("span.mono", model) : S.connection.ownLogin ? h("span.muted", T(`${agentName()}'s default`, `${agentName()} 的默认模型`)) : h("span.note.amber", T("not chosen yet", "还没有选")))));
 }
 
 async function start() {
@@ -450,8 +470,14 @@ function startCard() {
     field(T("Directory", "工作目录"), h("div.row", h("span.mono.cut", S.workdirShort), pill(T("Choose…", "选择…"), () => openFolders(S.workdir))),
       S.workdirSlow && h("div.note.amber", T("This is on the Windows disk, which is several times slower from WSL. A directory under ~ is better.", "这个目录在 Windows 磁盘上，从 WSL 里读写会慢好几倍。放在 ~ 下面更好。"))),
     field(T("Models", "模型"), h("div.row", modelsLine(S.models), pill(T("Change", "更改"), () => go("models")))),
+    field("Agent", segments([["pi", "pi"], ["claude", "Claude Code"]], S.config.agent, (agent) => act("agent", { agent })),
+      h("div.muted", withPi()
+        ? T("The open-source pi agent. The supervisor and each role run as separate pi processes; watch them on the Terminal page.", "开源的 pi。监督者和每个角色各是一个独立的 pi 进程，在“终端”页看它们做什么。")
+        : T("Claude Code runs in its own terminal, which you can watch and type into on the Terminal page.", "Claude Code 在它自己的终端里运行，可以在“终端”页观看并输入。"))),
     field(T("Mode", "方式"), h("div.modes",
-      mode("acceptEdits", T("Ask me each time", "逐条确认"), T("Claude Code asks in the terminal before it runs a command. Stay at the computer.", "每次要运行命令，Claude Code 都在终端里问你。需要你守在电脑前。"), ""),
+      withPi()
+        ? mode("acceptEdits", T("Trial run", "试运行"), T("pi reads and edits files and runs veriport commands. Every other command is refused, so nothing gets built or tested.", "pi 可以读写文件、运行 veriport 命令；其他命令一律拒绝，所以不会构建和测试。"), "")
+        : mode("acceptEdits", T("Ask me each time", "逐条确认"), T("Claude Code asks in the terminal before it runs a command. Stay at the computer.", "每次要运行命令，Claude Code 都在终端里问你。需要你守在电脑前。"), ""),
       mode("bypassPermissions", T("On its own", "自动运行"), T("The model runs any command without asking. Use it only in a directory and on a machine you are willing to hand over.", "模型不经确认就能运行任何命令。只在你愿意交给它的目录和机器上用。"), "red"))),
     field(T("Contract", "契约"), segments([[false, T("Approved automatically", "自动批准")], [true, T("Wait for me", "等我批准")]], ui.confirm, (confirm) => set({ confirm })),
       h("div.muted", ui.confirm
@@ -728,6 +754,7 @@ function terminalPage() {
     h("div.row.top", h("div.grow", title(T("Terminal", "终端"), live
       ? T("This is Claude Code itself. Watch it direct the agents, or click it and type.", "这就是 Claude Code 本身：看它怎么分派各个角色，点一下就能打字。")
       : target === "setup" ? T("What is being downloaded and installed, step by step.", "逐步看下载和安装了什么。")
+      : run?.agent === "pi" ? T("What pi and its role agents do, line by line. pi runs without a terminal of its own.", "逐行看 pi 和各个角色做了什么。pi 没有自己的终端。")
       : T("What Claude Code did, line by line.", "逐行看 Claude Code 做了什么。"))),
       choices.length > 1 && segments(choices, target, (value) => set({ target: value }))),
     run && h("div.row", waits ? badge(T("waiting for you", "等你操作"), "amber") : badge(run.label, run.color), h("span.grow.cut.strong", run.request), h("span.muted", run.elapsed), run.running && stop(run.id)),
@@ -815,7 +842,9 @@ function outcomeCard() {
   if (!ui.outcome) return null;
   const name = S.dir.split("/").pop();
   const [next, button] = S.desk.liveRun
-    ? [T("The run does not notice by itself. Tell Claude Code to continue in the terminal.", "正在进行的运行不会自己发现。去终端对 Claude Code 说一声“继续”。"), pill(T("Go to the terminal", "去终端"), () => { ui.target = S.desk.liveRun; go("terminal"); })]
+    ? [S.runs.find((one) => one.id === S.desk.liveRun)?.agent === "pi"
+        ? T("The run does not notice by itself, and pi has no terminal to tell it in: it takes the decision into account the next time it reads the project's status.", "正在进行的运行不会自己发现，pi 也没有可以告诉它的终端：它下一次查看项目状态时才会用上这个决定。")
+        : T("The run does not notice by itself. Tell Claude Code to continue in the terminal.", "正在进行的运行不会自己发现。去终端对 Claude Code 说一声“继续”。"), pill(T("Go to the terminal", "去终端"), () => { ui.target = S.desk.liveRun; go("terminal"); })]
     : [T("Nothing is running. To have the agents go on from here, start another run.", "现在没有在进行的运行。要让各个角色接着做，再启动一次。"),
       pill(T("Continue the port", "接着做"), () => { ui.request = T(`The project ${name} already exists; continue from the position recorded in veriport/ledger.md`, `${name} 这个项目已经建好，从 veriport/ledger.md 记录的位置接着做`); go("run"); })];
   return h("div.card", h("div.row", mark(true), h("div.grow", h("div", ui.outcome), h("div.muted", next)), button));

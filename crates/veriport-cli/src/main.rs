@@ -100,6 +100,9 @@ enum Command {
         /// One sentence, e.g. "rewrite fastx_trimmer in Rust"
         #[arg(long)]
         request: String,
+        /// The agent that does the work: pi (default, https://pi.dev) or claude (Claude Code)
+        #[arg(long, default_value = launch::AGENTS[0])]
+        agent: String,
         /// Model of the main session, written as in the list from veriport doctor; optional with your own login
         #[arg(long, default_value = "")]
         model: String,
@@ -112,10 +115,10 @@ enum Command {
         /// Address of the model gateway
         #[arg(long, default_value_t = launch::default_gateway())]
         gateway: String,
-        /// Bypass the gateway and use your own Claude Code login and configuration
+        /// Bypass the gateway and use the agent's own login and configuration (pi's or Claude Code's)
         #[arg(long)]
         own_login: bool,
-        /// acceptEdits (default, trial run: commands are not executed and the workflow stops at the first step) | bypassPermissions (real run: commands run without confirmation)
+        /// acceptEdits (default, trial run: commands are not executed, except veriport's own with pi, and the workflow stops early) | bypassPermissions (real run: commands run without confirmation)
         #[arg(long, default_value = launch::PERMISSION_MODES[0])]
         permission_mode: String,
         /// Time limit in hours; 0 means no limit
@@ -409,6 +412,7 @@ fn print_detection(detection: &launch::Detection) {
         Some(path) => println!("✓ {name:<12} {}  {}", tool.version, path.display()),
         None => println!("{}", tf!("✗ {name:<12} not found", "✗ {name:<12} 没有找到")),
     };
+    tool("pi", &detection.pi);
     tool("Claude Code", &detection.claude);
     tool("veriport", &detection.veriport);
     match &detection.plugin {
@@ -434,7 +438,8 @@ fn print_run(run: &launch::Run) {
     let state = run.state();
     let elapsed = run.elapsed_text();
     let model = if run.config.model.is_empty() { t!("default model", "默认模型") } else { &run.config.model };
-    println!("{}  {}  {}  {}  {}", run.id, state.label(), elapsed, model, run.config.request);
+    let agent = if run.config.agent == "pi" { "pi" } else { "Claude Code" };
+    println!("{}  {}  {}  {}  {}  {}", run.id, state.label(), elapsed, agent, model, run.config.request);
     let progress = run.progress();
     for line in &progress.recent {
         println!("    {line}");
@@ -726,7 +731,14 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
         Command::Doctor { gateway } => {
             let detection = launch::detect(gateway);
             print_detection(&detection);
-            let ready = detection.problems(false).is_empty();
+            // 两种 Agent 有一种能用就能启动；默认用 pi。
+            let usable: Vec<&str> = launch::AGENTS.into_iter().filter(|agent| detection.problems(agent, false).is_empty()).collect();
+            match usable.first() {
+                Some(&"pi") => println!("{}", t!("Runs use pi by default; --agent claude uses Claude Code.", "运行默认用 pi；--agent claude 改用 Claude Code。")),
+                Some(_) => println!("{}", t!("pi is not usable here: start runs with --agent claude.", "这里用不了 pi：启动时加 --agent claude。")),
+                None => {}
+            }
+            let ready = !usable.is_empty();
             Ok(if ready { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         Command::Web { port, no_open } => open_web(dir, *port, !no_open),
@@ -738,8 +750,9 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             let code = veriport_core::tty::host(&serde_json::from_str(&job)?)?;
             Ok(ExitCode::from(code.clamp(0, 255) as u8))
         })(),
-        Command::Launch { request, model, subagent_model, role_models, gateway, own_login, permission_mode, max_hours, confirm_contract } => (|| {
+        Command::Launch { request, agent, model, subagent_model, role_models, gateway, own_login, permission_mode, max_hours, confirm_contract } => (|| {
             let config = launch::Config {
+                agent: agent.clone(),
                 request: request.clone(),
                 model: model.clone(),
                 subagent_model: subagent_model.clone(),
@@ -758,7 +771,11 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             if config.permission_mode == "bypassPermissions" {
                 println!("{}", t!("Note: in this run the model can run any command without confirmation.", "注意：这次运行里模型可以不经确认运行任何命令。"));
             } else {
-                println!("{}", t!("This is a trial run: commands are not executed and the workflow stops at the first step. For a real run add --permission-mode bypassPermissions.", "这是试运行：命令不会被执行，流程会停在第一步。正式运行加 --permission-mode bypassPermissions。"));
+                if config.agent == "pi" {
+                    println!("{}", t!("This is a trial run: only veriport's own commands are executed, so the workflow stops early. For a real run add --permission-mode bypassPermissions.", "这是试运行：只执行 veriport 自己的命令，流程会早早停下。正式运行请加 --permission-mode bypassPermissions。"));
+                } else {
+                    println!("{}", t!("This is a trial run: commands are not executed and the workflow stops at the first step. For a real run add --permission-mode bypassPermissions.", "这是试运行：命令不会被执行，流程会停在第一步。正式运行加 --permission-mode bypassPermissions。"));
+                }
             }
             Ok(ExitCode::SUCCESS)
         })(),
@@ -910,6 +927,24 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 
     let project = Project::discover(&cli.dir)?;
+    // 和 `git -C`、`make -C` 一样：命令里的相对路径从 -C 给的目录算起。Agent 常从工作目录用
+    // `veriport -C <项目> shadow ../<项目>-shadow`，按进程的当前目录算会落到工作目录之外。
+    let beside = |path: PathBuf| -> PathBuf {
+        if path.is_absolute() {
+            return path;
+        }
+        let mut out = PathBuf::new();
+        for part in cli.dir.join(path).components() {
+            match part {
+                std::path::Component::ParentDir if matches!(out.components().next_back(), Some(std::path::Component::Normal(_))) => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other),
+            }
+        }
+        if out.as_os_str().is_empty() { PathBuf::from(".") } else { out }
+    };
     // 先认领 hook 留下的角色记号，免得它被后面的命令误用。
     events::current_actor(&project);
     match cli.command {
@@ -997,7 +1032,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             let record = crosscheck::run(crosscheck::Options {
                 root: project.root.clone(),
-                peer,
+                peer: peer.map(&beside),
                 seed,
                 count,
                 only: probe,
@@ -1203,6 +1238,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         },
         Command::Shadow { target } => {
+            let target = beside(target);
             let outcome = shadow::prepare(&project, &target)?;
             if outcome.created {
                 events::record(&project, "shadow", t!("Created the working copy for the shadow implementation", "建立对照实现的工作副本"), target.display().to_string());

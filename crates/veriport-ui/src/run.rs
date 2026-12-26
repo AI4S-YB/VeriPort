@@ -82,7 +82,7 @@ impl Dashboard {
         div().flex().flex_wrap().items_center().gap_x_4().gap_y_2().children(groups.into_iter().map(|(model, roles)| {
             let name = match (model.is_empty(), self.own_login) {
                 (false, _) => mono(model),
-                (true, true) => muted(t!("Claude Code's default", "Claude Code 的默认模型")),
+                (true, true) => muted(tf!("{}'s default", "{} 的默认模型", launch::agent_label(&self.config.agent))),
                 (true, false) => note(t!("not chosen yet", "还没有选"), AMBER),
             };
             div().flex().items_center().gap_1().children(roles.into_iter().map(|role| cast::avatar(role, 24.))).child(div().pl_1().child(name))
@@ -108,6 +108,15 @@ impl Dashboard {
         } else {
             t!("The contract says what is ported and how good it has to be. The run goes on as soon as it is drafted.", "契约写明做什么、做到什么程度。写好后不等你，直接往下做。")
         }));
+        let with_pi = self.config.agent == "pi";
+        let agents = div().flex().flex_col().gap_1().child(segmented(launch::AGENTS.map(|agent| {
+            segment(if agent == "pi" { "agent-pi" } else { "agent-claude" }, launch::agent_label(agent), self.config.agent == agent).on_click(cx.listener(move |this, _, _, cx| this.set_agent(agent, cx)))
+        })))
+        .child(muted(if with_pi {
+            t!("The open-source pi agent. The supervisor and each role run as separate pi processes; watch them on Agent activity.", "开源的 pi。监督者和每个角色各是一个独立的 pi 进程，在「Agent 活动」页看它们做什么。")
+        } else {
+            t!("Claude Code runs in its own terminal, which you can open and type into on Agent activity.", "Claude Code 在它自己的终端里运行，可以在「Agent 活动」页打开并输入。")
+        }));
         let detection = self.detection.clone().unwrap_or_default();
         let problems = if self.detection.is_some() { self.config.problems(&detection) } else { vec![t!("still checking this computer", "正在检查这台电脑").to_string()] };
         let ready = problems.is_empty();
@@ -118,8 +127,12 @@ impl Dashboard {
             .child(self.mode_choice(
                 "perm-edits",
                 "acceptEdits",
-                t!("Ask me each time", "逐条确认"),
-                t!("Review Claude Code’s requests on Agent activity. You can open the terminal there too.", "在「Agent 活动」页确认命令，也能随时打开实时终端。"),
+                if with_pi { t!("Trial run", "试运行") } else { t!("Ask me each time", "逐条确认") },
+                if with_pi {
+                    t!("pi reads and edits files and runs veriport commands. Every other command is refused, so nothing gets built or tested.", "pi 可以读写文件、运行 veriport 命令；其他命令一律拒绝，所以不会构建和测试。")
+                } else {
+                    t!("Review Claude Code’s requests on Agent activity. You can open the terminal there too.", "在「Agent 活动」页确认命令，也能随时打开实时终端。")
+                },
                 MUTED,
                 cx,
             ))
@@ -158,6 +171,7 @@ impl Dashboard {
                     .child(self.models_line().min_w_0())
                     .child(pill("to-models", t!("Change", "更改"), false).on_click(cx.listener(|this, _, _, cx| this.go(Tab::Models, cx)))),
             ))
+            .child(field("Agent", agents))
             .child(field(t!("Mode", "方式"), modes))
             .child(field(t!("Contract", "契约"), approval))
             .child(field(t!("Time limit", "时间上限"), limits))
@@ -176,6 +190,23 @@ impl Dashboard {
             ))
             .children(self.detection.iter().flat_map(Detection::warnings).map(|warning| field("", note(tf!("Note: {warning} (see the Setup page)", "注意：{warning}（见“环境”页）"), AMBER))))
             .children((!self.notice.is_empty()).then(|| field("", div().child(self.notice.clone()))))
+    }
+
+    /// 换一个 Agent 来做。用它自己的登录时，模型的写法两边不一样，所以清掉重选。
+    fn set_agent(&mut self, agent: &'static str, cx: &mut Context<Self>) {
+        if self.config.agent == agent {
+            return;
+        }
+        self.config.agent = agent.to_string();
+        if self.own_login {
+            self.config.model.clear();
+            self.config.subagent_model.clear();
+            self.config.role_models.clear();
+            self.model_input.update(cx, |input, cx| input.set_text("", cx));
+            self.save_connection();
+            self.check_login(cx);
+        }
+        cx.notify();
     }
 
     fn start_run(&mut self, cx: &mut Context<Self>) {
@@ -249,7 +280,7 @@ impl Dashboard {
                 .child(muted(run.elapsed_text()).flex_none());
             if running {
                 top = top.child(self.stop_button(("stop", index), run.clone(), cx));
-            } else if run.session.is_some() {
+            } else if run.resumable() {
                 top = top.child(self.resume_button(run, cx));
             }
             top = top.child(pill(("watch", index), if running { t!("Watch", "看进展") } else { t!("Log", "看记录") }, false).on_click(cx.listener(move |this, _, _, cx| {
@@ -268,12 +299,17 @@ impl Dashboard {
             let mut body = div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(top);
             let started = run.started_at.get(..16).unwrap_or(&run.started_at).replace('T', " ");
             let model = if run.config.model.is_empty() { t!("Default model", "默认模型") } else { &run.config.model };
-            let mode = if run.config.permission_mode == "bypassPermissions" { t!("Automatic", "自动运行") } else { t!("Ask first", "逐条确认") };
+            let agent = launch::agent_label(&run.config.agent);
+            let mode = match (run.config.permission_mode == "bypassPermissions", run.config.agent == "pi") {
+                (true, _) => t!("Automatic", "自动运行"),
+                (false, true) => t!("Trial run", "试运行"),
+                (false, false) => t!("Ask first", "逐条确认"),
+            };
             let cap = run.config.max_hours;
             let limit = if cap > 0.0 { tf!("{cap} h", "{cap} 小时") } else { t!("No limit", "不限时").to_string() };
             body = body.child(muted(tf!(
-                "{started}  ·  Run {attempts}  ·  {model}  ·  {mode}  ·  {limit}",
-                "{started}  ·  第 {attempts} 次运行  ·  {model}  ·  {mode}  ·  {limit}"
+                "{started}  ·  Run {attempts}  ·  {agent}  ·  {model}  ·  {mode}  ·  {limit}",
+                "{started}  ·  第 {attempts} 次运行  ·  {agent}  ·  {model}  ·  {mode}  ·  {limit}"
             )).truncate()).children(self.resume_problem(run));
             // 正在运行的列出最近几步，结束了的只留结论。
             let recent = progress.recent.iter().zip(&progress.who).skip(if running { 0 } else { progress.recent.len() });

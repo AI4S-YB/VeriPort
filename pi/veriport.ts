@@ -1,0 +1,365 @@
+/**
+ * VeriPort for pi (https://pi.dev): the same separation of duties that the Claude Code plugin enforces
+ * with hooks and subagents.
+ *
+ * It does three things:
+ * - asks `veriport guard` before every tool call and blocks what the role may not do;
+ * - gives the main session a `veriport_role` tool that runs a role agent (profiler, spec-writer,
+ *   validator, implementer, triager, perf) in its own pi process, with the role's prompt from `agents/`;
+ * - registers the model source that `veriport launch` passed in, if any.
+ *
+ * `veriport launch --agent pi` loads it; by hand: `pi -e <this file> --skill <plugin>/skills/port`.
+ */
+
+import { spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+const ROLES = ["profiler", "spec-writer", "validator", "implementer", "triager", "perf"];
+const ROLE_TOOL = "veriport_role";
+/** The tools a VeriPort session may use. Everything else stays off, so no call bypasses the guard's view. */
+const BASE_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+
+/**
+ * pi's command tool has no default timeout: one command that never returns (the reference software waiting on
+ * standard input, or looping on a missing file) would hold a role agent until the run's time limit.
+ * A command that gives no timeout of its own gets this one, in seconds.
+ */
+const COMMAND_SECONDS = Number(process.env.VERIPORT_PI_COMMAND_SECONDS) > 0 ? Number(process.env.VERIPORT_PI_COMMAND_SECONDS) : 600;
+const TIMEOUT_NOTE =
+	`A command that gives no \`timeout\` is stopped after ${COMMAND_SECONDS} seconds. ` +
+	"Pass `timeout` (in seconds) to a command that needs longer, such as a build or a benchmark, and never start one that waits for input.";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const pluginDir = process.env.VERIPORT_PLUGIN_DIR || path.resolve(here, "..");
+/** Set in a role agent's process; empty in the main session. */
+const ownRole = (process.env.VERIPORT_ROLE || "").trim();
+
+function veriportProgram(): string {
+	if (process.env.VERIPORT_BIN) return process.env.VERIPORT_BIN;
+	// A downloaded release keeps the program next to the plugin, in bin/.
+	for (const name of ["veriport", "veriport.exe"]) {
+		const bundled = path.join(pluginDir, "bin", name);
+		if (fs.existsSync(bundled)) return bundled;
+	}
+	return "veriport";
+}
+
+/** pi's tool call in the shape `veriport guard` reads (the shape of a Claude Code hook input). */
+function hookInput(toolName: string, input: Record<string, unknown>, cwd: string, event: "PreToolUse" | "PostToolUse") {
+	const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : undefined);
+	let tool = toolName;
+	let fields: Record<string, unknown> = {};
+	switch (toolName) {
+		case "read":
+			[tool, fields] = ["Read", { file_path: text("path") }];
+			break;
+		case "write":
+			[tool, fields] = ["Write", { file_path: text("path") }];
+			break;
+		case "edit":
+			[tool, fields] = ["Edit", { file_path: text("path") }];
+			break;
+		case "bash":
+			[tool, fields] = ["Bash", { command: text("command") }];
+			break;
+		case "powershell":
+			[tool, fields] = ["PowerShell", { command: text("command") }];
+			break;
+		case "grep":
+			[tool, fields] = ["Grep", { path: text("path"), pattern: text("pattern") }];
+			break;
+		case "find":
+		case "ls":
+			[tool, fields] = ["Glob", { path: text("path"), pattern: text("pattern") }];
+			break;
+		case ROLE_TOOL:
+			[tool, fields] = ["Agent", { subagent_type: `veriport:${text("role") ?? ""}`, description: text("description") ?? "" }];
+			break;
+	}
+	return {
+		cwd,
+		tool_name: tool,
+		tool_input: fields,
+		hook_event_name: event,
+		...(ownRole ? { agent_type: `veriport:${ownRole}` } : {}),
+	};
+}
+
+/** Ask `veriport guard`. Exit code 2 means refused, with the reason on stderr. */
+function askGuard(payload: object): string | undefined {
+	const result = spawnSync(veriportProgram(), ["guard"], { input: JSON.stringify(payload), encoding: "utf8", timeout: 30_000 });
+	if (result.error) {
+		// Fail closed: without the guard nothing checks who may read or write what.
+		return `veriport: the guard could not be run (${result.error.message}); install veriport or set VERIPORT_BIN`;
+	}
+	if (result.status === 2) return (result.stderr || "").trim() || "veriport: refused by the guard";
+	return undefined;
+}
+
+function rolePrompt(role: string): string {
+	const text = fs.readFileSync(path.join(pluginDir, "agents", `${role}.md`), "utf8");
+	// Drop the frontmatter: it is for Claude Code's agent loader.
+	const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(text);
+	const body = match ? text.slice(match[0].length) : text;
+	return `${body.trimEnd()}\n\n## Commands in this session\n\n${TIMEOUT_NOTE}\n`;
+}
+
+/** The command that starts another pi like this one. */
+function piInvocation(args: string[]): { command: string; args: string[] } {
+	const script = process.argv[1];
+	if (script && !script.startsWith("/$bunfs/root/") && fs.existsSync(script)) {
+		return { command: process.execPath, args: [script, ...args] };
+	}
+	if (!/^(node|bun)(\.exe)?$/.test(path.basename(process.execPath).toLowerCase())) {
+		return { command: process.execPath, args };
+	}
+	return { command: "pi", args };
+}
+
+function clip(text: string, limit: number): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	return flat.length <= limit ? flat : `${flat.slice(0, limit)}…`;
+}
+
+/** The start of a long text, with a note of how much was left out. */
+function cut(text: string, limit: number): string {
+	return text.length <= limit ? text : `${text.slice(0, limit)}\n… ${text.length - limit} more characters`;
+}
+
+/** One line saying what a tool call does, for the progress display. */
+function callLine(toolName: string, args: Record<string, unknown>): string {
+	const first = ["command", "path", "pattern"].map((key) => args?.[key]).find((value) => typeof value === "string") as string | undefined;
+	return first ? `${toolName}: ${clip(first, 160)}` : toolName;
+}
+
+/** A command that runs veriport and nothing else: the only kind a trial run executes. */
+function plainVeriport(command: string): boolean {
+	return /^\s*veriport(\.exe)?(\s|$)/.test(command) && !/[;&|<>`$()\n\r]/.test(command);
+}
+
+/** The models of this run, as `veriport launch` lists them (a JSON array). */
+function modelIds(): string[] {
+	try {
+		const parsed = JSON.parse(process.env.VERIPORT_PI_MODELS || "[]");
+		return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string" && id.trim()) : [];
+	} catch {
+		return [];
+	}
+}
+
+function roleModels(): Record<string, string> {
+	try {
+		const parsed = JSON.parse(process.env.VERIPORT_PI_ROLE_MODELS || "{}");
+		return parsed && typeof parsed === "object" ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
+export default function (pi: ExtensionAPI) {
+	// ── Model source ──
+	const baseUrl = (process.env.VERIPORT_PI_BASE_URL || "").trim();
+	if (baseUrl) {
+		const ids = modelIds();
+		pi.registerProvider("veriport", {
+			name: "VeriPort model source",
+			baseUrl,
+			apiKey: "$VERIPORT_PI_API_KEY",
+			api: process.env.VERIPORT_PI_API || "anthropic-messages",
+			authHeader: process.env.VERIPORT_PI_AUTH !== "api-key",
+			models: ids.map((id) => ({
+				type: "chat",
+				id,
+				name: id,
+				reasoning: false,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 200_000,
+				maxTokens: 16_384,
+			})),
+		} as never);
+	}
+
+	// ── Guard ──
+	const noCommands = process.env.VERIPORT_PI_NO_COMMANDS === "1";
+	pi.on("tool_call", async (event, ctx) => {
+		const name = event.toolName;
+		if (![...BASE_TOOLS, "powershell", ROLE_TOOL].includes(name)) {
+			return { block: true, reason: `veriport: the tool ${name} is not part of a VeriPort session` };
+		}
+		if (noCommands && (name === "bash" || name === "powershell") && !plainVeriport(String((event.input as any)?.command ?? ""))) {
+			return {
+				block: true,
+				reason:
+					"veriport: this is a trial run. Only plain veriport commands are run, one per call: no cd, pipes, redirection, `;` or other programs (use `veriport -C <dir> ...` instead of cd). " +
+					"Go as far as that allows, say which commands were skipped, and end your turn; a real run goes further.",
+			};
+		}
+		// The role tool asks the guard itself, with the project directory as the place of the call.
+		if (name === ROLE_TOOL) return undefined;
+		const reason = askGuard(hookInput(name, event.input as Record<string, unknown>, ctx.cwd, "PreToolUse"));
+		if (reason) return { block: true, reason };
+		const input = event.input as Record<string, unknown>;
+		if ((name === "bash" || name === "powershell") && input.timeout === undefined) input.timeout = COMMAND_SECONDS;
+		return undefined;
+	});
+
+	if (ownRole) return;
+
+	pi.on("before_agent_start", async (event) => ({ systemPrompt: `${event.systemPrompt}\n\n${TIMEOUT_NOTE}` }));
+
+	// ── Role agents (main session only: a role agent does not delegate further) ──
+	pi.registerTool({
+		name: ROLE_TOOL,
+		label: "VeriPort role agent",
+		description:
+			"Run one VeriPort role agent in its own process and return its final report. " +
+			`Roles: ${ROLES.join(", ")}. ` +
+			"This is how the workflow's instruction \"Call `veriport:<role>`\" is carried out: pass the role and the full task. " +
+			"The role agent sees none of this conversation and starts in the project directory given as cwd, so the task must stand on its own (milestone or finding id, what to deliver). " +
+			"To run two role agents at the same time, issue both calls in one response.",
+		parameters: Type.Object({
+			role: Type.String({ description: `One of: ${ROLES.join(", ")}` }),
+			description: Type.String({ description: "A few words for the event log, e.g. \"Implement milestone m1\"" }),
+			task: Type.String({ description: "The complete task for the role agent" }),
+			cwd: Type.String({
+				description: "The project directory the role agent works in: the one that contains veriport/ (for a second implementer, the shadow copy). Absolute path.",
+			}),
+		}),
+		async execute(_toolCallId, params, signal, onUpdate, ctx) {
+			const role = params.role.replace(/^veriport:/, "").trim();
+			if (!ROLES.includes(role)) {
+				throw new Error(`There is no role "${params.role}". The roles are: ${ROLES.join(", ")}.`);
+			}
+			const cwd = path.resolve(ctx.cwd, params.cwd);
+			if (!fs.existsSync(path.join(cwd, "veriport", "guard.json"))) {
+				throw new Error(`${cwd} is not a VeriPort project (no veriport/guard.json). Pass the project directory as cwd; create it first with veriport init.`);
+			}
+			// The guard records the delegation in this project's event log; refused means the role may not be called now.
+			const refused = askGuard(hookInput(ROLE_TOOL, params as Record<string, unknown>, cwd, "PreToolUse"));
+			if (refused) throw new Error(refused);
+			const promptDir = fs.mkdtempSync(path.join(os.tmpdir(), "veriport-role-"));
+			const promptFile = path.join(promptDir, `${role}.md`);
+			fs.writeFileSync(promptFile, rolePrompt(role), { mode: 0o600 });
+
+			const args = ["--mode", "json", "-p", "--no-extensions", "--extension", fileURLToPath(import.meta.url)];
+			args.push("--no-skills", "--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve");
+			args.push("--tools", BASE_TOOLS.join(","));
+			if (process.env.VERIPORT_PI_SESSION_DIR) args.push("--session-dir", process.env.VERIPORT_PI_SESSION_DIR);
+			else args.push("--no-session");
+			const model = roleModels()[role] || process.env.VERIPORT_PI_MODEL || "";
+			if (model) {
+				if (baseUrl) args.push("--provider", "veriport");
+				args.push("--model", model);
+			}
+			args.push("--append-system-prompt", promptFile, `Task: ${params.task}`);
+
+			let report = "";
+			let failure = "";
+			let turns = 0;
+			let calls = 0;
+			let stderr = "";
+			const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+			try {
+				const invocation = piInvocation(args);
+				const exitCode = await new Promise<number>((resolve) => {
+					const child = spawn(invocation.command, invocation.args, {
+						cwd,
+						env: { ...process.env, VERIPORT_ROLE: role, VERIPORT_PLUGIN_DIR: pluginDir },
+						stdio: ["ignore", "pipe", "pipe"],
+					});
+					let buffer = "";
+					const onLine = (line: string) => {
+						if (!line.trim()) return;
+						let event: any;
+						try {
+							event = JSON.parse(line);
+						} catch {
+							return;
+						}
+						// Each step of the role agent goes into the supervisor's event stream, so that `veriport runs`,
+						// the desktop app and the web page can show what every role is doing from one file.
+						const tell = (details: Record<string, unknown>) =>
+							onUpdate?.({ content: [{ type: "text", text: String(details.call ?? "") }], details: { role, at: Date.now(), ...details } });
+						if (event.type === "tool_execution_start") {
+							calls += 1;
+							const input = event.args ?? {};
+							const kept: Record<string, string> = {};
+							for (const key of ["command", "path", "pattern"]) {
+								if (typeof input[key] === "string") kept[key] = cut(input[key], 4000);
+							}
+							tell({ kind: "call", id: event.toolCallId, tool: event.toolName, args: kept, call: callLine(event.toolName, input), calls });
+						} else if (event.type === "tool_execution_end") {
+							const text = (event.result?.content ?? [])
+								.filter((part: any) => part.type === "text")
+								.map((part: any) => part.text)
+								.join("\n");
+							tell({ kind: "result", id: event.toolCallId, tool: event.toolName, isError: event.isError === true, text: cut(text, 6000) });
+						} else if (event.type === "message_end" && event.message?.role === "assistant") {
+							turns += 1;
+							const message = event.message;
+							const text = (message.content ?? [])
+								.filter((part: any) => part.type === "text")
+								.map((part: any) => part.text)
+								.join("\n")
+								.trim();
+							if (text) report = text;
+							if (text) tell({ kind: "say", text: cut(text, 6000), model: message.model });
+							if (message.errorMessage) failure = message.errorMessage;
+							const used = message.usage;
+							if (used) {
+								usage.input += used.input || 0;
+								usage.output += used.output || 0;
+								usage.cacheRead += used.cacheRead || 0;
+								usage.cacheWrite += used.cacheWrite || 0;
+								usage.cost += used.cost?.total || 0;
+							}
+						}
+					};
+					child.stdout.on("data", (data) => {
+						buffer += data.toString();
+						const lines = buffer.split("\n");
+						buffer = lines.pop() ?? "";
+						for (const line of lines) onLine(line);
+					});
+					child.stderr.on("data", (data) => {
+						stderr = (stderr + data.toString()).slice(-4000);
+					});
+					child.on("close", (code) => {
+						if (buffer.trim()) onLine(buffer);
+						resolve(code ?? 0);
+					});
+					child.on("error", (error) => {
+						stderr += String(error);
+						resolve(1);
+					});
+					if (signal) {
+						const stop = () => {
+							child.kill("SIGTERM");
+							setTimeout(() => child.kill("SIGKILL"), 5000).unref();
+						};
+						if (signal.aborted) stop();
+						else signal.addEventListener("abort", stop, { once: true });
+					}
+				});
+				if (signal?.aborted) throw new Error(`The ${role} agent was stopped.`);
+				if (exitCode !== 0 || (!report && failure)) {
+					throw new Error(`The ${role} agent failed (exit code ${exitCode}). ${failure || clip(stderr, 800) || "No output."}`);
+				}
+				return {
+					content: [{ type: "text", text: report || "(the role agent finished without a report)" }],
+					details: { role, turns, calls, usage },
+				};
+			} finally {
+				fs.rmSync(promptDir, { recursive: true, force: true });
+				// The guard records the role's return in the project's event log.
+				askGuard(hookInput(ROLE_TOOL, params as Record<string, unknown>, cwd, "PostToolUse"));
+			}
+		},
+	});
+}

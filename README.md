@@ -140,7 +140,7 @@ Each of those ends in a decision for the researcher: `veriport decide R0001 --de
 
 Setting up for a first real run, step by step: **[Getting started](docs/getting-started.md)**. On macOS, download the archive from [Releases](https://github.com/AI4S-YB/VeriPort/releases), open `VeriPort.app` and follow its Setup tab: the command line is only needed to prepare the holdout data. On Linux, and on Windows with WSL, download the Linux archive and run `start-web.sh` in it: the same pages open in your browser. The command-line version, in short:
 
-Requires Rust 1.100 or later and [Claude Code](https://claude.com/claude-code).
+Requires Rust 1.100 or later and an agent to do the work: [pi](https://pi.dev), the open-source agent that `veriport launch` drives by default, or [Claude Code](https://claude.com/claude-code), which the desktop app uses and `--agent claude` selects. See [Running VeriPort with pi](docs/pi.md).
 
 ```bash
 git clone https://github.com/AI4S-YB/VeriPort.git && cd VeriPort
@@ -170,12 +170,12 @@ claude --plugin-dir .
 or headless, in the background, with any model your gateway serves:
 
 ```bash
-veriport doctor                                   # checks Claude Code, the plugin and the model gateway
+veriport doctor                                   # checks pi, Claude Code, the plugin and the model gateway
 veriport -C ~/ports launch --request "rewrite fastx_trimmer in Rust" --model <model> --permission-mode bypassPermissions
 veriport -C ~/ports runs                          # what each role is doing right now
 ```
 
-`bypassPermissions` lets the model run commands without asking, which a port needs in order to build and run the reference software. Use it only in a directory and on a machine you are willing to hand over.
+`veriport launch` drives pi by default; add `--agent claude` to use Claude Code. `bypassPermissions` lets the model run commands without asking, which a port needs in order to build and run the reference software. Use it only in a directory and on a machine you are willing to hand over.
 
 Watch it, and read the result:
 
@@ -223,7 +223,7 @@ The app is in English or Chinese: switch with the button at the top right, and i
 | Command | Purpose |
 |---|---|
 | `veriport init --request "…"` | Create a project from the built-in template |
-| `veriport doctor` | Detect Claude Code, the plugin, the model gateway and its models |
+| `veriport doctor` | Detect pi, Claude Code, the plugin, the model gateway and its models |
 | `veriport web` | Open VeriPort in the browser. Denied to every agent |
 | `veriport launch` / `runs` / `runs stop <id>` | Start a headless port in the background; list runs and what they are doing; stop one |
 | `veriport worth` / `worth set …` | The first gate: is the rewrite worth doing. The profiler records facts with sources; the tool derives the conclusion |
@@ -258,6 +258,7 @@ The app is in English or Chinese: switch with the button at the top right, and i
 | `template/` | The starting repository of every port, embedded in the binary at build time |
 | `template/vendor/veriport-trace` | A zero-dependency crate the port uses to report stage counts |
 | `agents/`, `skills/`, `hooks/`, `.claude-plugin/` | The Claude Code plugin: one entry skill, six role agents, the guard hook |
+| `pi/` | The same guard and role agents for [pi](docs/pi.md): one extension and a note for the supervisor |
 | `examples/readstats` | A complete small example with a replayable `demo.sh` |
 | `docs/` | Getting started, the detailed guide and screenshots |
 

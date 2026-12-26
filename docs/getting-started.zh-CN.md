@@ -158,6 +158,8 @@ veriport --version
 
 ## 2. 配置 Claude Code
 
+> `veriport launch` 默认用 [pi](https://pi.dev)，用 pi 不需要这一节：看**[用 pi 运行 VeriPort](pi.zh-CN.md)**，然后直接到第 3 步。这一节讲的是 Claude Code：桌面界面和网页用它，命令行加 `--agent claude` 选它。
+
 VeriPort 不替代 Claude Code：一次移植就是一个加载了 VeriPort 插件的 Claude Code 会话。这一步要确认三件事：Claude Code 能用，模型能用，插件能被找到。
 
 ### 2.1 选一种连接模型的方式
@@ -195,9 +197,10 @@ claude -p "say ok"
 veriport doctor
 ```
 
-四项都打勾就可以往下走：
+`pi` 和 `Claude Code` 有一项打勾（有一种 Agent 就够），其余三项都打勾，就可以往下走：
 
 ```
+✓ pi           1.4.0  /opt/homebrew/bin/pi
 ✓ Claude Code  2.1.353 (Claude Code)  ~/.local/bin/claude
 ✓ veriport     veriport 0.3.0  ~/.cargo/bin/veriport
 ✓ plugin dir   ~/src/VeriPort
@@ -278,9 +281,9 @@ mkdir -p ~/ports
 veriport -C ~/ports launch --request "用 Rust 重写 fastx_trimmer" --model <模型名>
 ```
 
-用自己的登录时，把 `--model <模型名>` 换成 `--own-login`。
+用自己的登录时，把 `--model <模型名>` 换成 `--own-login`。这些命令用的是 pi；加 `--agent claude` 改用 Claude Code。
 
-默认是**试运行**：模型能读写文件，但命令不会被执行，流程会停在第一步。它只用来确认模型、网关和插件都通，一两分钟就结束。
+默认是**试运行**：模型能读写文件，但命令不会被执行（用 pi 时只执行 `veriport` 自己的命令），流程会早早停下。它只用来确认模型、网关和插件都通，一两分钟就结束。
 
 ### 5.2 正式运行
 

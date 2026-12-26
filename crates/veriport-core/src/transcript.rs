@@ -149,6 +149,9 @@ impl Follower {
     }
 
     fn read_entries(&mut self, value: &Value, out: &mut Vec<Entry>) {
+        if self.read_pi(value, out) {
+            return;
+        }
         let who = match (self.role, value.get("parent_tool_use_id").and_then(Value::as_str)) {
             (Some(role), _) => role.to_string(),
             (None, None) => "main".to_string(),
@@ -251,6 +254,180 @@ impl Follower {
             _ => {}
         }
     }
+}
+
+/// pi 的 JSON 输出（`pi --mode json`）。角色 Agent 的每一步由 `veriport_role` 工具转述，
+/// 写在 `tool_execution_update` 的 `partialResult.details` 里，所以一份记录就有全部角色的活动。
+impl Follower {
+    /// 是 pi 的事件就处理并返回真。
+    fn read_pi(&mut self, value: &Value, out: &mut Vec<Entry>) -> bool {
+        let kind = value.get("type").and_then(Value::as_str).unwrap_or_default();
+        if !matches!(kind, "session" | "message_end" | "tool_execution_start" | "tool_execution_update" | "tool_execution_end" | "agent_end") {
+            // pi 的其他事件（回合开始之类）不显示，也不交给 Claude Code 那一套去认。
+            return matches!(kind, "agent_start" | "agent_settled" | "turn_start" | "turn_end" | "message_start" | "message_update");
+        }
+        let text_of = |content: Option<&Value>| -> String {
+            content.and_then(Value::as_array).into_iter().flatten().filter_map(|part| part.get("text")?.as_str()).collect::<Vec<_>>().join("\n")
+        };
+        let file = self.log.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match kind {
+            "session" => {
+                if let Some(time) = clock(value) {
+                    self.timestamp = time.timestamp_micros();
+                }
+                self.pi_push(out, Kind::Note, "", t!("Session started: pi", "会话开始：pi").to_string(), 1, None);
+            }
+            "message_end" => {
+                let message = &value["message"];
+                if message.get("role").and_then(Value::as_str) != Some("assistant") {
+                    return true;
+                }
+                self.pi_clock(message.get("timestamp").and_then(Value::as_i64));
+                self.pi_model("main", message.get("model").and_then(Value::as_str).unwrap_or_default(), out);
+                let said = text_of(message.get("content"));
+                if !said.trim().is_empty() {
+                    self.pi_push(out, Kind::Say, "main", said, SAY_LINES, None);
+                }
+                if let Some(error) = message.get("errorMessage").and_then(Value::as_str) {
+                    self.pi_push(out, Kind::Failure, "main", tf!("model error: {error}", "模型出错：{error}"), OUTPUT_LINES, None);
+                }
+            }
+            "tool_execution_start" => {
+                let name = value.get("toolName").and_then(Value::as_str).unwrap_or_default();
+                let id = value.get("toolCallId").and_then(Value::as_str).unwrap_or_default();
+                let (text, summary) = pi_call(name, &value["args"]);
+                self.pi_push(out, Kind::Call, "main", text, OUTPUT_LINES, Some((pi_tool(name), summary, (file, id.to_string()))));
+            }
+            "tool_execution_end" => {
+                let name = value.get("toolName").and_then(Value::as_str).unwrap_or_default();
+                let id = value.get("toolCallId").and_then(Value::as_str).unwrap_or_default();
+                let text = text_of(value.pointer("/result/content"));
+                let failed = value.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                let summary = pi_summary(&text);
+                self.pi_push(out, pi_outcome(failed, &text), "main", text, OUTPUT_LINES, Some((pi_tool(name), summary, (file, id.to_string()))));
+            }
+            "tool_execution_update" => {
+                let details = &value["partialResult"]["details"];
+                let Some(role) = details.get("role").and_then(Value::as_str) else { return true };
+                self.pi_clock(details.get("at").and_then(Value::as_i64));
+                let field = |key: &str| details.get(key).and_then(Value::as_str).unwrap_or_default();
+                let key = (file, format!("{role}:{}", field("id")));
+                match details.get("kind").and_then(Value::as_str) {
+                    Some("say") => {
+                        self.pi_model(role, field("model"), out);
+                        self.pi_push(out, Kind::Say, role, field("text").to_string(), SAY_LINES, None);
+                    }
+                    Some("result") => {
+                        let failed = details.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                        let (text, summary) = (field("text").to_string(), pi_summary(field("text")));
+                        self.pi_push(out, pi_outcome(failed, &text), role, text, OUTPUT_LINES, Some((pi_tool(field("tool")), summary, key)));
+                    }
+                    Some("call") => {
+                        let (text, summary) = pi_call(field("tool"), &details["args"]);
+                        self.pi_push(out, Kind::Call, role, text, OUTPUT_LINES, Some((pi_tool(field("tool")), summary, key)));
+                    }
+                    // 早先的扩展只转述“工具: 参数”一行。
+                    _ => self.pi_push(out, Kind::Call, role, field("call").to_string(), OUTPUT_LINES, None),
+                }
+            }
+            _ => {
+                let replies: Vec<&Value> = value.get("messages").and_then(Value::as_array).into_iter().flatten()
+                    .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant")).collect();
+                let last = replies.last();
+                let failed = last.is_some_and(|message| matches!(message.get("stopReason").and_then(Value::as_str), Some("error" | "aborted")));
+                let what = if failed { t!("Ended with an error", "出错结束") } else { t!("Finished", "结束") };
+                let turns = replies.len();
+                self.pi_push(out, if failed { Kind::Failure } else { Kind::Note }, "", tf!("{what}: {turns} turns", "{what}：{turns} 个回合"), 1, None);
+                if let Some(error) = last.filter(|_| failed).and_then(|message| message.get("errorMessage")?.as_str()) {
+                    self.pi_push(out, Kind::Failure, "", error.to_string(), OUTPUT_LINES, None);
+                }
+            }
+        }
+        true
+    }
+
+    /// pi 的时间是毫秒；没有带时间的事件沿用上一条的。
+    fn pi_clock(&mut self, millis: Option<i64>) {
+        if let Some(millis) = millis.filter(|millis| *millis > 0) {
+            self.timestamp = millis * 1000;
+        }
+    }
+
+    /// 每个角色第一次出现时说明用的是哪个模型，换了再说一次；监督者第一次不说。
+    fn pi_model(&mut self, who: &str, model: &str, out: &mut Vec<Entry>) {
+        let known = self.models.get(who).map(String::as_str);
+        if model.is_empty() || known == Some(model) {
+            return;
+        }
+        if known.is_some() || who != "main" {
+            self.pi_push(out, Kind::Note, who, tf!("model {model}", "模型 {model}"), 1, None);
+        }
+        self.models.insert(who.to_string(), model.to_string());
+    }
+
+    fn pi_push(&mut self, out: &mut Vec<Entry>, kind: Kind, who: &str, text: String, limit: usize, call: Option<(&str, String, (String, String))>) {
+        let mut entry = Entry::note(kind, strip_ansi(&text).trim_matches('\n').to_string());
+        entry.who = who.to_string();
+        entry.timestamp = self.timestamp;
+        entry.at = chrono::DateTime::from_timestamp_micros(self.timestamp)
+            .filter(|_| self.timestamp > 0)
+            .map(|time| time.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+            .unwrap_or_default();
+        entry.limit = limit;
+        if let Some((tool, summary, key)) = call {
+            entry.tool = tool.to_string();
+            entry.summary = summary;
+            entry.key = (!key.1.is_empty() && !key.1.ends_with(':')).then_some(key);
+        }
+        out.push(entry);
+    }
+}
+
+/// 界面按 Claude Code 的工具名分类显示，pi 的工具换成对应的名字。
+fn pi_tool(name: &str) -> &str {
+    match name {
+        "read" => "Read",
+        "write" => "Write",
+        "edit" => "Edit",
+        "bash" => "Bash",
+        "powershell" => "PowerShell",
+        "grep" => "Grep",
+        "find" | "ls" => "Glob",
+        "veriport_role" => "Agent",
+        other => other,
+    }
+}
+
+/// 一次调用写成终端里的样子，以及一行摘要。
+fn pi_call(name: &str, args: &Value) -> (String, String) {
+    let field = |key: &str| args.get(key).and_then(Value::as_str);
+    if let Some(command) = field("command") {
+        return (format!("$ {command}"), command.to_string());
+    }
+    if let (Some(role), "veriport_role") = (field("role"), name) {
+        let who = crate::events::actor_label(role);
+        let head = tf!("→ {who}  {}", "→ 交给{who}：{}", field("description").unwrap_or_default());
+        return (format!("{head}\n{}", field("task").unwrap_or_default()), head);
+    }
+    let detail = ["path", "pattern"].iter().find_map(|key| field(key)).unwrap_or_default();
+    (format!("{name} {detail}"), detail.to_string())
+}
+
+fn pi_outcome(failed: bool, text: &str) -> Kind {
+    match (failed, text.starts_with("veriport")) {
+        (false, _) => Kind::Output,
+        // 防护拦下的调用和普通的失败分开。
+        (true, true) => Kind::Denied,
+        (true, false) => Kind::Failure,
+    }
+}
+
+fn pi_summary(text: &str) -> String {
+    let first = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
+    if first.starts_with(['{', '[']) || first.len() > 240 {
+        return tf!("{} lines of output", "输出 {} 行", text.lines().count());
+    }
+    first.to_string()
 }
 
 /// 从结构化结果中提取文件行数、匹配数等。保留原文给展开视图，避免把 JSON 当作摘要。
@@ -392,4 +569,54 @@ mod tests {
         follower.read(&said, &mut lines);
         assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["model b/code", "hi", "hi"]);
     }
+    #[test]
+    fn a_pi_run_shows_the_supervisor_and_every_role_from_one_log() {
+        crate::lang::set_for_thread(crate::lang::Lang::En);
+        let mut follower = Follower::new(Path::new("run.jsonl"));
+        let mut entries = Vec::new();
+        let update = |details: Value| serde_json::json!({"type":"tool_execution_update","toolCallId":"c1","toolName":"veriport_role","args":{},"partialResult":{"content":[],"details":details}});
+        for value in [
+            serde_json::json!({"type":"session","version":3,"id":"s1","timestamp":"2026-12-26T03:47:42.384Z","cwd":"/w"}),
+            serde_json::json!({"type":"turn_start"}),
+            serde_json::json!({"type":"message_end","message":{"role":"assistant","model":"d/flash","timestamp":1798256862411i64,
+                "content":[{"type":"text","text":"Profiling first."},{"type":"toolCall","id":"c1","name":"veriport_role","arguments":{}}]}}),
+            serde_json::json!({"type":"tool_execution_start","toolCallId":"c1","toolName":"veriport_role",
+                "args":{"role":"profiler","description":"Profile it","task":"Read the script.","cwd":"/w/p"}}),
+            update(serde_json::json!({"role":"profiler","at":1798256870000i64,"kind":"call","id":"k1","tool":"bash","args":{"command":"wc -l x"},"call":"bash: wc -l x","calls":1})),
+            update(serde_json::json!({"role":"profiler","at":1798256871000i64,"kind":"result","id":"k1","tool":"bash","isError":false,"text":"12 x\n"})),
+            update(serde_json::json!({"role":"profiler","at":1798256872000i64,"kind":"call","id":"k2","tool":"read","args":{"path":"holdout/a"},"call":"read: holdout/a","calls":2})),
+            update(serde_json::json!({"role":"profiler","at":1798256873000i64,"kind":"result","id":"k2","tool":"read","isError":true,"text":"veriport: holdout data is not visible"})),
+            update(serde_json::json!({"role":"profiler","at":1798256874000i64,"kind":"say","text":"Done.","model":"d/flash"})),
+            // 早先的扩展只转述一行。
+            update(serde_json::json!({"role":"profiler","call":"bash: ls","calls":3})),
+            serde_json::json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"veriport_role","result":{"content":[{"type":"text","text":"Report: 12 lines."}]},"isError":false}),
+            serde_json::json!({"type":"agent_end","messages":[{"role":"user"},{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"All done."}]}]}),
+        ] {
+            follower.read_entries(&value, &mut entries);
+        }
+        let seen: Vec<(Kind, &str, &str, &str)> = entries.iter().map(|entry| (entry.kind, entry.who.as_str(), entry.tool.as_str(), entry.text.lines().next().unwrap_or_default())).collect();
+        assert_eq!(seen, [
+            (Kind::Note, "", "", "Session started: pi"),
+            (Kind::Say, "main", "", "Profiling first."),
+            (Kind::Call, "main", "Agent", "→ profiler  Profile it"),
+            (Kind::Call, "profiler", "Bash", "$ wc -l x"),
+            (Kind::Output, "profiler", "Bash", "12 x"),
+            (Kind::Call, "profiler", "Read", "read holdout/a"),
+            (Kind::Denied, "profiler", "Read", "veriport: holdout data is not visible"),
+            (Kind::Note, "profiler", "", "model d/flash"),
+            (Kind::Say, "profiler", "", "Done."),
+            (Kind::Call, "profiler", "", "bash: ls"),
+            (Kind::Output, "main", "Agent", "Report: 12 lines."),
+            (Kind::Note, "", "", "Finished: 1 turns"),
+        ]);
+        // 调用和它的结果按编号配成一对；不同角色的编号互不相干。
+        assert_eq!(entries[3].key, entries[4].key);
+        assert_eq!(entries[2].key, entries[10].key);
+        assert_ne!(entries[3].key, entries[5].key);
+        assert!(entries[9].key.is_none());
+        // 派工的那一条带着交给角色的任务；时间取自事件。
+        assert!(entries[2].text.contains("Read the script."));
+        assert!(entries[3].timestamp > entries[1].timestamp && !entries[3].at.is_empty());
+    }
+
 }

@@ -429,6 +429,21 @@ fn clip(text: &str, limit: usize) -> String {
     }
 }
 
+/// 会话的当前目录是工作目录、项目在它下面一层时，这次调用针对的项目。
+///
+/// 不这样找，从工作目录发出的命令（`cd 项目 && veriport …`、`veriport -C 项目 …`）一条规则都对不上，
+/// 也不会记进项目的事件日志。pi 的每条命令都从会话目录出发，这是它的常态；Claude Code 进项目之前也是这样。
+/// 命令里点了名的项目优先（名字最长的先比，`x-rs-shadow` 不会被当成 `x-rs`），都没点名时取名字排在最前的。
+fn nested_root(cwd: &Path, text: &str) -> Option<PathBuf> {
+    let mut found: Vec<PathBuf> =
+        std::fs::read_dir(cwd).ok()?.flatten().map(|entry| entry.path()).filter(|dir| dir.join(crate::project::GUARD).is_file()).collect();
+    found.sort();
+    let name = |dir: &PathBuf| dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut named: Vec<&PathBuf> = found.iter().filter(|dir| text.contains(&name(dir))).collect();
+    named.sort_by_key(|dir| std::cmp::Reverse(name(dir).len()));
+    named.first().map(|dir| (*dir).clone()).or_else(|| found.first().cloned())
+}
+
 pub fn inspect_hook(input: &HookInput) -> HookReport {
     let cwd = canon_lossy(Path::new(&input.cwd));
     let arg = |key: &str| input.tool_input.get(key).and_then(|v| v.as_str());
@@ -445,7 +460,11 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
 
     // 以被操作的文件所在项目为准；其他调用没有目标文件，以当前目录为准。
     let anchor = target.as_deref().unwrap_or(&cwd);
-    let root = Project::find_root(anchor);
+    let root = Project::find_root(anchor).or_else(|| match tool {
+        "Bash" | "PowerShell" => nested_root(&cwd, arg("command").unwrap_or("")),
+        "Task" | "Agent" => nested_root(&cwd, arg("description").unwrap_or("")),
+        _ => None,
+    });
     let mut report = HookReport {
         decision: Decision::Allow,
         root: root.clone(),

@@ -401,3 +401,51 @@ fn the_worth_assessment_is_locked_with_the_contract() {
     fs::write(&path, text).unwrap();
     assert!(lock::check(&p).unwrap().modified.contains(&worth::FILE.to_string()));
 }
+
+#[test]
+fn commands_issued_from_the_working_directory_are_checked_against_the_project_below_it() {
+    // pi 的每条命令都从会话目录（工作目录）出发；项目在它下面一层。
+    let work = std::env::temp_dir().join(format!("veriport-test-{}-nested", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    for name in ["tool-rs", "tool-rs-shadow"] {
+        fs::create_dir_all(work.join(name)).unwrap();
+        template::init(&work.join(name), "rewrite tool in Rust").unwrap();
+    }
+    let from_work = |agent: Option<&str>, tool: &str, input: serde_json::Value| {
+        inspect_hook(&HookInput {
+            cwd: work.to_string_lossy().into_owned(),
+            tool_name: tool.to_string(),
+            tool_input: input,
+            agent_type: agent.map(str::to_string),
+            hook_event_name: Some("PreToolUse".to_string()),
+        })
+    };
+    let command = |text: &str| serde_json::json!({ "command": text });
+    let ends_with = |report: &veriport_core::guard::HookReport, name: &str| report.root.as_ref().is_some_and(|root| root.ends_with(name));
+
+    // 只有研究者能做的事，从工作目录发出来一样拦下，并记在那个项目名下。
+    let report = from_work(None, "Bash", command("cd tool-rs && veriport decide W --decision proceed --by me"));
+    assert!(denied(report.decision.clone()));
+    assert!(ends_with(&report, "tool-rs"));
+    let report = from_work(None, "Bash", command("veriport -C tool-rs-shadow relock --by me"));
+    assert!(denied(report.decision.clone()));
+    assert!(ends_with(&report, "tool-rs-shadow"));
+    // 没点名时算在第一个项目名下；普通命令照常放行。
+    let report = from_work(None, "Bash", command("veriport --version"));
+    assert!(!denied(report.decision.clone()));
+    assert!(ends_with(&report, "tool-rs"));
+    // 调度角色也记进项目的事件日志。
+    let report = from_work(None, "Agent", serde_json::json!({ "subagent_type": "veriport:profiler", "description": "Profile tool" }));
+    assert!(ends_with(&report, "tool-rs"));
+    // 工作目录下面没有项目时，和以前一样不属于任何项目。
+    let empty = work.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let report = inspect_hook(&HookInput {
+        cwd: empty.to_string_lossy().into_owned(),
+        tool_name: "Bash".to_string(),
+        tool_input: command("veriport relock --by me"),
+        agent_type: None,
+        hook_event_name: None,
+    });
+    assert!(report.root.is_none() && !denied(report.decision));
+}

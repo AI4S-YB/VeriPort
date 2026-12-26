@@ -140,7 +140,7 @@ flowchart LR
 
 第一次真实运行的完整准备步骤见 **[上手文档](docs/getting-started.zh-CN.md)**。macOS 上从 [Releases](https://github.com/AI4S-YB/VeriPort/releases) 下载压缩包，打开 `VeriPort.app`，按“环境”页做就行，只有准备留出数据时要用终端。Linux 和 Windows 的 WSL 上下载 Linux 的压缩包，运行里面的 `start-web.sh`，同样的界面会在浏览器里打开。命令行的简要版：
 
-需要 Rust 1.100 及以上和 [Claude Code](https://claude.com/claude-code)。
+需要 Rust 1.100 及以上，以及一个干活的 Agent：[pi](https://pi.dev)（开源，`veriport launch` 默认用它），或 [Claude Code](https://claude.com/claude-code)（桌面界面用它，命令行加 `--agent claude` 选它）。见[用 pi 运行 VeriPort](docs/pi.zh-CN.md)。
 
 ```bash
 git clone https://github.com/AI4S-YB/VeriPort.git && cd VeriPort
@@ -170,12 +170,12 @@ claude --plugin-dir .
 或者无头地在后台运行，用模型网关上的任何模型：
 
 ```bash
-veriport doctor                                   # 检测 Claude Code、插件和模型网关
+veriport doctor                                   # 检测 pi、Claude Code、插件和模型网关
 veriport -C ~/ports launch --request "用 Rust 重写 fastx_trimmer" --model <模型> --permission-mode bypassPermissions
 veriport -C ~/ports runs                          # 每个角色此刻在做什么
 ```
 
-`bypassPermissions` 让模型不经确认运行命令；移植要构建和运行参考软件，离不开它。只在你愿意交给它的目录和机器上用。
+`veriport launch` 默认用 pi；加 `--agent claude` 改用 Claude Code。`bypassPermissions` 让模型不经确认运行命令；移植要构建和运行参考软件，离不开它。只在你愿意交给它的目录和机器上用。
 
 查看进度和结果：
 
@@ -221,7 +221,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 | 命令 | 作用 |
 |---|---|
 | `veriport init --request "…"` | 用内置模板建立项目 |
-| `veriport doctor` | 检测 Claude Code、插件、模型网关和可用的模型 |
+| `veriport doctor` | 检测 pi、Claude Code、插件、模型网关和可用的模型 |
 | `veriport launch` / `runs` / `runs stop <编号>` | 在后台启动一次无头的移植；列出运行和它们在做什么；停止其中一个 |
 | `veriport web` | 在浏览器里打开 VeriPort。对所有 Agent 拒绝执行 |
 | `veriport worth` / `worth set …` | 第一道关口：值不值得重写。画像 Agent 记下带出处的事实，结论由工具推出 |
@@ -256,6 +256,7 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 | `template/` | 每个移植项目的初始仓库，编译时嵌入程序 |
 | `template/vendor/veriport-trace` | 零依赖的小库，移植出的程序用它报告阶段计数 |
 | `agents/`、`skills/`、`hooks/`、`.claude-plugin/` | Claude Code 插件：一个入口技能、六个角色 Agent、防护 hook |
+| `pi/` | 给 [pi](docs/pi.zh-CN.md) 用的同一套防护和角色 Agent：一个扩展和一份给监督者的说明 |
 | `examples/readstats` | 一个完整的小例子，`demo.sh` 可以重放 |
 | `docs/` | 上手文档、详细说明和截图 |
 

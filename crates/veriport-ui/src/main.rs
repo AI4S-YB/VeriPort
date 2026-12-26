@@ -134,6 +134,7 @@ impl Dashboard {
             None if first_time => Tab::Setup,
             None => Tab::Launch,
         });
+        // 界面里的任务在“Agent 活动”页进行：Claude Code 带着它的终端，pi 没有终端，活动从逐条记录里读。
         let config = launch::Config { terminal: true, ..launch::load_config(&workdir) };
         let own_login = !config.via_gateway();
         let connection = saved.unwrap_or_default();
@@ -306,7 +307,7 @@ impl Dashboard {
                     }
                 }
                 let first = this.detection.is_none();
-                if first && detection.claude.path.is_none() && this.tab == Tab::Launch {
+                if first && detection.agent(&this.config.agent).path.is_none() && this.tab == Tab::Launch {
                     this.tab = Tab::Setup;
                 }
                 this.detection = Some(detection);

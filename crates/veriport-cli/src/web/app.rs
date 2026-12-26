@@ -98,6 +98,7 @@ impl App {
     fn new(workdir: PathBuf) -> Self {
         let saved = launch::load_connection();
         let first_time = saved.is_none() && launch::list(&workdir).is_empty();
+        // 网页里的任务在“终端”页进行：Claude Code 带着它的终端，pi 没有终端，活动从逐条记录里读。
         let mut config = Config { terminal: true, ..launch::load_config(&workdir) };
         let own_login = !config.via_gateway();
         if first_time {
@@ -261,7 +262,8 @@ impl Shared {
                     let _ = app.save_connection();
                 }
             }
-            let claude = detection.claude.path.clone().filter(|_| app.own_login);
+            // pi 的登录在 pi 自己那里，这里不查。
+            let claude = detection.claude.path.clone().filter(|_| app.own_login && app.config.agent != "pi");
             app.detection = Some(detection);
             app.detecting = false;
             let again = std::mem::take(&mut app.detect_again);
@@ -312,6 +314,7 @@ impl Shared {
             bail!("{}", t!("still checking this computer", "正在检查这台电脑"));
         };
         let source = setup::claude_sources().iter().map(|known| known.id).find(|id| *id == source);
+        let with_pi = self.app().config.agent == "pi";
         self.start_job(move |job| {
             if found.evaluator.is_none() {
                 setup::setup_local_evaluator(&setup::default_evaluator_home())?;
@@ -321,7 +324,10 @@ impl Shared {
                     job.say(format!("  {error:#}"));
                 }
             }
-            if found.claude.path.is_none() {
+            if with_pi && found.pi.path.is_none() {
+                setup::install_pi(job)?;
+            }
+            if !with_pi && found.claude.path.is_none() {
                 setup::install_claude(&setup::claude_sources(), source, job)?;
             }
             if found.cargo.path.is_none() {
@@ -331,7 +337,34 @@ impl Shared {
         })
     }
 
+    /// 换一个 Agent 来做。用它自己的登录时，模型的写法两边不一样，所以清掉重选。
+    pub fn set_agent(self: &Arc<Self>, agent: &str) -> Result<()> {
+        let Some(agent) = launch::AGENTS.into_iter().find(|known| *known == agent) else {
+            bail!("unknown agent");
+        };
+        let mut app = self.app();
+        if app.config.agent == agent {
+            return Ok(());
+        }
+        app.config.agent = agent.to_string();
+        app.tested = None;
+        let own = app.own_login;
+        if own {
+            app.logged_in = None;
+            app.forget_models();
+            app.save_connection()?;
+        }
+        drop(app);
+        if own {
+            self.detect();
+        }
+        Ok(())
+    }
+
     pub fn login(self: &Arc<Self>) -> Result<()> {
+        if self.app().config.agent == "pi" {
+            bail!("{}", t!("pi signs in by itself: run `pi`, then /login", "pi 的登录在 pi 里做：运行 `pi`，输入 /login"));
+        }
         let claude = self.app().detection.as_ref().and_then(|found| found.claude.path.clone()).context(t!("Install Claude Code first", "先安装 Claude Code"))?;
         self.start_job(move |job| setup::login(&claude, job))
     }

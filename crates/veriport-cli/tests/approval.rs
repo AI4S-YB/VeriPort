@@ -59,3 +59,17 @@ fn an_agent_cannot_open_the_page_where_the_researcher_decides() {
     assert!(said_to(&dir, "0", "Bash", "veriport web --no-open").contains("only the user may open it"));
     assert!(!said_to(&dir, "0", "Bash", "veriport status").contains("only the user may open it"));
 }
+
+/// Agent 从工作目录发 `veriport -C <项目> shadow ../<项目>-shadow`：副本要落在项目旁边，
+/// 不能按进程的当前目录算到工作目录外面去。
+#[test]
+fn a_relative_shadow_path_starts_from_the_project_given_with_dash_c() {
+    let workdir = empty_dir("shadow");
+    let project = workdir.join("tool-rs");
+    fs::create_dir_all(&project).unwrap();
+    assert!(Command::new(VERIPORT).args(["-C", project.to_str().unwrap(), "init", "--request", "rewrite tool"]).stdout(Stdio::null()).status().unwrap().success());
+    let output = Command::new(VERIPORT).current_dir(&workdir).args(["-C", "tool-rs", "shadow", "../tool-rs-shadow"]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(workdir.join("tool-rs-shadow/veriport/shadow.json").is_file());
+    assert!(!workdir.parent().unwrap().join("tool-rs-shadow").exists());
+}

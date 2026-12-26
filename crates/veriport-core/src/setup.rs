@@ -748,6 +748,24 @@ fn stream(mut command: Command, job: &Job) -> Result<()> {
     }
 }
 
+/// pi 在 npm 上的包名。
+pub const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
+
+/// 用 npm 安装 pi。pi 是 Node.js 程序：没有 npm 就说明要先装什么，不替用户装 Node.js。
+pub fn install_pi(job: &Job) -> Result<()> {
+    job.say(t!("▸ Installing pi with npm", "▸ 用 npm 安装 pi").to_string());
+    let npm = crate::launch::which("npm").with_context(|| tf!(
+        "npm was not found. pi needs Node.js 22.19 or later: install Node.js, then run `npm install -g --ignore-scripts {PI_PACKAGE}`, or choose Claude Code on New task",
+        "没有找到 npm。pi 需要 Node.js 22.19 以上：先安装 Node.js，再运行 `npm install -g --ignore-scripts {PI_PACKAGE}`；或者在“新建任务”里改用 Claude Code"
+    ))?;
+    let mut command = Command::new(npm);
+    // 不运行包里的安装脚本。
+    command.args(["install", "-g", "--ignore-scripts", PI_PACKAGE]);
+    stream(command, job)?;
+    job.say(t!("✓ pi installed", "✓ pi 已安装").to_string());
+    Ok(())
+}
+
 /// 用浏览器登录 Claude 账号：运行 `claude auth login`，它打开浏览器并等登录完成。VeriPort 不经手任何凭据。
 pub fn login(claude: &Path, job: &Job) -> Result<()> {
     job.step(t!("Waiting for you to sign in in the browser", "等你在浏览器里完成登录"));

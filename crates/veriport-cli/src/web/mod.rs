@@ -302,6 +302,7 @@ impl Site {
             "/api/login" => shared.login()?,
             "/api/connect" => shared.connect(text("url"), body.get("key").and_then(Value::as_str))?,
             "/api/own-login" => shared.use_own_login()?,
+            "/api/agent" => shared.set_agent(text("agent"))?,
             "/api/model" => shared.pick_model(body.get("role").and_then(Value::as_str), text("model"))?,
             "/api/model-all" => shared.pick_for_all(text("model"))?,
             "/api/test" => shared.test_model(text("model")),

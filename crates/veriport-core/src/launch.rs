@@ -31,6 +31,27 @@ const PLACEHOLDER_KEY: &str = "local-gateway";
 /// `bypassPermissions`（正式运行）：命令不经确认直接运行；移植要构建和运行参考软件，需要这一档。
 pub const PERMISSION_MODES: [&str; 2] = ["acceptEdits", "bypassPermissions"];
 
+/// 干活的 Agent：`pi`（开源，默认）或 `claude`（Claude Code）。两者用同一套角色说明、入口技能和防护规则；
+/// pi 这边由 `pi/veriport.ts` 扩展做防护和角色调度，Claude Code 那边由插件的 hook 和子 Agent 做。
+pub const AGENTS: [&str; 2] = ["pi", "claude"];
+
+/// 没有写明 Agent 的旧运行记录都是 Claude Code 跑的。
+fn legacy_agent() -> String {
+    AGENTS[1].to_string()
+}
+
+/// Agent 给人看的名字。
+pub fn agent_label(agent: &str) -> &'static str {
+    if agent == "pi" { "pi" } else { "Claude Code" }
+}
+
+/// pi 会话里允许用的工具；与 `pi/veriport.ts` 里的一致。
+const PI_TOOLS: &str = "read,bash,edit,write,grep,find,ls,veriport_role";
+
+/// pi 的 JSON 输出里不进运行记录的行：逐字增量，以及普通工具执行中的输出片段
+/// （角色工具的片段要留着：那是角色 Agent 每一步在做什么）。
+const PI_NOISE: &str = r#"^\{"type":"(message_update|message_start|turn_start|turn_end)"|^\{"type":"tool_execution_update","toolCallId":"[^"]*","toolName":"(bash|powershell|read|write|edit|grep|find|ls)""#;
+
 // ───────────────────────── 检测 ─────────────────────────
 
 #[derive(Debug, Clone, Default)]
@@ -60,6 +81,8 @@ pub struct Gateway {
 
 #[derive(Debug, Clone, Default)]
 pub struct Detection {
+    /// pi（https://pi.dev），默认的 Agent。
+    pub pi: Tool,
     pub claude: Tool,
     pub veriport: Tool,
     /// Rust 的 cargo：实现 Agent 要用它构建。
@@ -77,10 +100,40 @@ pub struct Detection {
 
 impl Detection {
     /// 还缺什么，缺了就启动不了。
-    pub fn problems(&self, via_gateway: bool) -> Vec<String> {
+    /// 这个 Agent 的程序：pi 或 Claude Code。
+    pub fn agent(&self, agent: &str) -> &Tool {
+        if agent == "pi" { &self.pi } else { &self.claude }
+    }
+
+    pub fn problems(&self, agent: &str, via_gateway: bool) -> Vec<String> {
         let mut problems = Vec::new();
-        if self.claude.path.is_none() {
-            problems.push(t!("claude command not found: install Claude Code first", "没有找到 claude 命令：先安装 Claude Code").to_string());
+        match agent {
+            "pi" => {
+                if self.pi.path.is_none() {
+                    problems.push(
+                        t!(
+                            "pi command not found: install pi first (https://pi.dev), or run with --agent claude",
+                            "没有找到 pi 命令：先安装 pi（https://pi.dev），或者用 --agent claude 运行"
+                        )
+                        .to_string(),
+                    );
+                }
+                if self.plugin.as_ref().is_some_and(|plugin| !plugin.join("pi").join("veriport.ts").is_file()) {
+                    problems.push(
+                        t!(
+                            "the VeriPort plugin directory has no pi/veriport.ts: update VeriPort, or run with --agent claude",
+                            "VeriPort 插件目录里没有 pi/veriport.ts：更新 VeriPort，或者用 --agent claude 运行"
+                        )
+                        .to_string(),
+                    );
+                }
+            }
+            "claude" => {
+                if self.claude.path.is_none() {
+                    problems.push(t!("claude command not found: install Claude Code first", "没有找到 claude 命令：先安装 Claude Code").to_string());
+                }
+            }
+            other => problems.push(tf!("there is no agent {other}; the agents are {}", "没有 {other} 这个 Agent；可选的有 {}", AGENTS.join(" | "))),
         }
         if self.veriport.path.is_none() {
             problems.push(
@@ -455,6 +508,7 @@ pub fn test_model(url: &str, model: &str) -> Result<Auth> {
 pub fn detect(gateway: &str) -> Detection {
     let blocked = blocked_models();
     Detection {
+        pi: tool("pi"),
         claude: tool("claude"),
         veriport: tool("veriport"),
         cargo: tool("cargo"),
@@ -489,6 +543,9 @@ pub const APPROVAL_ENV: &str = "VERIPORT_RESEARCHER_APPROVES";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// 干活的 Agent，见 [`AGENTS`]。
+    #[serde(default = "legacy_agent")]
+    pub agent: String,
     /// 一句话，例如“用 Rust 重写 fastx_trimmer”。
     pub request: String,
     /// 主会话的模型。经网关时必填；用自己的登录时留空表示 Claude Code 的默认模型。
@@ -511,6 +568,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            agent: AGENTS[0].to_string(),
             request: String::new(),
             model: String::new(),
             subagent_model: String::new(),
@@ -557,7 +615,7 @@ impl Config {
 
     /// 现在能不能启动；不能的话是为什么。
     pub fn problems(&self, detection: &Detection) -> Vec<String> {
-        let mut problems = detection.problems(self.via_gateway());
+        let mut problems = detection.problems(&self.agent, self.via_gateway());
         if self.request.trim().is_empty() {
             problems.push(
                 t!(
@@ -591,7 +649,13 @@ impl Config {
 /// 上一次用的配置，记在工作目录里，下次打开界面时带出来。模型来源以界面里存下的为准：
 /// 它对所有工作目录有效，换过之后旧目录里记着的地址和模型就不再用了。
 pub fn load_config(workdir: &Path) -> Config {
-    let last: Option<Config> = fs::read_to_string(workdir.join(RUNS_DIR).join("last.json")).ok().and_then(|text| serde_json::from_str(&text).ok());
+    let text = fs::read_to_string(workdir.join(RUNS_DIR).join("last.json")).ok();
+    let mut last: Option<Config> = text.as_deref().and_then(|text| serde_json::from_str(text).ok());
+    // 没有写明 Agent 的旧设置按现在的默认来（运行记录则不同：旧的运行确实是 Claude Code 做的）。
+    let named = text.as_deref().and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok()).is_some_and(|value| value.get("agent").is_some());
+    if let Some(last) = last.as_mut().filter(|_| !named) {
+        last.agent = AGENTS[0].to_string();
+    }
     let mut config = last.clone().unwrap_or_default();
     if let Some(saved) = load_connection() {
         if last.is_none() || config.gateway.trim_end_matches('/') != saved.base_url {
@@ -734,6 +798,9 @@ fn session_home(workdir: &Path, config: &Config) -> PathBuf {
 
 /// 继续指定会话。锁只覆盖复查和启动，之后以新运行的进程状态为准。
 pub fn resume(workdir: &Path, previous: &Run, detection: &Detection) -> Result<Run> {
+    if previous.config.agent == "pi" {
+        return resume_pi(workdir, previous, detection);
+    }
     let session = previous.session.as_ref().context(t!("This run has no interactive session.", "这次运行没有交互会话。"))?;
     let config = &previous.config;
     let id = &session.id;
@@ -768,12 +835,40 @@ pub fn resume(workdir: &Path, previous: &Run, detection: &Detection) -> Result<R
     launch(&previous.workdir, config, detection, Some(id))
 }
 
+/// 接着 pi 的原会话往下做：`pi --session <编号>` 载入原来的对话，时间上限重新计时。
+fn resume_pi(workdir: &Path, previous: &Run, detection: &Detection) -> Result<Run> {
+    let config = &previous.config;
+    let id = previous.pi_session().context(t!("The saved conversation is unavailable. No new task was started.", "找不到原会话记录，未启动新任务。"))?;
+    if config.via_gateway() && config.gateway.trim_end_matches('/') != detection.gateway.url.trim_end_matches('/') {
+        bail!("{}", t!("Reconnect to the task's original gateway on Models first.", "请先在“模型”页重新连接任务原来的网关。"));
+    }
+    if workdir.canonicalize()? != previous.workdir.canonicalize()? {
+        bail!("{}", t!("The working directory has changed.", "工作目录已改变，无法恢复原会话。"));
+    }
+    let lock = fs::File::options().create(true).truncate(false).read(true).write(true).open(workdir.join(RUNS_DIR).join("resume.lock"))?;
+    lock.try_lock().context(t!("Another window is resuming a task. Try again shortly.", "其他窗口正在恢复任务，请稍后重试。"))?;
+    // 最新的在前：同一条会话已经有更新的运行时，从那一次接着做。
+    for run in list(workdir).into_iter().filter(|run| run.pi_session().as_deref() == Some(id.as_str())) {
+        if run.state() == State::Running {
+            bail!("{}", t!("This task is already running.", "这个任务已在运行。"));
+        }
+        if run.id != previous.id {
+            bail!("{}", t!("A newer run exists. Open the latest task.", "任务已有更新，请打开最新记录。"));
+        }
+        break;
+    }
+    launch(&previous.workdir, config, detection, Some(&id))
+}
+
 fn launch(workdir: &Path, config: &Config, detection: &Detection, resume: Option<&str>) -> Result<Run> {
     let problems = config.problems(detection);
     if !problems.is_empty() {
         bail!("{}", problems.join(t!("; ", "；")));
     }
-    let (Some(claude), Some(veriport), Some(plugin)) = (&detection.claude.path, &detection.veriport.path, &detection.plugin) else {
+    let with_pi = config.agent == "pi";
+    // 下面叫 `claude` 的是这次运行的 Agent 程序：pi 或 Claude Code。
+    let agent = if with_pi { &detection.pi.path } else { &detection.claude.path };
+    let (Some(claude), Some(veriport), Some(plugin)) = (agent, &detection.veriport.path, &detection.plugin) else {
         bail!("{}", t!("the detection result is incomplete", "检测结果不完整"));
     };
     fs::create_dir_all(workdir).with_context(|| tf!("cannot create {}", "无法创建 {}", workdir.display()))?;
@@ -792,18 +887,19 @@ fn launch(workdir: &Path, config: &Config, detection: &Detection, resume: Option
     let id = format!("{}-{}", stamp.format("%Y%m%d-%H%M%S%6f"), slug(&config.model));
     let (log, errors, exit) = (runs.join(format!("{id}.jsonl")), runs.join(format!("{id}.err")), runs.join(format!("{id}.exit")));
 
-    let per_role = config.role_models.values().any(|model| !model.is_empty());
+    // pi 的角色模型经环境变量交给扩展，不需要改写角色定义。
+    let per_role = !with_pi && config.role_models.values().any(|model| !model.is_empty());
     let plugin = if per_role { plugin_with_models(plugin, config, &id)? } else { plugin.clone() };
 
     // 包一层 sh，做三件事：
-    // - 滤掉“思考进度”事件。它们占原始输出的九成（实测 30 秒 1.2 MB），几小时的运行会写满磁盘；
+    // - 滤掉“思考进度”事件（pi 那边是逐字增量）。它们占原始输出的九成（实测 30 秒 1.2 MB），几小时的运行会写满磁盘；
     // - 时间上限；
     // - 结束时写下退出码。
     // 整个进程组一起结束：`stop` 向进程组发信号，这里的 trap 负责善后。
     #[cfg(not(windows))]
     let script = r#"
 part="$VERIPORT_RUN_EXIT.part"
-( "$@"; echo $? > "$part" ) | grep --line-buffered -v '"subtype":"thinking_tokens"' > "$VERIPORT_RUN_LOG" &
+( "$@"; echo $? > "$part" ) | grep --line-buffered -v -E "$VERIPORT_RUN_FILTER" > "$VERIPORT_RUN_LOG" &
 pipeline=$!
 # 时间上限由这个 shell 自己看着，不交给旁路的计时子进程：那个子进程的命令行里带着任务文字，
 # 模型一句 `pkill -f <任务里的词>` 就会把它结束，上限从此失效（真实运行里发生过）。
@@ -837,23 +933,50 @@ exit "$status"
     let script = script.replace("到达时间上限，已停止", t!("time limit reached, stopped", "到达时间上限，已停止"));
     let seconds = (config.max_hours.max(0.0) * 3600.0) as u64;
     let home = session_home(&workdir, config);
-    let session = match config.terminal && cfg!(any(unix, windows)) {
+    // pi 没有要人逐条确认的界面：它总是无界面运行，活动从逐条记录里读。
+    let session = match config.terminal && !with_pi && cfg!(any(unix, windows)) {
         true => Some(Session {
             id: match resume { Some(id) => id.to_string(), None => session_id()? },
             home: home.clone(), screen: runs.join(format!("{id}.screen")), keys: runs.join(format!("{id}.keys")),
         }),
         false => None,
     };
-    let mut arguments = vec![if resume.is_some() {
+    let home = if with_pi && config.via_gateway() { runs.join("pi-config").join(slug(&config.model)) } else { home };
+    let mut arguments = vec![if with_pi && resume.is_none() {
+        // 入口技能经 --skill 载入，/skill:port 强制使用它。
+        format!("/skill:port {}", config.request.trim())
+    } else if resume.is_some() {
         t!("Continue the interrupted VeriPort task in this conversation. Check the existing project, veriport/ledger.md and veriport status first. Keep all pending approval and decision requirements.",
            "继续本会话中中断的 VeriPort 任务。先核对已有项目、veriport/ledger.md 和 veriport status，从上次进度接着做，保留所有待审批和待决定事项。").to_string()
     } else {
         format!("/veriport:port {}", config.request.trim())
     }];
+    let text = |path: PathBuf| path.to_string_lossy().into_owned();
+    if with_pi {
+        // 只载入 VeriPort 自己的扩展和入口技能：用户平时装的扩展、技能、MCP 和项目里的配置都不带进来，
+        // 这样每一次工具调用都经过 `veriport guard`。
+        arguments.extend(["--no-extensions", "--extension"].map(String::from));
+        arguments.push(text(plugin.join("pi").join("veriport.ts")));
+        arguments.extend(["--no-skills", "--skill"].map(String::from));
+        arguments.push(text(plugin.join("skills").join("port")));
+        arguments.extend(["--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve", "--offline"].map(String::from));
+        arguments.extend(["--tools".to_string(), PI_TOOLS.to_string(), "--session-dir".to_string(), text(runs.join("pi-sessions"))]);
+        arguments.extend(["--append-system-prompt".to_string(), text(plugin.join("pi").join("supervisor.md"))]);
+        if config.via_gateway() {
+            arguments.extend(["--provider", "veriport"].map(String::from));
+        }
+        if let Some(id) = resume {
+            arguments.extend(["--session".to_string(), id.to_string()]);
+        }
+    }
     if !config.model.is_empty() {
         arguments.extend(["--model".to_string(), config.model.clone()]);
     }
-    arguments.extend(["--plugin-dir".to_string(), plugin.to_string_lossy().into_owned(), "--permission-mode".to_string(), config.permission_mode.clone()]);
+    if !with_pi {
+        arguments.extend(["--plugin-dir".to_string(), text(plugin.clone()), "--permission-mode".to_string(), config.permission_mode.clone()]);
+    }
+    // 无界面运行时两种 Agent 各自的参数：逐条输出 JSON。
+    let headless: &[&str] = if with_pi { &["--mode", "json"] } else { &["--output-format", "stream-json", "--verbose"] };
     let host = |command, screen, keys| -> Result<std::process::Command> {
         let job = crate::tty::Job { command, screen, keys, exit: exit.clone(), seconds };
         let mut command = crate::background_command(veriport);
@@ -870,14 +993,14 @@ exit "$status"
         #[cfg(windows)]
         None => {
             arguments.splice(0..0, [claude.to_string_lossy().into_owned(), "-p".to_string()]);
-            arguments.extend(["--output-format".to_string(), "stream-json".to_string(), "--verbose".to_string()]);
+            arguments.extend(headless.iter().map(|flag| flag.to_string()));
             host(arguments, log.clone(), PathBuf::new())?
         }
         #[cfg(not(windows))]
         None => {
             let mut command = crate::background_command("sh");
             command.arg("-c").arg(script).arg("veriport-run").arg(claude).arg("-p").args(arguments);
-            command.args(["--output-format", "stream-json", "--verbose"]);
+            command.args(headless);
             command
         }
     };
@@ -901,8 +1024,37 @@ exit "$status"
     command.env("VERIPORT_RUN_SECONDS", seconds.to_string());
     command.env("VERIPORT_RUN_EXIT", &exit);
     command.env("VERIPORT_RUN_LOG", &log);
+    command.env("VERIPORT_RUN_FILTER", if with_pi { PI_NOISE } else { r#""subtype":"thinking_tokens""# });
     command.env(APPROVAL_ENV, if config.confirm_contract { "1" } else { "0" });
-    if config.via_gateway() {
+    if with_pi {
+        command.env("VERIPORT_PLUGIN_DIR", &plugin).env("VERIPORT_BIN", veriport);
+        command.env("VERIPORT_PI_SESSION_DIR", runs.join("pi-sessions"));
+        command.env("PI_SKIP_VERSION_CHECK", "1").env("PI_TELEMETRY", "0");
+        // 主会话在环境里没有角色；继承来的值会让它被当成某个角色。
+        command.env_remove("VERIPORT_ROLE");
+        let roles: BTreeMap<&str, &str> = ROLES.iter().map(|role| (*role, config.model_of(role))).filter(|(_, model)| !model.is_empty()).collect();
+        command.env("VERIPORT_PI_MODEL", &config.model).env("VERIPORT_PI_ROLE_MODELS", serde_json::to_string(&roles)?);
+        // pi 没有“先问再做”的模式：试运行里由扩展拦下 veriport 以外的命令。
+        command.env("VERIPORT_PI_NO_COMMANDS", if config.permission_mode == "bypassPermissions" { "0" } else { "1" });
+        if config.via_gateway() {
+            // 只对这一个进程生效：独立的配置目录，用户平时的 pi 登录、设置和扩展不会被带进来，也不会被改动。
+            fs::create_dir_all(&home)?;
+            let (key, _) = credentials(&config.gateway);
+            let mut models: Vec<&str> = roles.values().copied().chain([config.model.as_str()]).filter(|model| !model.is_empty()).collect();
+            models.sort();
+            models.dedup();
+            command
+                .env("PI_CODING_AGENT_DIR", &home)
+                .env("VERIPORT_PI_BASE_URL", config.gateway.trim_end_matches('/'))
+                .env("VERIPORT_PI_API_KEY", key)
+                .env("VERIPORT_PI_AUTH", match detection.gateway.auth { Auth::Bearer => "bearer", Auth::ApiKey => "api-key" })
+                .env("VERIPORT_PI_MODELS", serde_json::to_string(&models)?);
+        } else {
+            for name in ["VERIPORT_PI_BASE_URL", "VERIPORT_PI_API_KEY", "VERIPORT_PI_AUTH", "VERIPORT_PI_MODELS"] {
+                command.env_remove(name);
+            }
+        }
+    } else if config.via_gateway() {
         // 只对这一个进程生效：独立的配置目录，用户平时的登录、设置和插件不会被带进来，也不会被改动。
         fs::create_dir_all(&home)?;
         let state = home.join(".claude.json");
@@ -938,7 +1090,7 @@ exit "$status"
         command.env_remove("CLAUDE_CODE_SUBAGENT_MODEL").env_remove("CLAUDE_CODE_SUBAGENT_MODEL_FORCE");
         command.env(ROLE_MODELS_ENV, "1");
     }
-    if *claude == crate::setup::managed_claude() {
+    if !with_pi && *claude == crate::setup::managed_claude() {
         // 这一份由 VeriPort 更新，运行中途不自己下载新版本。
         command.env("DISABLE_AUTOUPDATER", "1");
     }
@@ -949,7 +1101,7 @@ exit "$status"
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let child = command.spawn().context(t!("cannot start Claude Code", "无法启动 Claude Code"))?;
+    let child = command.spawn().context(if with_pi { t!("cannot start pi", "无法启动 pi") } else { t!("cannot start Claude Code", "无法启动 Claude Code") })?;
     let run = Run {
         id: id.clone(),
         config: config.clone(),
@@ -994,12 +1146,12 @@ pub fn tasks(workdir: &Path) -> Vec<(Run, usize)> {
     let mut indices = BTreeMap::<String, usize>::new();
     let mut tasks: Vec<(Run, usize)> = Vec::new();
     for run in list(workdir) {
-        if let Some(session) = &run.session {
-            if let Some(&index) = indices.get(&session.id) {
+        if let Some(conversation) = run.conversation() {
+            if let Some(&index) = indices.get(&conversation) {
                 tasks[index].1 += 1;
                 continue;
             }
-            indices.insert(session.id.clone(), tasks.len());
+            indices.insert(conversation, tasks.len());
         }
         tasks.push((run, 1));
     }
@@ -1076,6 +1228,30 @@ impl Run {
         Ok(())
     }
 
+    /// pi 给这次运行的会话编的号：逐条记录的第一行。会话开始之前还没有。
+    pub fn pi_session(&self) -> Option<String> {
+        use std::io::BufRead;
+        if self.config.agent != "pi" {
+            return None;
+        }
+        let mut line = String::new();
+        std::io::BufReader::new(fs::File::open(&self.log).ok()?.take(4096)).read_line(&mut line).ok()?;
+        let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        let id = value.get("id").filter(|_| value.get("type").and_then(|kind| kind.as_str()) == Some("session"))?.as_str()?;
+        // 编号要作为命令行参数交给 pi：只认十六进制数字和连字符。
+        (id.len() >= 8 && id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')).then(|| id.to_string())
+    }
+
+    /// 这次运行属于哪一条对话：接着做的几次运行是同一条。
+    pub fn conversation(&self) -> Option<String> {
+        self.session.as_ref().map(|session| session.id.clone()).or_else(|| self.pi_session())
+    }
+
+    /// 停下之后能不能接着原来的对话做。
+    pub fn resumable(&self) -> bool {
+        self.conversation().is_some()
+    }
+
     /// 这次运行建立或续跑的项目：工作目录本身，或它下面有 `veriport/guard.json` 的子目录，取最近改动的。
     pub fn project(&self) -> Option<PathBuf> {
         projects(&self.workdir).into_iter().next()
@@ -1105,9 +1281,48 @@ impl Run {
     /// 取自 Claude Code 在会话目录里给每个子 Agent 留的说明；格式不是公开约定，读不懂就当没有。
     pub fn crew(&self) -> BTreeMap<String, bool> {
         let mut crew = BTreeMap::new();
+        if self.config.agent == "pi" {
+            return self.pi_crew();
+        }
         let Some(log) = self.session_log() else { return crew };
         for (role, _, working) in Self::agent_logs(&log) {
             *crew.entry(role.to_string()).or_insert(false) |= working;
+        }
+        crew
+    }
+
+    /// pi 的运行：角色的每一步都转述在逐条记录里，只看最后一段就知道现在是谁在干活。
+    fn pi_crew(&self) -> BTreeMap<String, bool> {
+        use std::io::{Read, Seek, SeekFrom};
+        const TAIL: u64 = 512 * 1024;
+        let mut crew = BTreeMap::new();
+        let Ok(mut file) = fs::File::open(&self.log) else { return crew };
+        let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(size.saturating_sub(TAIL))).is_err() || file.read_to_end(&mut bytes).is_err() {
+            return crew;
+        }
+        let running = self.state() == State::Running;
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            let kind = value.get("type").and_then(|kind| kind.as_str()).unwrap_or_default();
+            let role = match kind {
+                "tool_execution_start" | "tool_execution_end" if value.get("toolName").and_then(|name| name.as_str()) == Some("veriport_role") => {
+                    value.pointer("/args/role").or_else(|| value.pointer("/result/details/role")).and_then(|role| role.as_str())
+                }
+                "tool_execution_update" => value.pointer("/partialResult/details/role").and_then(|role| role.as_str()),
+                _ => None,
+            };
+            if kind == "tool_execution_end" && value.get("toolName").and_then(|name| name.as_str()) == Some("veriport_role") {
+                // 交回了：不知道是谁时，全部算作停下。
+                match role {
+                    Some(role) => drop(crew.insert(role.to_string(), false)),
+                    None => crew.values_mut().for_each(|working| *working = false),
+                }
+            } else if let Some(role) = role.filter(|role| ROLES.contains(role)) {
+                crew.values_mut().for_each(|working| *working = false);
+                crew.insert(role.to_string(), running);
+            }
         }
         crew
     }
@@ -1165,7 +1380,7 @@ pub struct Progress {
     /// `recent` 里每一行是谁说的，与它等长：`main`、角色名（`profiler` 等）、
     /// 分不清是哪个角色时是 `agent`；不属于任何角色的行（未获许可）为空。
     pub who: Vec<String>,
-    /// 结束时 Claude Code 给出的汇总（回合数、用时、是否出错）。
+    /// 结束时 Agent 给出的汇总（回合数、用时、是否出错）。
     pub result: Option<String>,
     /// 出错信息的最后几行。
     pub errors: String,
@@ -1223,7 +1438,78 @@ pub fn describe(line: &str) -> Option<String> {
 /// 同 [`describe`]，并说出这一行是谁说的（见 [`Progress::who`]）。
 pub fn describe_as(line: &str, roles: &BTreeMap<String, String>) -> Option<(String, String)> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let said = |key: &str, parts: Vec<String>| -> Option<(String, String)> {
+        let parts: Vec<String> = parts.into_iter().filter(|part| !part.trim().is_empty()).collect();
+        let who = crate::events::actor_label(key);
+        (!parts.is_empty()).then(|| (key.to_string(), tf!("{who}  {}", "{who}　{}", parts.join(t!("  |  ", "　｜　")))))
+    };
     let text = match value.get("type")?.as_str()? {
+        // ── pi 的 JSON 输出 ──
+        "tool_execution_start" => {
+            let name = value.get("toolName")?.as_str()?;
+            let args = value.get("args");
+            let detail = ["description", "command", "path", "pattern"].iter().find_map(|key| args?.get(key)?.as_str()).unwrap_or_default();
+            let call = match (name, args.and_then(|args| args.get("role")).and_then(|role| role.as_str())) {
+                ("veriport_role", Some(role)) => tf!("{role}: {}", "{role}：{}", clip(detail, 100)),
+                _ => tf!("{name}: {}", "{name}：{}", clip(detail, 100)),
+            };
+            return said("main", vec![call]);
+        }
+        // 角色 Agent 的每一步，由 `veriport_role` 工具转述。
+        "tool_execution_update" => {
+            let details = value.pointer("/partialResult/details")?;
+            let role = details.get("role")?.as_str()?;
+            // 结果和发言只给“Agent 活动”页看，进度里一步一行。
+            if !matches!(details.get("kind").and_then(|kind| kind.as_str()), None | Some("call")) {
+                return None;
+            }
+            return said(role, vec![clip(details.get("call")?.as_str()?, 110)]);
+        }
+        "tool_execution_end" if value.get("isError").and_then(|flag| flag.as_bool()) == Some(true) => {
+            let tool = value.get("toolName").and_then(|name| name.as_str()).unwrap_or(t!("tool", "工具"));
+            let message = value.pointer("/result/content/0/text").and_then(|text| text.as_str()).unwrap_or_default();
+            // 防护拦下的调用和普通的失败分开说。
+            if message.starts_with("veriport") {
+                tf!("not permitted  {tool}: {}", "未获许可　{tool}：{}", clip(message, 110))
+            } else {
+                tf!("failed  {tool}: {}", "失败　{tool}：{}", clip(message, 110))
+            }
+        }
+        "message_end" if value.pointer("/message/role").and_then(|role| role.as_str()) == Some("assistant") => {
+            let mut parts = Vec::new();
+            for block in value.pointer("/message/content").and_then(|content| content.as_array()).into_iter().flatten() {
+                if block.get("type").and_then(|kind| kind.as_str()) == Some("text") {
+                    parts.push(clip(block.get("text").and_then(|text| text.as_str()).unwrap_or_default(), 120));
+                }
+            }
+            if let Some(error) = value.pointer("/message/errorMessage").and_then(|text| text.as_str()) {
+                parts.push(tf!("model error: {}", "模型出错：{}", clip(error, 110)));
+            }
+            return said("main", parts);
+        }
+        "agent_end" => {
+            let messages = value.get("messages").and_then(|messages| messages.as_array());
+            let replies: Vec<&serde_json::Value> =
+                messages.into_iter().flatten().filter(|message| message.get("role").and_then(|role| role.as_str()) == Some("assistant")).collect();
+            let last = replies.last();
+            let failed = last.is_some_and(|message| matches!(message.get("stopReason").and_then(|reason| reason.as_str()), Some("error" | "aborted")));
+            let text = last
+                .and_then(|message| message.get("content")?.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|block| block.get("text")?.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let error = last.and_then(|message| message.get("errorMessage")?.as_str()).unwrap_or_default();
+            tf!(
+                "{}, {} turns: {}",
+                "{}，{} 个回合：{}",
+                if failed { t!("ended with an error", "出错结束") } else { t!("finished", "结束") },
+                replies.len(),
+                clip(if text.is_empty() { error } else { &text }, 160)
+            )
+        }
+        // ── Claude Code 的 stream-json ──
         "assistant" => {
             let key = match value.get("parent_tool_use_id").and_then(|parent| parent.as_str()) {
                 None => "main",
@@ -1298,7 +1584,7 @@ pub fn progress(log: &Path, errors: &Path) -> Progress {
     }
     for line in text.lines() {
         let Some((who, described)) = describe_as(line, &roles) else { continue };
-        if line.contains("\"type\":\"result\"") {
+        if line.starts_with("{\"type\":\"result\"") || line.starts_with("{\"type\":\"agent_end\"") {
             progress.result = Some(described);
         } else {
             progress.recent.push(described);
@@ -1341,7 +1627,7 @@ mod tests {
             blocked: vec!["deepseek-v4-pro".to_string()],
             ..Default::default()
         };
-        let mut config = Config { request: "用 Rust 重写 bwa".into(), ..Default::default() };
+        let mut config = Config { agent: "claude".into(), request: "用 Rust 重写 bwa".into(), ..Default::default() };
         assert!(config.problems(&detection).iter().any(|problem| problem.contains("选一个模型")));
         config.model = "deepseek/deepseek-v4-pro".into();
         assert!(config.problems(&detection).iter().any(|problem| problem.contains("已被排除")));
@@ -1350,7 +1636,7 @@ mod tests {
         config.subagent_model = "deepseek/deepseek-v4-pro".into();
         assert!(!config.problems(&detection).is_empty());
         // 用自己的登录时不需要网关，也可以不指定模型。
-        let own = Config { request: "x".into(), gateway: String::new(), ..Default::default() };
+        let own = Config { agent: "claude".into(), request: "x".into(), gateway: String::new(), ..Default::default() };
         let offline = Detection { gateway: Gateway::default(), ..detection };
         assert!(own.problems(&offline).is_empty());
     }

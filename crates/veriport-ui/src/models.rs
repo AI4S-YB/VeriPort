@@ -63,7 +63,7 @@ impl Dashboard {
             let model = match (own.is_empty(), role) {
                 (false, _) => mono(own.clone()).text_color(rgb(TEXT)),
                 (true, Some(_)) => muted(t!("same as the supervisor", "同监督者")),
-                (true, None) if self.own_login => muted(t!("Claude Code's default", "Claude Code 的默认模型")),
+                (true, None) if self.own_login => muted(tf!("{}'s default", "{} 的默认模型", launch::agent_label(&self.config.agent))),
                 (true, None) => note(t!("choose a model", "请选一个模型"), AMBER),
             };
             let active = self.picking == role;
@@ -132,14 +132,21 @@ impl Dashboard {
         let inherit = match self.picking {
             Some(_) if self.config.model.is_empty() => Some(div().child(t!("Same as the supervisor", "同监督者"))),
             Some(_) => Some(div().child(tf!("Same as the supervisor ({})", "同监督者（{}）", self.config.model))),
-            None => self.own_login.then(|| div().child(t!("Claude Code's default", "Claude Code 的默认模型"))),
+            None => self.own_login.then(|| div().child(tf!("{}'s default", "{} 的默认模型", launch::agent_label(&self.config.agent)))),
         };
         if let Some(label) = inherit {
             options = options.child(option(("inherit", 0), label, picked.is_empty(), String::new(), cx));
         }
 
         let mut filter = None;
-        if self.own_login {
+        let with_pi = self.config.agent == "pi";
+        if self.own_login && with_pi {
+            // pi 自己登录了哪些服务、有哪些模型，VeriPort 不去读：照 pi 的写法填。
+            options = options.child(div().px_2().py(px(5.)).child(muted(t!(
+                "Type the model the way pi names it, provider/id; `pi --list-models` lists what your sign-in offers.",
+                "按 pi 的写法填模型：服务方/模型名。`pi --list-models` 会列出你登录的服务提供哪些模型。"
+            ))));
+        } else if self.own_login {
             for (index, alias) in launch::ALIASES.into_iter().enumerate() {
                 options = options.child(option(("alias", index), mono(alias), picked == alias, alias.to_string(), cx));
             }
@@ -218,7 +225,7 @@ impl Dashboard {
                     .child(div().flex_1().min_w_0().child(heading(persona.name())).child(muted(persona.duty()))),
             )
             .children(filter)
-            .children((!self.own_login).then(|| self.model_input.clone()))
+            .children((!self.own_login || with_pi).then(|| self.model_input.clone()))
             .child(options)
             .child(actions)
             .children(result)
@@ -246,7 +253,7 @@ impl Dashboard {
         }
         let mode = segmented([
             segment("via-gateway", t!("Base URL and API key", "Base URL 和 API Key"), !self.own_login).on_click(cx.listener(|this, _, _, cx| this.set_own_login(false, cx))),
-            segment("via-login", t!("Claude account", "Claude 账号"), self.own_login).on_click(cx.listener(|this, _, _, cx| this.set_own_login(true, cx))),
+            segment("via-login", if self.config.agent == "pi" { t!("pi's own sign-in", "pi 自己的登录") } else { t!("Claude account", "Claude 账号") }, self.own_login).on_click(cx.listener(|this, _, _, cx| this.set_own_login(true, cx))),
         ]);
         let mut body = card().gap_4().child(field(t!("Connect with", "连接方式"), mode));
         if self.own_login {
@@ -294,6 +301,12 @@ impl Dashboard {
     }
 
     fn login_row(&self, detection: &Detection, cx: &mut Context<Self>) -> Div {
+        if self.config.agent == "pi" {
+            return div().pt(px(6.)).child(muted(t!(
+                "pi uses the services you signed in to in pi itself (run `pi`, then /login). VeriPort neither reads nor changes that sign-in.",
+                "pi 用你在 pi 里登录的服务（运行 `pi`，输入 /login）。VeriPort 不读取也不改动这份登录。"
+            )));
+        }
         let Some(claude) = detection.claude.path.clone() else {
             return div().pt(px(6.)).child(t!("Install Claude Code on the Setup page first.", "先到“环境”页安装 Claude Code。"));
         };

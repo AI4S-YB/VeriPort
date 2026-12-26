@@ -96,6 +96,7 @@ fn tool(tool: &Tool) -> Value {
 fn detection(found: &Detection) -> Value {
     json!({
         "claude": tool(&found.claude),
+        "pi": tool(&found.pi),
         "cargo": tool(&found.cargo),
         "linker": found.linker,
         "curl": launch::which("curl").is_some(),
@@ -162,6 +163,7 @@ fn run((run, state, progress): &(Run, State, Progress)) -> Value {
         "result": progress.result,
         "errors": if matches!(state, State::Failed(_) | State::Lost) { progress.errors.as_str() } else { "" },
         "screen": running && run.session.is_some(),
+        "agent": run.config.agent,
         "models": models(&run.config),
         "crew": run.crew(),
     })

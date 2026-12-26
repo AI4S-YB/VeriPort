@@ -32,6 +32,7 @@ fn launch(name: &str, terminal: bool, seconds: u32) -> Run {
         ..Default::default()
     };
     let config = Config {
+        agent: "claude".into(),
         request: format!("{name} 中文 \"a & b\" C:\\with space\\"),
         gateway: String::new(),
         terminal,
@@ -66,7 +67,7 @@ fn stopped_task_resumes_the_same_conversation_once() {
         gateway: launch::Gateway { url: launch::DEFAULT_GATEWAY.into(), reachable: true, ..Default::default() },
         ..Default::default()
     };
-    let config = Config { terminal: true, model: "test".into(), request: "resume 中文 \"a & b\" C:\\with space\\".into(), ..Default::default() };
+    let config = Config { agent: "claude".into(), terminal: true, model: "test".into(), request: "resume 中文 \"a & b\" C:\\with space\\".into(), ..Default::default() };
     let old = launch::start(&dir, &config, &detection).unwrap();
     until(&old, || screen(&old).contains("ready to stop"));
     assert!(launch::resume(&dir, &old, &detection).is_err());

@@ -368,7 +368,7 @@ impl Dashboard {
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(run.config.request.clone()))
                 .children(running.then(|| self.quiet(run)).flatten())
                 .child(muted(run.elapsed_text()).flex_none())
-                .children((!running && run.session.is_some()).then(|| self.resume_button(run, cx)))
+                .children((!running && run.resumable()).then(|| self.resume_button(run, cx)))
                 .children((running && self.terminal.screen.is_some()).then(|| {
                     segmented([("role-view", false, t!("Role activity", "角色活动")), ("term-view", true, t!("Live terminal", "实时终端"))].map(|(id, raw, label)| {
                         segment(id, label, self.terminal.raw == raw).on_click(cx.listener(move |this, _, _, cx| {

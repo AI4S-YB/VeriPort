@@ -279,8 +279,18 @@ impl Dashboard {
             Err(error) => return Some(card().flex_row().items_center().gap_3().child(mark(Some(false))).child(div().flex_1().min_w_0().child(error.clone()))),
             Ok(text) => text.clone(),
         };
-        let (next, button) = match self.live_run().map(|run| run.id.clone()) {
-            Some(id) => (
+        let (next, button) = match self.live_run().map(|run| (run.id.clone(), run.config.agent == "pi")) {
+            Some((id, true)) => (
+                t!(
+                    "The run does not notice by itself, and pi has no terminal to tell it in: it takes the decision into account the next time it reads the project's status.",
+                    "正在进行的运行不会自己发现，pi 也没有可以告诉它的终端：它下一次查看项目状态时才会用上这个决定。"
+                ),
+                pill("desk-terminal", t!("See what it is doing", "看它在做什么"), false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_terminal(terminal::Target::Run(id.clone()), cx);
+                    cx.notify();
+                })),
+            ),
+            Some((id, false)) => (
                 t!("The run does not notice by itself. Tell Claude Code to continue in the terminal.", "正在进行的运行不会自己发现。去终端对 Claude Code 说一声“继续”。"),
                 pill("desk-terminal", t!("Go to the terminal", "去终端"), false).on_click(cx.listener(move |this, _, _, cx| {
                     this.show_terminal(terminal::Target::Run(id.clone()), cx);

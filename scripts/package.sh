@@ -10,6 +10,7 @@
 #     start-web.sh            opens VeriPort in the browser (not in the Windows archive: use the Linux one in WSL)
 #     VeriPort.app            macOS, when the desktop app has been built: open it with a double click
 #     .claude-plugin/ agents/ skills/ hooks/ scripts/     the plugin
+#     pi/                                                 the same guard and role agents for pi
 #     examples/ docs/ README.md README.zh-CN.md LICENSE
 #
 # veriport looks for the plugin in the directories above its own executable, so nothing has to be configured
@@ -59,13 +60,13 @@ if [ -f "target/$target/release/veriport-ui$exe" ]; then
         *apple-darwin) scripts/macos-app.sh "target/$target/release" "$stage" ;;
     esac
 fi
-cp -R .claude-plugin agents skills hooks scripts examples "$stage/"
+cp -R .claude-plugin agents skills hooks scripts pi examples "$stage/"
 mv "$stage/scripts/start-web.sh" "$stage/"
 case $target in
     *windows*) rm "$stage/start-web.sh" ;;
 esac
 cp LICENSE README.md README.zh-CN.md "$stage/"
-cp docs/getting-started.md docs/getting-started.zh-CN.md docs/setup-prompt.md "$stage/docs/"
+cp docs/getting-started.md docs/getting-started.zh-CN.md docs/setup-prompt.md docs/pi.md docs/pi.zh-CN.md "$stage/docs/"
 
 case $target in
     *windows*)

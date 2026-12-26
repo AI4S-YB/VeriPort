@@ -158,6 +158,8 @@ veriport --version
 
 ## 2. Set up Claude Code
 
+> `veriport launch` drives [pi](https://pi.dev) by default, and pi needs none of this section: see **[Running VeriPort with pi](pi.md)**, then go on to step 3. This section is for Claude Code, which the desktop app and the web page use and which `--agent claude` selects on the command line.
+
 VeriPort does not replace Claude Code: a port is a Claude Code session with the VeriPort plugin loaded. This step confirms three things: Claude Code works, a model works, and the plugin can be found.
 
 ### 2.1 Choose how to reach a model
@@ -195,9 +197,10 @@ The plugin's guard hook calls the `veriport` command. After step 1 it is on your
 veriport doctor
 ```
 
-Four ticks mean you can go on:
+A tick on `pi` or on `Claude Code` (one agent is enough), and ticks on the other three, mean you can go on:
 
 ```
+✓ pi           1.4.0  /opt/homebrew/bin/pi
 ✓ Claude Code  2.1.353 (Claude Code)  ~/.local/bin/claude
 ✓ veriport     veriport 0.3.0  ~/.cargo/bin/veriport
 ✓ plugin dir   ~/src/VeriPort
@@ -278,9 +281,9 @@ mkdir -p ~/ports
 veriport -C ~/ports launch --request "rewrite fastx_trimmer in Rust" --model <model>
 ```
 
-With your own login, replace `--model <model>` with `--own-login`.
+With your own login, replace `--model <model>` with `--own-login`. These commands drive pi; add `--agent claude` to drive Claude Code instead.
 
-The default is a **trial run**: the model can read and write files, but commands are not executed, so the workflow stops at its first step. It only confirms that the model, the gateway and the plugin all work, and ends within a minute or two.
+The default is a **trial run**: the model can read and write files, but commands are not executed (with pi, only `veriport`'s own commands are), so the workflow stops early. It only confirms that the model, the gateway and the plugin all work, and ends within a minute or two.
 
 ### 5.2 The real run
 
