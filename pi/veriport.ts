@@ -19,6 +19,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { piInvocation } from "./invocation.ts";
 import { LoopCheck, STOPPED } from "./loops.ts";
 import { modelEntry, parseModels } from "./models.ts";
 
@@ -110,18 +111,6 @@ function rolePrompt(role: string): string {
 	const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(text);
 	const body = match ? text.slice(match[0].length) : text;
 	return `${body.trimEnd()}\n\n## Commands in this session\n\n${TIMEOUT_NOTE}\n`;
-}
-
-/** The command that starts another pi like this one. */
-function piInvocation(args: string[]): { command: string; args: string[] } {
-	const script = process.argv[1];
-	if (script && !script.startsWith("/$bunfs/root/") && fs.existsSync(script)) {
-		return { command: process.execPath, args: [script, ...args] };
-	}
-	if (!/^(node|bun)(\.exe)?$/.test(path.basename(process.execPath).toLowerCase())) {
-		return { command: process.execPath, args };
-	}
-	return { command: "pi", args };
 }
 
 function clip(text: string, limit: number): string {
@@ -240,7 +229,8 @@ export default function (pi: ExtensionAPI) {
 			fs.writeFileSync(promptFile, rolePrompt(role), { mode: 0o600 });
 
 			const args = ["--mode", "json", "-p", "--no-extensions", "--extension", fileURLToPath(import.meta.url)];
-			args.push("--no-skills", "--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve");
+			// --no-extensions covers pi's built-in MCP support too; its own flag, --no-mcp, is unknown to pi before 1.0.4.
+			args.push("--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve");
 			args.push("--tools", BASE_TOOLS.join(","));
 			if (process.env.VERIPORT_PI_SESSION_DIR) args.push("--session-dir", process.env.VERIPORT_PI_SESSION_DIR);
 			else args.push("--no-session");

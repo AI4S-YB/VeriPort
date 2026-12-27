@@ -16,7 +16,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::{Console::*, JobObjects::*, Pipes::*, Threading::*};
 
-use super::{Job, Message, Modes, SCREEN_LIMIT};
+use super::{quote, Job, Message, Modes, SCREEN_LIMIT};
 
 fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
@@ -152,25 +152,6 @@ impl Console {
         ensure!(hr >= 0, "ResizePseudoConsole: {hr:#x}");
         Ok(())
     }
-}
-
-// CreateProcessW 接受单个可写字符串，按 Windows argv 规则保护双引号及其前面的反斜杠。
-// 不经过 cmd.exe，任务里的 %, &, | 等字符没有特殊含义。
-fn quote(arg: &str) -> String {
-    let mut out = String::from("\"");
-    let mut slashes = 0;
-    for c in arg.chars() {
-        if c == '\\' {
-            slashes += 1;
-            continue;
-        }
-        out.extend(std::iter::repeat_n('\\', if c == '"' { slashes * 2 + 1 } else { slashes }));
-        out.push(c);
-        slashes = 0;
-    }
-    out.extend(std::iter::repeat_n('\\', slashes * 2));
-    out.push('"');
-    out
 }
 
 struct Attributes(LPPROC_THREAD_ATTRIBUTE_LIST);

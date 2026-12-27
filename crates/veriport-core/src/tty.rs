@@ -93,6 +93,26 @@ pub fn host(_: &Job) -> Result<i32> {
     anyhow::bail!("{}", t!("the terminal is not available on this system", "这个系统上没有终端页"))
 }
 
+/// CreateProcessW 接受单个可写字符串，按 Windows argv 规则保护双引号及其前面的反斜杠。
+/// 不经过 cmd.exe，任务里的 %, &, | 等字符没有特殊含义。
+#[cfg(any(windows, test))]
+fn quote(arg: &str) -> String {
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in arg.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        out.extend(std::iter::repeat_n('\\', if c == '"' { slashes * 2 + 1 } else { slashes }));
+        out.push(c);
+        slashes = 0;
+    }
+    out.extend(std::iter::repeat_n('\\', slashes * 2));
+    out.push('"');
+    out
+}
+
 #[cfg(windows)]
 pub(crate) mod windows;
 #[cfg(windows)]
@@ -318,7 +338,7 @@ mod unix {
 
 #[cfg(test)]
 mod tests {
-    use super::Modes;
+    use super::{quote, Modes};
 
     #[test]
     fn modes_are_followed_even_when_a_sequence_is_split() {
@@ -326,5 +346,51 @@ mod tests {
         modes.read(b"\x1b[?1049h\x1b[?1000;1006h text \x1b[31m \x1b[?20");
         modes.read(b"04h\x1b[?1000l\x1b[?2026h");
         assert_eq!(modes.replay(), "\x1b[?1000l\x1b[?1006h\x1b[?1049h\x1b[?2004h");
+    }
+
+    /// 按微软文档里 C 运行时拆命令行的规则拆开，node.exe 就是这样读的：引号前的反斜杠两个算一个，
+    /// 剩下一个时那个引号是普通字符。
+    fn split(line: &str) -> Vec<String> {
+        let (mut all, mut one, mut open, mut inside, mut slashes) = (Vec::new(), String::new(), false, false, 0);
+        for c in line.chars() {
+            if c == '\\' {
+                (slashes, open) = (slashes + 1, true);
+                continue;
+            }
+            let literal = c == '"' && slashes % 2 == 1;
+            one.extend(std::iter::repeat_n('\\', if c == '"' { slashes / 2 } else { slashes }));
+            slashes = 0;
+            match c {
+                '"' if !literal => (inside, open) = (!inside, true),
+                ' ' | '\t' if !inside => {
+                    if std::mem::take(&mut open) {
+                        all.push(std::mem::take(&mut one));
+                    }
+                }
+                _ => {
+                    one.push(c);
+                    open = true;
+                }
+            }
+        }
+        one.extend(std::iter::repeat_n('\\', slashes));
+        if open {
+            all.push(one);
+        }
+        all
+    }
+
+    #[test]
+    fn a_task_survives_the_windows_command_line_unchanged() {
+        let arguments = [
+            r"C:\Program Files\nodejs\node.exe",
+            "-p",
+            "/skill:port 用 Rust 重写 \"fastx\"\n第二行：100% & %PATH% ^ | < > !x!\r\n\t结尾\\",
+            r#"\\"quoted\\" C:\with space\"#,
+            "",
+            "'single' $(x) `y`",
+        ];
+        let line = arguments.map(quote).join(" ");
+        assert_eq!(split(&line), arguments);
     }
 }

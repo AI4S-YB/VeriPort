@@ -1,4 +1,4 @@
-//! pi 扩展里不依赖 pi 的两部分：循环检查（`pi/loops.ts`）和模型说明（`pi/models.ts`）。
+//! pi 扩展里不依赖 pi 的三部分：循环检查（`pi/loops.ts`）、模型说明（`pi/models.ts`）和怎样再启动一个 pi（`pi/invocation.ts`）。
 //! 用 node 直接运行 TypeScript，需要 22.18 及以上；没有就跳过。
 
 use std::path::Path;

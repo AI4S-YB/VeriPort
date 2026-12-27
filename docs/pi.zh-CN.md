@@ -25,7 +25,15 @@
    curl -fsSL https://pi.dev/install.sh | sh
    ```
 
-   或者 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`。
+   Windows 上在 PowerShell 里运行：
+
+   ```powershell
+   irm https://pi.dev/install.ps1 | iex
+   ```
+
+   装好 Node.js 后，哪个系统上都可以改用 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`。
+
+   Windows 上 VeriPort 先找独立版的 `pi.exe`，没有再找 npm 或安装脚本装的 `pi.cmd`。`pi.cmd` 不经 cmd.exe 运行：VeriPort 从里面读出入口脚本，直接用 Node.js 启动，任务里的换行、引号和百分号不会被改动。别的工具写的启动脚本如果读不出入口，会显示没有安装。装好后仍显示没有安装时，重新打开 VeriPort，让它拿到新的 PATH。
 
 2. 检查：
 
@@ -147,5 +155,9 @@ veriport -C ~/ports runs          # 监督者和各个角色正在做什么
 - 循环检查：用一个故意交替重发两条命令的假模型，第 8 次调用被拒绝，继续重发到第 14 次时角色被停掉，监督者收到说明。
 
 运行中说话和逐字显示靠的是 pi 的 RPC 方式（`pi --mode rpc`），由 `veriport drive` 驱动；这只在 macOS 和 Linux 上用。Windows 上 pi 仍以 `--mode json` 运行，没有这两项。
+
+VeriPort 要求 pi 0.99.2 或更新：启动用到的命令行参数它都认识（对照过它的源码，没有用这个版本实际运行过）。更旧的 pi 不会启动，并提示怎样升级。
+
+Windows 上找到并启动 npm 或安装脚本装的 pi，只有自动化测试，没有在真实的 Windows 电脑上装过、运行过；从“环境”页用 npm 安装 pi 也一样。
 
 没有测试过的：pi 自己的登录（`--own-login`）、Linux 和 Windows、在交互式 pi 里手工载入扩展、从“环境”页安装 pi、从网页启动 pi 运行、在真实中断的 pi 运行上点“接着做”、在桌面界面的输入框里实际打字发送（它和 `veriport runs say` 走同一条路）、监督者正等着角色时发出的话是否在角色交回后送到，以及每个里程碑都拿到签名评估的完整移植。

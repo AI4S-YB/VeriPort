@@ -319,6 +319,7 @@ function setupPage() {
   const found = S.detection;
   if (!found) return [head, h("div.card.big", h("div.muted", T("Checking what is installed on this computer…", "正在检查这台电脑上装了什么…")))];
   const absent = missing();
+  const tooOld = withPi() && found.piTooOld;
   const blocked = !found.linker || !found.curl || !found.git.path;
   let top;
   if (S.job?.running) {
@@ -331,6 +332,8 @@ function setupPage() {
       !withPi() && !found.claude.path && h("div.row.wrap", h("span.muted", T("Download Claude Code from", "Claude Code 从哪里下载")),
         segments([["", T("Fastest for you", "自动选最快的")], ...S.sources.map((source) => [source.id, source.label])], ui.source, (source) => set({ source }))),
       S.job && !S.job.outcome.ok && jobProgress());
+  } else if (tooOld) {
+    top = h("div.card.big", h("div.row", mark(false), h("div.grow", h("h2", T("Update pi first", "先升级 pi")), h("div.muted", tooOld))));
   } else if (!blocked) {
     top = h("div.card.big", h("div.row", avatar("main", 36),
       h("div.grow", h("h2", T("This computer is ready", "这台电脑已经准备好了")), h("div.muted", T("Next, connect a model.", "接下来接上模型。"))),
@@ -350,10 +353,12 @@ function setupPage() {
     h("div.panel",
       ...(withPi() ? ["pi", "claude"] : ["claude", "pi"]).map((agent, index) => {
         const found = agentTool(agent);
-        const detail = found.path || agent !== "pi" ? tool(found)
+        const old = agent === "pi" && S.detection.piTooOld;
+        const detail = old ? [h("div.mono.cut", found.path), h("span.muted", old)]
+          : found.path || agent !== "pi" ? tool(found)
           : [h("span.muted", T(`not installed; needs Node.js 22.19 or later: ${PI_INSTALL}`, `没有安装；需要 Node.js 22.19 以上：${PI_INSTALL}`))];
         // The chosen agent is required; the other one is optional.
-        return item(index ? (found.path ? true : null) : !!found.path, agentName(agent), index
+        return item(index ? (found.path && !old ? true : null) : !!found.path && !old, agentName(agent), index
           ? (agent === "pi" ? T("the default agent; choose it on New task", "默认的 Agent，在“新建任务”里选") : T("the alternative agent; choose it on New task", "备选的 Agent，在“新建任务”里选"))
           : T("does the porting work", "移植工作由它来做"), ...detail);
       }),
@@ -1405,7 +1410,7 @@ const PAGES = { setup: setupPage, models: modelsPage, run: runPage, terminal: te
 
 function sidebar() {
   const found = S.detection;
-  const ready = found && !missing().length && found.linker && found.curl && found.git.path && found.complete;
+  const ready = found && !missing().length && !(withPi() && found.piTooOld) && found.linker && found.curl && found.git.path && found.complete;
   const todo = (ok) => (ok == null ? null : ok ? h("b.green", "✓") : h("i.dot"));
   const count = (number, color) => number > 0 && h("b", { class: color }, number);
   const nav = (tab, name, hint) => h("button.nav", { class: ui.tab === tab ? "on" : "", "aria-current": ui.tab === tab ? "page" : null, title: name, onclick: () => go(tab) }, pixels(ICONS[tab], (cell) => (cell === "o" ? "currentColor" : null), 18), h("span", name), hint);

@@ -1,4 +1,4 @@
-// Checks pi/loops.ts and pi/models.ts without pi. Run by tests/pi_extension.rs: node pi_extension.mjs <pi directory>
+// Checks pi/loops.ts, pi/models.ts and pi/invocation.ts without pi. Run by tests/pi_extension.rs: node pi_extension.mjs <pi directory>
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
@@ -6,6 +6,7 @@ import path from "node:path";
 const load = (name) => import(pathToFileURL(path.join(process.argv[2], name)).href);
 const { LoopCheck, STOPPED } = await load("loops.ts");
 const { modelEntry, parseModels } = await load("models.ts");
+const { piInvocation } = await load("invocation.ts");
 
 const run = (check, command) => check.next("bash", { command }).kind;
 
@@ -57,4 +58,16 @@ assert.deepEqual([off.reasoning, off.thinkingLevelMap], [false, undefined]);
 // Thinking without named levels: pi's token budgets apply.
 assert.equal(modelEntry({ id: "b", reasoning: true, levels: [], thinking: "medium" }).thinkingLevelMap, undefined);
 assert.deepEqual(parseModels("not json"), []);
+
+// A role agent is started with the same pi. The entry embedded in a standalone pi exists only inside it and is never passed on.
+const again = (script, program) => piInvocation(["-p", "x"], script, program, () => true);
+for (const [script, program] of [
+	["/$bunfs/root/pi", "/opt/pi/pi"],
+	["B:/~BUN/root/pi.exe", "C:\\Users\\a\\.local\\bin\\pi.exe"],
+	["B:\\~BUN\\root\\pi.exe", "C:\\Users\\a\\.local\\bin\\pi.exe"],
+]) {
+	assert.deepEqual(again(script, program), { command: program, args: ["-p", "x"] });
+}
+assert.deepEqual(again("/lib/pi/cli.js", "/usr/bin/node"), { command: "/usr/bin/node", args: ["/lib/pi/cli.js", "-p", "x"] });
+assert.deepEqual(again("", "C:\\nodejs\\node.exe"), { command: "pi", args: ["-p", "x"] });
 console.log("ok");

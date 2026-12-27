@@ -25,7 +25,15 @@ Both agents run the same workflow: the same entry skill (`skills/port`), the sam
    curl -fsSL https://pi.dev/install.sh | sh
    ```
 
-   or `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`.
+   On Windows, in PowerShell:
+
+   ```powershell
+   irm https://pi.dev/install.ps1 | iex
+   ```
+
+   With Node.js already installed, `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` works on all of them.
+
+   On Windows VeriPort looks for the standalone `pi.exe` first, then for the `pi.cmd` that npm or the installer creates. It does not run `pi.cmd` through cmd.exe: it reads the entry script out of it and starts that with Node.js, so line breaks, quotes and percent signs in the task arrive unchanged. A launcher written by another tool that does not name its entry script shows up as not installed. If pi still shows as not installed after you install it, reopen VeriPort so that it gets the new PATH.
 
 2. Check:
 
@@ -147,5 +155,9 @@ Tested on macOS with pi 1.4.0, through a gateway:
 - Loop check: with a fake model that keeps alternating two commands, the 8th call was refused, the role was stopped at the 14th, and the supervisor was told.
 
 Messages and live text rely on pi's RPC mode (`pi --mode rpc`), driven by `veriport drive`; this is used on macOS and Linux only. On Windows pi still runs with `--mode json` and has neither.
+
+The oldest pi that VeriPort accepts is 0.99.2: it knows every command-line option VeriPort starts it with (checked against its source; no run has been made with that version). With an older one, a run is refused with a note on how to update.
+
+On Windows, finding and starting a pi installed by npm or the installer is covered by automated tests only; it has not been installed or run on a real Windows computer. The same goes for installing pi with npm from the Setup page there.
 
 Not tested: pi's own login (`--own-login`), Linux and Windows, loading the extension by hand in interactive pi, installing pi from the Setup page, starting a pi run from the web page, the Resume button on a real interrupted pi run, typing into the desktop app's message box (it takes the same path as `veriport runs say`), whether a message sent while the supervisor waits for a role agent arrives once that agent reports back, and a port that runs all the way to a signed evaluation of every milestone.

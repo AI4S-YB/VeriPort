@@ -494,7 +494,10 @@ fn print_detection(detection: &launch::Detection) {
         Some(path) => println!("✓ {name:<12} {}  {}", tool.version, path.display()),
         None => println!("{}", tf!("✗ {name:<12} not found", "✗ {name:<12} 没有找到")),
     };
-    tool("pi", &detection.pi);
+    match detection.too_old("pi") {
+        Some(problem) => println!("✗ {:<12} {problem}", "pi"),
+        None => tool("pi", &detection.pi),
+    }
     tool("Claude Code", &detection.claude);
     tool("veriport", &detection.veriport);
     tool("git", &detection.git);

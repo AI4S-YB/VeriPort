@@ -754,11 +754,11 @@ pub const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
 /// 用 npm 安装 pi。pi 是 Node.js 程序：没有 npm 就说明要先装什么，不替用户装 Node.js。
 pub fn install_pi(job: &Job) -> Result<()> {
     job.say(t!("▸ Installing pi with npm", "▸ 用 npm 安装 pi").to_string());
-    let npm = crate::launch::which("npm").with_context(|| tf!(
+    let npm = crate::shim::find("npm").with_context(|| tf!(
         "npm was not found. pi needs Node.js 22.19 or later: install Node.js, then run `npm install -g --ignore-scripts {PI_PACKAGE}`, or choose Claude Code on New task",
         "没有找到 npm。pi 需要 Node.js 22.19 以上：先安装 Node.js，再运行 `npm install -g --ignore-scripts {PI_PACKAGE}`；或者在“新建任务”里改用 Claude Code"
     ))?;
-    let mut command = Command::new(npm);
+    let mut command = crate::shim::command(&npm)?;
     // 不运行包里的安装脚本。
     command.args(["install", "-g", "--ignore-scripts", PI_PACKAGE]);
     stream(command, job)?;

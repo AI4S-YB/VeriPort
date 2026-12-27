@@ -104,9 +104,11 @@ fn pi_is_the_default_agent_and_runs_with_the_veriport_extension() {
     assert_eq!(after("--mode"), "rpc");
     assert!(after("--tools").contains("veriport_role"));
     // 用户平时的扩展、技能和项目配置不带进来；Claude Code 的参数一个都没有。
-    for flag in ["--no-extensions", "--no-skills", "--no-mcp", "--no-approve"] {
+    for flag in ["--no-extensions", "--no-skills", "--no-approve"] {
         assert!(args.contains(&flag), "{flag} missing");
     }
+    // 1.0.4 之前的 pi 不认识 --no-mcp，会直接退出；MCP 已经由 --no-extensions 关掉。
+    assert!(!args.contains(&"--no-mcp"));
     assert!(!args.iter().any(|arg| arg.starts_with("--plugin-dir") || arg.starts_with("--permission-mode") || arg.starts_with("--output-format")));
 
     let env = fs::read_to_string(dir.join("env.txt")).unwrap();
@@ -177,4 +179,33 @@ fn pi_is_the_default_agent_and_runs_with_the_veriport_extension() {
     let env = fs::read_to_string(dir.join("env.txt")).unwrap();
     assert!(env.contains("VERIPORT_PI_NO_COMMANDS=0\n") && !env.contains("VERIPORT_PI_BASE_URL") && !env.contains("PI_CODING_AGENT_DIR"), "{env}");
     assert!(!fs::read_to_string(dir.join("args.txt")).unwrap().contains("--provider"));
+}
+
+/// Windows 上 npm 装的 pi 是 `pi.cmd`：换成 `node.exe <入口>` 启动，后面的参数和直接运行 pi 时一样。
+/// 解析启动脚本不看系统，所以这里用一个叫 node.exe 的假程序就能走完整个启动过程。
+#[test]
+fn a_pi_that_is_a_windows_launcher_script_runs_through_node() {
+    let dir = scratch("launcher");
+    let mut detection = fake_pi(&dir);
+    let npm = dir.join("npm 全局");
+    let script = npm.join("node_modules/pi/cli.js");
+    fs::create_dir_all(script.parent().unwrap()).unwrap();
+    fs::write(&script, "").unwrap();
+    fs::rename(dir.join("bin/pi"), npm.join("node.exe")).unwrap();
+    fs::write(npm.join("pi.cmd"), "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\pi\\cli.js\" %*\r\n").unwrap();
+    detection.pi.path = Some(npm.join("pi.cmd"));
+    let request = "rewrite \"x\"\n第二行 100% %PATH% & more";
+    let config = Config { request: request.into(), model: "kimi/k3".into(), gateway: String::new(), summary_model: launch::NO_SUMMARY.into(), ..Default::default() };
+    let run = launch::start(&dir.join("work"), &config, &detection).unwrap();
+    assert_eq!(wait_for(&run, |state| state != State::Running), State::Finished, "{:?}", fs::read_to_string(&run.errors));
+    let args = fs::read_to_string(dir.join("args.txt")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(args[..2], [script.to_str().unwrap(), "--no-extensions"]);
+    let prompt: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("prompt.txt")).unwrap()).unwrap();
+    assert_eq!(prompt["message"], format!("/skill:port {request}"));
+
+    // 启动脚本坏了：说明原因，不启动。
+    fs::remove_file(&script).unwrap();
+    let error = launch::start(&dir.join("work"), &config, &detection).unwrap_err().to_string();
+    assert!(error.contains("pi.cmd"), "{error}");
 }

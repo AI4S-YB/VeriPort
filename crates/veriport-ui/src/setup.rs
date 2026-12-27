@@ -125,6 +125,12 @@ impl Dashboard {
                 missing.push(name);
             }
         }
+        if let Some(problem) = detection.too_old(&self.config.agent).filter(|_| missing.is_empty()) {
+            // 由用户自己升级：不知道当初是怎么装的，替他再装一份可能不会被用到。
+            return card().p_5().child(
+                div().flex().items_center().gap_4().child(cast::avatar("implementer", 36.)).child(div().flex_1().min_w_0().child(heading(t!("Update pi first", "先升级 pi"))).child(muted(problem))),
+            );
+        }
         if missing.is_empty() {
             return card().p_5().child(
                 div()
@@ -190,7 +196,10 @@ impl Dashboard {
         let agent_row = |agent: &'static str| {
             let chosen = (agent == "pi") == with_pi;
             let (ok, detail) = tool(detection.agent(agent));
+            let too_old = detection.too_old(agent);
+            let ok = if too_old.is_some() { Some(false) } else { ok };
             let detail = match (ok, agent) {
+                _ if too_old.is_some() => muted(too_old.unwrap_or_default()),
                 (Some(false), "pi") => muted(t!(
                     "not installed; needs Node.js 22.19 or later: npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
                     "没有安装；需要 Node.js 22.19 以上：npm install -g --ignore-scripts @earendil-works/pi-coding-agent"

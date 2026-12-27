@@ -62,6 +62,7 @@ pub mod retro;
 pub mod sandbox;
 pub mod setup;
 pub mod shadow;
+pub mod shim;
 pub mod stages;
 pub mod steady;
 pub mod template;

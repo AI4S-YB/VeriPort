@@ -251,6 +251,16 @@ fn pi_needs_its_program_and_extension_and_old_runs_are_claude_runs() {
     assert!(config.problems(&detection).is_empty());
     let no_pi = Detection { pi: Tool::default(), ..detection.clone() };
     assert!(config.problems(&no_pi).iter().any(|problem| problem.contains("pi command not found")));
+    // 太旧的 pi 在启动前就说清楚；够新的、版本号认不出来的都不拦。Claude Code 的运行不受影响。
+    let with = |version: &str| Detection { pi: Tool { version: version.into(), ..detection.pi.clone() }, ..detection.clone() };
+    for old in ["0.99.1", "0.87.1", "v0.9.0"] {
+        let problems = config.problems(&with(old)).join("\n");
+        assert!(problems.contains("too old") && problems.contains("0.99.2 or later"), "{old}: {problems}");
+        assert!(with(old).too_old("claude").is_none());
+    }
+    for fine in ["0.99.2", "1.0.0", "1.4.0", "1.12.0-beta.1", "", "cannot run: x"] {
+        assert!(config.problems(&with(fine)).is_empty(), "{fine}");
+    }
     fs::remove_file(dir.join("pi/veriport.ts")).unwrap();
     assert!(config.problems(&detection).iter().any(|problem| problem.contains("pi/veriport.ts")));
     fs::write(dir.join("pi/veriport.ts"), "").unwrap();

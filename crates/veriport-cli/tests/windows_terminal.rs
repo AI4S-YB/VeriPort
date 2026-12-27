@@ -139,3 +139,58 @@ fn stop_and_timeout_terminate_descendants() {
         until(&run, || fs::File::open(&lock).is_ok());
     }
 }
+
+/// 真的 node 经 npm 写的那种 `pi.cmd` 启动：检测得到、报得出版本，任务文字一个字不差地送到。
+#[test]
+fn pi_installed_by_npm_is_detected_and_gets_the_task_unchanged() {
+    let dir = fixture().parent().unwrap().join("npm 全局 100%");
+    let script = dir.join("node_modules/pi/cli.js");
+    fs::create_dir_all(script.parent().unwrap()).unwrap();
+    fs::write(
+        &script,
+        "if (process.argv[2] === '--version') console.log('9.8.7');\nelse console.log(JSON.stringify({ type: 'args', args: process.argv.slice(2) }));\n",
+    )
+    .unwrap();
+    let shim = dir.join("pi.cmd");
+    fs::write(&shim, "@ECHO off\r\nSETLOCAL\r\n\"%_prog%\"  \"%dp0%\\node_modules\\pi\\cli.js\" %*\r\n").unwrap();
+
+    // 只有 pi.cmd 时找到它；`.exe` 排在后面的目录里也仍然优先。
+    let later = dir.join("later");
+    fs::create_dir_all(&later).unwrap();
+    let doctor = || {
+        let old = std::env::var_os("PATH").unwrap();
+        let path = [dir.clone(), later.clone()].into_iter().chain(std::env::split_paths(&old));
+        let output = Command::new(env!("CARGO_BIN_EXE_veriport"))
+            .args(["doctor", "--gateway", "http://127.0.0.1:1"])
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("VERIPORT_HOME", dir.join("home"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.lines().find(|line| line.contains(" pi ")).unwrap_or_else(|| panic!("{text}")).to_string()
+    };
+    let line = doctor();
+    assert!(line.contains("9.8.7") && line.ends_with(&shim.display().to_string()), "{line}");
+    fs::copy(fixture(), later.join("pi.exe")).unwrap();
+    let line = doctor();
+    assert!(line.ends_with(&later.join("pi.exe").display().to_string()), "{line}");
+
+    let plugin = dir.join("plugin");
+    fs::create_dir_all(plugin.join("pi")).unwrap();
+    fs::write(plugin.join("pi/veriport.ts"), "").unwrap();
+    let detection = Detection {
+        pi: Tool { path: Some(shim), ..Tool::default() },
+        veriport: Tool { path: Some(env!("CARGO_BIN_EXE_veriport").into()), ..Tool::default() },
+        git: Tool { path: Some("git.exe".into()), ..Tool::default() },
+        plugin: Some(plugin),
+        ..Default::default()
+    };
+    let request = "用 Rust 重写 \"fastx\"\n第二行：100% & %PATH% ^ | < > !x! C:\\with space\\";
+    let config = Config { request: request.into(), gateway: String::new(), summary_model: launch::NO_SUMMARY.into(), ..Default::default() };
+    let run = launch::start(&dir.join("work"), &config, &detection).unwrap();
+    until(&run, || run.state() != State::Running);
+    assert_eq!(run.state(), State::Finished, "{:?}", fs::read_to_string(&run.errors));
+    let log = fs::read_to_string(&run.log).unwrap();
+    let event: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+    assert_eq!((&event["args"][0], &event["args"][1]), (&"-p".into(), &format!("/skill:port {request}").into()), "{log}");
+}

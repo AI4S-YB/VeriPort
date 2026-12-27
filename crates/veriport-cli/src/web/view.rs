@@ -132,6 +132,7 @@ fn detection(found: &Detection) -> Value {
     json!({
         "claude": tool(&found.claude),
         "pi": tool(&found.pi),
+        "piTooOld": found.too_old("pi"),
         "cargo": tool(&found.cargo),
         "git": tool(&found.git),
         "gitInstall": veriport_core::history::how_to_install(),

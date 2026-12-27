@@ -115,13 +115,37 @@ pub struct Detection {
     pub blocked: Vec<String>,
 }
 
+/// 能用的最旧的 pi：启动参数和 `--no-extensions` 的含义都对照过这个版本的源码。
+/// 用到更新的 pi 才有的参数或行为时，把它一起提高。
+pub const PI_MINIMUM: [u32; 3] = [0, 99, 2];
+
+/// `--version` 输出里的版本号，例如 `1.4.0`、`v1.4.0`、`1.13.0-beta.1`（后缀不看）。认不出来是 `None`。
+fn version_numbers(text: &str) -> Option<[u32; 3]> {
+    let core = text.trim().trim_start_matches('v').split(['-', '+', ' ']).next()?;
+    let parts = core.split('.').map(|part| part.parse().ok()).collect::<Option<Vec<u32>>>()?;
+    parts.try_into().ok()
+}
+
 impl Detection {
-    /// 还缺什么，缺了就启动不了。
     /// 这个 Agent 的程序：pi 或 Claude Code。
     pub fn agent(&self, agent: &str) -> &Tool {
         if agent == "pi" { &self.pi } else { &self.claude }
     }
 
+    /// 装了但太旧，用不了：说明现在是哪一版、怎样升级。版本号认不出来时不拦。
+    pub fn too_old(&self, agent: &str) -> Option<String> {
+        if agent != "pi" || self.pi.path.is_none() || version_numbers(&self.pi.version)? >= PI_MINIMUM {
+            return None;
+        }
+        let needed = PI_MINIMUM.map(|part| part.to_string()).join(".");
+        Some(tf!(
+            "pi {} is too old, VeriPort needs {needed} or later: run `pi update`; if pi is a standalone program, download the new one from https://github.com/earendil-works/pi/releases/latest",
+            "pi {} 太旧，VeriPort 需要 {needed} 或更新的版本：运行 `pi update`；如果装的是独立程序，到 https://github.com/earendil-works/pi/releases/latest 下载新版",
+            self.pi.version.trim()
+        ))
+    }
+
+    /// 还缺什么，缺了就启动不了。
     pub fn problems(&self, agent: &str, via_gateway: bool) -> Vec<String> {
         let mut problems = Vec::new();
         match agent {
@@ -135,6 +159,7 @@ impl Detection {
                         .to_string(),
                     );
                 }
+                problems.extend(self.too_old(agent));
                 if self.plugin.as_ref().is_some_and(|plugin| !plugin.join("pi").join("veriport.ts").is_file()) {
                     problems.push(
                         t!(
@@ -205,7 +230,7 @@ impl Detection {
 }
 
 /// 图形界面从 Finder 启动时 PATH 很短，所以除了 PATH 还看几个常见的安装位置。
-fn search_dirs() -> Vec<PathBuf> {
+pub(crate) fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
     if let Ok(exe) = std::env::current_exe() {
         dirs.extend(exe.parent().map(Path::to_path_buf));
@@ -251,18 +276,15 @@ fn is_executable(path: &Path) -> bool {
 }
 
 fn version_of(path: &Path) -> String {
-    let output = crate::background_command(path).arg("--version").stdin(Stdio::null()).output();
+    let output = crate::shim::command(path).and_then(|mut command| Ok(command.arg("--version").stdin(Stdio::null()).output()?));
     match output {
         Ok(output) => String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or_default().trim().to_string(),
         Err(error) => tf!("cannot run: {error}", "无法运行：{error}"),
     }
 }
 
-fn tool(name: &str) -> Tool {
-    match which(name) {
-        Some(path) => Tool { version: version_of(&path), path: Some(path) },
-        None => Tool::default(),
-    }
+fn tool(path: Option<PathBuf>) -> Tool {
+    path.map(|path| Tool { version: version_of(&path), path: Some(path) }).unwrap_or_default()
 }
 
 /// 插件目录：环境变量指定的，或者从本程序所在位置向上找（源码目录里构建出来的程序）。
@@ -576,11 +598,12 @@ fn message(url: &str, body: &serde_json::Value, seconds: u32) -> Result<(serde_j
 pub fn detect(gateway: &str) -> Detection {
     let blocked = blocked_models();
     Detection {
-        pi: tool("pi"),
-        claude: tool("claude"),
-        veriport: tool("veriport"),
-        cargo: tool("cargo"),
-        git: crate::history::find_git().map(|path| Tool { version: version_of(&path), path: Some(path) }).unwrap_or_default(),
+        // Windows 上 npm 和 pi 的安装脚本装出来的是 `pi.cmd`。
+        pi: tool(crate::shim::find("pi")),
+        claude: tool(which("claude")),
+        veriport: tool(which("veriport")),
+        cargo: tool(which("cargo")),
+        git: tool(crate::history::find_git()),
         linker: crate::setup::has_linker(),
         evaluator: crate::setup::evaluator_ready(),
         plugin: plugin_dir(),
@@ -984,6 +1007,8 @@ fn launch(workdir: &Path, config: &Config, detection: &Detection, resume: Option
     let (Some(claude), Some(veriport), Some(plugin)) = (agent, &detection.veriport.path, &detection.plugin) else {
         bail!("{}", t!("the detection result is incomplete", "检测结果不完整"));
     };
+    // 命令行的开头：程序本身，或者 `node.exe <入口>`。
+    let program: Vec<String> = crate::shim::command_line(claude)?.into_iter().map(|part| part.to_string_lossy().into_owned()).collect();
     fs::create_dir_all(workdir).with_context(|| tf!("cannot create {}", "无法创建 {}", workdir.display()))?;
     #[cfg(not(windows))]
     let workdir = workdir.canonicalize()?;
@@ -1071,11 +1096,12 @@ exit "$status"
     if with_pi {
         // 只载入 VeriPort 自己的扩展和入口技能：用户平时装的扩展、技能、MCP 和项目里的配置都不带进来，
         // 这样每一次工具调用都经过 `veriport guard`。
+        // `--no-extensions` 连 pi 内置的 MCP 扩展一起关掉。不要再加 `--no-mcp`：1.0.4 之前的 pi 不认识它，会直接退出。
         arguments.extend(["--no-extensions", "--extension"].map(String::from));
         arguments.push(text(plugin.join("pi").join("veriport.ts")));
         arguments.extend(["--no-skills", "--skill"].map(String::from));
         arguments.push(text(plugin.join("skills").join("port")));
-        arguments.extend(["--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve", "--offline"].map(String::from));
+        arguments.extend(["--no-prompt-templates", "--no-themes", "--no-approve", "--offline"].map(String::from));
         arguments.extend(["--tools".to_string(), PI_TOOLS.to_string(), "--session-dir".to_string(), text(runs.join("pi-sessions"))]);
         arguments.extend(["--append-system-prompt".to_string(), text(plugin.join("pi").join("supervisor.md"))]);
         if config.via_gateway() {
@@ -1104,14 +1130,14 @@ exit "$status"
     };
     let mut command = match &session {
         Some(session) => {
-            arguments.splice(0..0, [claude.to_string_lossy().into_owned()]);
+            arguments.splice(0..0, program);
             let flag = if resume.is_some() { "--resume" } else { "--session-id" };
             arguments.extend([flag.to_string(), session.id.clone()]);
             host(arguments, session.screen.clone(), session.keys.clone())?
         }
         #[cfg(windows)]
         None => {
-            arguments.splice(0..0, [claude.to_string_lossy().into_owned(), "-p".to_string()]);
+            arguments.splice(0..0, program.into_iter().chain(["-p".to_string()]));
             arguments.extend(headless.iter().map(|flag| flag.to_string()));
             host(arguments, log.clone(), PathBuf::new())?
         }
@@ -1119,7 +1145,7 @@ exit "$status"
         #[cfg(not(windows))]
         None if with_pi => {
             let prompt = arguments.remove(0);
-            let mut pi = vec![text(claude.clone())];
+            let mut pi = program;
             pi.extend(arguments);
             pi.extend(["--mode", "rpc"].map(String::from));
             let job = crate::drive::Job { command: pi, prompt, live: log.with_extension("live"), inbox: log.with_extension("inbox") };
@@ -1131,7 +1157,7 @@ exit "$status"
         #[cfg(not(windows))]
         None => {
             let mut command = crate::background_command("sh");
-            command.arg("-c").arg(script).arg("veriport-run").arg(claude).arg("-p").args(arguments);
+            command.arg("-c").arg(script).arg("veriport-run").args(program).arg("-p").args(arguments);
             command.args(headless);
             command
         }
