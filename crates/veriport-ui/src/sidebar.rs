@@ -2,7 +2,7 @@
 
 use crate::*;
 
-/// 标志：一个勾，前半段是旧的灰色，后半段是铁锈色。
+/// 标志：一个勾，前半段是旧的灰色，后半段是铁锈色。应用图标也从这里画，改了要运行 `icon/make.py`。
 const LOGO: [&str; 12] = [
     "............",
     "..........o.",
@@ -24,6 +24,7 @@ const MODELS: [&str; 9] = ["..o.o.o..", ".ooooooo.", "oo.....oo", ".o.ooo.o.", "
 const RUN: [&str; 9] = [".oo......", ".oooo....", ".oooooo..", ".oooooooo", ".oooooooo", ".oooooo..", ".oooo....", ".oo......", "........."];
 const SCREEN: [&str; 9] = [".........", "ooooooooo", "o.......o", "o.o.....o", "o..o....o", "o.o..oo.o", "o.......o", "ooooooooo", "........."];
 const DECIDE: [&str; 9] = ["........o", ".......oo", "oooooooo.", "o....oo..", "o.oooo.o.", "o..oo..o.", "o......o.", "oooooooo.", "........."];
+const PAPER: [&str; 9] = [".oooooo..", ".o....oo.", ".o.oo..o.", ".o.....o.", ".o.ooo.o.", ".o.....o.", ".o.ooo.o.", ".o.....o.", ".ooooooo."];
 const BARS: [&str; 9] = [".........", "......oo.", "......oo.", "...oo.oo.", "...oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "........."];
 const STEPS: [&str; 9] = ["oo.......", "oo.oooooo", ".........", "oo.......", "oo.oooo..", ".........", "oo.......", "oo.oooooo", "........."];
 const CLOCK: [&str; 9] = ["..oooo...", ".o....o..", "o..o...o.", "o..o...o.", "o..ooo.o.", "o......o.", ".o....o..", "..oooo...", "........."];
@@ -55,6 +56,7 @@ impl Dashboard {
             self.follow(cx);
         }
         self.read_history(true, cx);
+        self.read_documents(cx);
         cx.notify();
     }
 
@@ -99,7 +101,8 @@ impl Dashboard {
                     .px_2()
                     .pb_1()
                     .child(div().flex_none().p(px(3.)).rounded(px(7.)).bg(rgb(TEXT)).child(cast::pixels(&LOGO, RUST, 24.)))
-                    .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child("VeriPort")),
+                    .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child("VeriPort"))
+                    .child(muted(concat!("v", env!("CARGO_PKG_VERSION"))).pt(px(3.))),
             )
             .child(group(t!("Get ready", "准备")))
             .child(self.nav("nav-setup", &SETUP, t!("Setup", "环境"), Tab::Setup, todo(self.environment_ready()), cx))
@@ -108,6 +111,7 @@ impl Dashboard {
             .child(self.nav("nav-run", &RUN, t!("Tasks", "任务管理"), Tab::Launch, busy, cx))
             .child(self.nav("nav-terminal", &SCREEN, t!("Agent activity", "Agent 活动"), Tab::Terminal, activity, cx))
             .child(self.nav("nav-decide", &DECIDE, t!("Decisions", "决定"), Tab::Decide, waiting, cx))
+            .child(self.nav("nav-documents", &PAPER, t!("Documents", "文档"), Tab::Documents, if self.library.unsaved() { Hint::Todo } else { Hint::None }, cx))
             .child(group(t!("Results", "结果")))
             .child(self.nav("nav-overview", &BARS, t!("Overview", "总览"), Tab::Overview, Hint::None, cx))
             .child(self.nav("nav-timeline", &STEPS, t!("Timeline", "时间线"), Tab::Timeline, events, cx))

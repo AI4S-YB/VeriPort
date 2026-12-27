@@ -120,13 +120,14 @@ impl Dashboard {
         cx.notify();
     }
 
-    /// 再启动一次，让它按记下的决定接着做：只把那句话填好，启动仍由用户点。
-    fn go_on(&mut self, cx: &mut Context<Self>) {
+    /// 再启动一次，让它按记下的决定接着做：只把那句话填好（`more` 是还要说的），启动仍由用户点。
+    pub fn go_on(&mut self, more: &str, cx: &mut Context<Self>) {
         let name = self.dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let request = tf!(
             "The project {name} already exists; continue from the position recorded in veriport/ledger.md",
             "{name} 这个项目已经建好，从 veriport/ledger.md 记录的位置接着做"
         );
+        let request = if more.is_empty() { request } else { format!("{request}{}{more}", t!(". ", "。")) };
         self.request_input.update(cx, |input, cx| input.set_text(&request, cx));
         self.config.request = request;
         self.new_task = true;
@@ -240,7 +241,6 @@ impl Dashboard {
     }
 
     fn contract_card(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
-        const ID: &str = "contract";
         let named = self.researcher(cx).is_some();
         let ready = named && !self.desk.drafting;
         let hint = if self.desk.drafting {
@@ -259,10 +259,9 @@ impl Dashboard {
                     .gap_3()
                     .child(badge(t!("Contract", "契约"), AMBER).mt(px(2.)))
                     .child(div().flex_1().min_w_0().child(heading(tf!("Approve the contract for {}", "批准 {} 的移植契约", draft.reference))).child(muted(t!("What will be ported, and how good it has to be", "移植什么，做到什么程度"))))
-                    .child(self.source_link(ID, vec![draft.path.clone(), draft.path.with_file_name("milestones.yaml")], cx)),
+                    .child(pill("contract-read", t!("Read and edit", "查看和修改"), false).on_click(cx.listener(|this, _, _, cx| this.show_document(veriport_core::project::CONTRACT, cx)))),
             )
             .child(div().flex().flex_col().gap_1().children(draft.facts.iter().map(|(name, text)| Self::fact(name, text.clone()))))
-            .children(self.source(ID))
             .child(
                 div()
                     .flex()
@@ -300,7 +299,7 @@ impl Dashboard {
             ),
             None => (
                 t!("Nothing is running. To have the agents go on from here, start another run.", "现在没有在进行的运行。要让各个角色接着做，再启动一次。"),
-                pill("desk-continue", t!("Continue the port", "接着做"), false).on_click(cx.listener(|this, _, _, cx| this.go_on(cx))),
+                pill("desk-continue", t!("Continue the port", "接着做"), false).on_click(cx.listener(|this, _, _, cx| this.go_on("", cx))),
             ),
         };
         Some(card().flex_row().items_center().gap_3().child(mark(Some(true))).child(div().flex_1().min_w_0().child(div().child(text)).child(muted(next))).child(button))

@@ -117,6 +117,44 @@ fn a_decision_goes_only_to_the_project_on_the_page() {
 }
 
 #[test]
+fn a_document_is_opened_and_changed_only_in_the_project_on_the_page() {
+    let page = Page::open("documents");
+    let port = page.home.join("work/port");
+    assert!(Command::new(VERIPORT).arg("-C").arg(&port).args(["init", "--request", "rewrite tool"]).env("HOME", &page.home).stdout(Stdio::null()).status().unwrap().success());
+    fs::write(port.join("specs/cli.md"), "# Options\n\n<b>one</b>\n").unwrap();
+    let token = page.enter().1["token"].as_str().unwrap().to_string();
+    let ask = |method: &str, path: &str, body: &str| {
+        let (status, answer) = page.ask(method, path, "localhost", &token, body);
+        (status, serde_json::from_str::<Value>(&answer).unwrap_or(Value::Null))
+    };
+    // 页面隔一会儿才发现新建的项目。
+    let state = (0..60).find_map(|_| {
+        let state = ask("GET", "/api/state", "").1;
+        if state["dir"].as_str().is_some_and(|dir| dir.ends_with("port")) {
+            return Some(state);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        None
+    }).expect("项目没有出现");
+    let dir = state["dir"].as_str().unwrap().to_string();
+    assert!(state["docs"]["rows"].as_array().unwrap().iter().any(|row| row["rel"] == "specs/cli.md"), "{}", state["docs"]);
+    assert_eq!(page.ask("GET", &format!("/api/document?dir={dir}&rel=specs/cli.md"), "localhost", "", "").0, 403);
+    assert_eq!(ask("GET", "/api/document?dir=/somewhere/else&rel=specs/cli.md", "").0, 400);
+    assert_eq!(ask("GET", &format!("/api/document?dir={dir}&rel=veriport/evaluator.yaml"), "").0, 400);
+    let (status, open) = ask("GET", &format!("/api/document?dir={dir}&rel=specs/cli.md"), "");
+    assert_eq!((status, open["blocks"][0]["kind"].as_str()), (200, Some("heading")));
+
+    let save = |dir: &str, version: &str, text: &str| ask("POST", "/api/document", &json!({"dir": dir, "rel": "specs/cli.md", "version": version, "text": text, "changed": ["specs/cli.md"]}).to_string());
+    let version = open["version"].as_str().unwrap();
+    assert_eq!(save("/somewhere/else", version, "x").0, 400);
+    let (status, saved) = save(&dir, version, "# Options\n\ntwo\n");
+    assert_eq!((status, saved["said"]["saved"].as_str()), (200, Some("done")));
+    assert!(saved["said"]["tell"].as_str().unwrap().contains("specs/cli.md"));
+    assert_eq!(save(&dir, version, "three").1["said"]["saved"], "conflict");
+    assert_eq!(fs::read_to_string(port.join("specs/cli.md")).unwrap(), "# Options\n\ntwo\n");
+}
+
+#[test]
 fn the_page_lists_the_history_and_rolls_back_only_the_project_it_shows() {
     let page = Page::open("history");
     let work = page.home.join("work");

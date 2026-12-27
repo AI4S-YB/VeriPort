@@ -29,6 +29,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$built/veriport" "$built/veriport-ui" "$app/Contents/MacOS/"
 cp -R .claude-plugin agents skills hooks scripts pi examples LICENSE "$app/Contents/Resources/"
+cp crates/veriport-ui/icon/VeriPort.icns "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -38,6 +39,7 @@ cat > "$app/Contents/Info.plist" <<EOF
     <key>CFBundleDisplayName</key><string>VeriPort</string>
     <key>CFBundleIdentifier</key><string>org.ai4s-yb.veriport</string>
     <key>CFBundleExecutable</key><string>veriport-ui</string>
+    <key>CFBundleIconFile</key><string>VeriPort</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>

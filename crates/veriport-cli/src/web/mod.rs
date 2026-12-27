@@ -25,7 +25,8 @@ use serde_json::{json, Value};
 use veriport_core::lang::{self, Lang};
 use veriport_core::transcript::Kind;
 use veriport_core::tty::Message;
-use veriport_core::{branches, launch, prefs, t, tf};
+use veriport_core::documents::Saved;
+use veriport_core::{branches, documents, launch, prefs, t, tf};
 
 use app::Shared;
 use http::{Request, Response};
@@ -217,6 +218,7 @@ impl Site {
             "/api/rollback" => Response::json(200, &history::preview(&shared.history_project(Some(request.query("dir")))?, request.query("id"))?),
             "/api/leftovers" => Response::json(200, &view::leftovers(&shared.leftovers(request.query("run"))?)),
             "/api/source" => Response::json(200, &json!({"text": shared.source(request.query("id"))?})),
+            "/api/document" => Response::json(200, &view::document(&shared.document(request.query("dir"), request.query("rel"))?)),
             "/api/dirs" => Response::json(200, &directories(request.query("path"))?),
             "/api/log" => {
                 let (start, lines, more) = shared.log(request.query("target"), request.query("from").parse().unwrap_or(0));
@@ -340,6 +342,16 @@ impl Site {
             "/api/clean" => said = json!(shared.clean(text("dir"), text("run"))?),
             "/api/say" => shared.say(text("run"), text("text"))?,
             "/api/decide" => said = json!(shared.record(text("dir"), text("id"), text("decision"), text("by"), text("note"))?),
+            "/api/document" => {
+                let saved = match shared.save_document(text("dir"), text("rel"), text("version"), text("text"))? {
+                    Saved::Done => "done",
+                    Saved::Same => "same",
+                    Saved::Conflict => "conflict",
+                };
+                // 还没告诉监督者的都写进同一句话。
+                let changed: Vec<String> = body.get("changed").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                said = json!({"saved": saved, "tell": documents::tell(&changed)});
+            }
             "/api/approve" => said = json!(shared.approve(text("dir"), text("by"))?),
             "/api/rollback" => said = json!(shared.rollback(text("dir"), text("id"))?),
             _ => return Ok(Response::error(404, "not found")),

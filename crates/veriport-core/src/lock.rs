@@ -76,6 +76,10 @@ pub fn hash_file(path: &Path) -> Result<String> {
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// 项目内所有文件的相对路径（正斜杠分隔），按字典序。
 pub fn walk(root: &Path) -> Result<Vec<String>> {
     fn visit(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {

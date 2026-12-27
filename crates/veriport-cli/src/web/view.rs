@@ -5,6 +5,7 @@ use veriport_core::advice::Effect;
 use veriport_core::attest::Trust;
 use veriport_core::cast;
 use veriport_core::decide::{Draft, Item};
+use veriport_core::documents::{self, Access, Doc, Page};
 use veriport_core::eval::Layer;
 use veriport_core::events::{self, EvalBrief, Event, Group};
 use veriport_core::findings::Class;
@@ -69,12 +70,37 @@ pub fn state(app: &App) -> Value {
             "liveRun": app.live_run().map(|run| &run.id),
             "researcher": prefs::researcher(),
         },
+        "docs": {
+            "rows": app.docs.iter().map(doc).collect::<Vec<_>>(),
+            "writing": app.writing,
+        },
         "summary": app.view.as_ref().ok().map(summary),
         "summaryProblem": app.view.as_ref().err(),
         "eventCount": app.events.len(),
         // 最新的快照：变了，“历史”页就要重读。
         "snapshot": veriport_core::Project::discover(&app.dir).ok().and_then(|project| veriport_core::history::latest(&project)),
     })
+}
+
+fn doc(doc: &Doc) -> Value {
+    json!({
+        "rel": doc.rel,
+        "title": doc.title,
+        "group": doc.group.label(),
+        "access": match doc.access {
+            Access::Edit => "edit",
+            Access::Locked { .. } => "locked",
+            Access::Read => "read",
+        },
+        "note": doc.note(),
+        "when": doc.when(),
+        "modified": doc.modified,
+    })
+}
+
+/// 打开的一份文档：排好版的和原文。
+pub fn document(page: &Page) -> Value {
+    json!({"doc": doc(&page.doc), "text": page.text, "version": page.version, "blocks": page.blocks(), "ask": documents::ask(&page.doc.rel)})
 }
 
 /// 各角色的形象，只随语言变。

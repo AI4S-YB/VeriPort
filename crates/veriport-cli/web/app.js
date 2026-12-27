@@ -78,6 +78,7 @@ const ICONS = {
   run: [".oo......", ".oooo....", ".oooooo..", ".oooooooo", ".oooooooo", ".oooooo..", ".oooo....", ".oo......", "........."],
   terminal: [".........", "ooooooooo", "o.......o", "o.o.....o", "o..o....o", "o.o..oo.o", "o.......o", "ooooooooo", "........."],
   decide: ["........o", ".......oo", "oooooooo.", "o....oo..", "o.oooo.o.", "o..oo..o.", "o......o.", "oooooooo.", "........."],
+  documents: [".oooooo..", ".o....oo.", ".o.oo..o.", ".o.....o.", ".o.ooo.o.", ".o.....o.", ".o.ooo.o.", ".o.....o.", ".ooooooo."],
   overview: [".........", "......oo.", "......oo.", "...oo.oo.", "...oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "oo.oo.oo.", "........."],
   timeline: ["oo.......", "oo.oooooo", ".........", "oo.......", "oo.oooo..", ".........", "oo.......", "oo.oooooo", "........."],
   history: ["..oooo...", ".o....o..", "o..o...o.", "o..o...o.", "o..ooo.o.", "o......o.", ".o....o..", "..oooo...", "........."],
@@ -92,6 +93,8 @@ let P = null;
 let E = { hidden: 0, rows: [] };
 /** The snapshots of the project and what changed since the last one; null until read. */
 let H = null;
+/** The document that is open: its text and layout; null until read. */
+let D = null;
 /** What only this page knows: where the user is and what is half filled in. */
 const ui = {
   tab: null, busy: "", toast: "", offline: false,
@@ -104,6 +107,8 @@ const ui = {
   folders: null,
   back: null, returned: null, remove: null, removed: null,
   after: null,
+  // doc: the open document of each project; edits: unsaved text by project and document; told: saved but not yet passed on.
+  doc: {}, raw: false, edits: {}, told: null,
 };
 let token = localStorage.getItem("veriport-token") || "";
 
@@ -164,7 +169,8 @@ function accept(state) {
   const names = providers();
   if (!names.includes(ui.provider)) ui.provider = provider(S.config.model) && names.includes(provider(S.config.model)) ? provider(S.config.model) : names[0] || "";
   if (!before || before.eventCount !== S.eventCount || before.dir !== S.dir || before.lang !== S.lang) loadEvents();
-  if (before && before.dir !== S.dir) Object.assign(ui, { back: null });
+  if (before && before.dir !== S.dir) Object.assign(ui, { back: null, told: null });
+  if (ui.tab === "documents") loadDocument();
   if (ui.tab === "history" && (!before || ["snapshot", "eventCount", "dir", "lang"].some((key) => before[key] !== S[key]))) loadHistory();
   render();
 }
@@ -185,12 +191,35 @@ async function loadHistory() {
   }
 }
 
+/** The documents that have unsaved changes on this page. */
+const editKey = (rel) => `${S.dir}\n${rel}`;
+const dirty = (edit) => !!edit && edit.text !== edit.before;
+const chosenDoc = () => S.docs.rows.find((doc) => doc.rel === ui.doc[S.dir]) || S.docs.rows[0];
+
+/** Read the open document again when it is another one, or when its file changed. */
+async function loadDocument() {
+  const doc = chosenDoc();
+  if (!doc) return void (D = null);
+  const [dir, lang] = [S.dir, S.lang];
+  const current = (page) => page && page.dir === dir && page.lang === lang && page.doc.rel === doc.rel && page.doc.modified === doc.modified && page.doc.access === doc.access;
+  if (current(D)) return;
+  try {
+    const page = await call(`/api/document?dir=${encodeURIComponent(dir)}&rel=${encodeURIComponent(doc.rel)}`);
+    // Another document may have been chosen while this one was being read.
+    if (S.dir === dir && chosenDoc()?.rel === doc.rel) D = { ...page, dir, lang };
+    render();
+  } catch (error) {
+    if (error instanceof Refused || error instanceof TypeError) fail(error);
+    // The file is gone or was moved: the next poll brings the new list.
+  }
+}
+
 async function poll() {
   for (;;) {
     if (!document.hidden && token) {
       try {
         // While a decision is being made the program does not switch to the project of a new run.
-        accept(await call("/api/state" + (["decide", "history"].includes(ui.tab) ? "?hold=1" : "")));
+        accept(await call("/api/state" + (["decide", "history"].includes(ui.tab) || (ui.tab === "documents" && Object.values(ui.edits).some(dirty)) ? "?hold=1" : "")));
       } catch (error) {
         if (error instanceof Refused) return gate();
         ui.offline = true;
@@ -212,6 +241,7 @@ function go(tab) {
   history.replaceState(null, "", "#" + tab);
   document.querySelector("main")?.scrollTo(0, 0);
   if (tab === "history") loadHistory();
+  if (tab === "documents") loadDocument();
   render();
 }
 
@@ -568,7 +598,7 @@ function startCard() {
       mode("bypassPermissions", T("On its own", "自动运行"), T("The model runs any command without asking. Use it only in a directory and on a machine you are willing to hand over.", "模型不经确认就能运行任何命令。只在你愿意交给它的目录和机器上用。"), "red"))),
     field(T("Contract", "契约"), segments([[false, T("Approved automatically", "自动批准")], [true, T("Wait for me", "等我批准")]], ui.confirm, (confirm) => set({ confirm })),
       h("div.muted", ui.confirm
-        ? T("The run stops when the contract is drafted. You read it and approve it on the Decisions page.", "契约（做什么、做到什么程度）写好后停下，你在“决定”页看过再批准。")
+        ? T("The run stops when the contract is drafted. Read it and the specs on the Documents page, change what you want, then approve it on the Decisions page.", "契约（做什么、做到什么程度）写好后停下，你在“文档”页看契约和规格，想改就改，再到“决定”页批准。")
         : T("The contract says what is ported and how good it has to be. The run goes on as soon as it is drafted.", "契约写明做什么、做到什么程度。写好后不等你，直接往下做。"))),
     field(T("Time limit", "时间上限"), segments([[1, T("1 hour", "1 小时")], [3, T("3 hours", "3 小时")], [8, T("8 hours", "8 小时")], [0, T("No limit", "不限")]], ui.hours, (hours) => set({ hours }))),
     field(T("Milestones at once", "同时做的里程碑"), h("div.row", textInput("parallel", "2", { type: "number", min: "1", step: "1", style: "width:88px", "aria-label": T("Milestones at once", "同时做的里程碑") }),
@@ -1006,23 +1036,29 @@ function itemCard(item) {
 
 function contractCard({ reference, facts }) {
   return h("div.card.wide", { "data-key": "contract" },
-    h("div.row.top", badge(T("Contract", "契约"), "amber"), h("div.grow", h("h2", T(`Approve the contract for ${reference}`, `批准 ${reference} 的移植契约`)), h("div.muted", T("What will be ported, and how good it has to be", "移植什么，做到什么程度"))), readButton("contract")),
-    factList(facts), source("contract"),
+    h("div.row.top", badge(T("Contract", "契约"), "amber"), h("div.grow", h("h2", T(`Approve the contract for ${reference}`, `批准 ${reference} 的移植契约`)), h("div.muted", T("What will be ported, and how good it has to be", "移植什么，做到什么程度"))), pill(T("Read and edit", "查看和修改"), () => openDoc("veriport/contract.yaml"))),
+    factList(facts),
     h("div.row", primary(T("Approve and lock", "批准并锁定"), () => settle("approve", {}), named() && !S.desk.drafting),
       S.desk.drafting ? h("span.note.amber", T("The spec-writer is still working on it.", "规格 Agent 还在写，等它写完。"))
         : !named() ? h("span.note.amber", T("Write your name above first.", "先在上面写上你的名字。"))
         : h("span.muted", T("Once locked, no agent can change it.", "锁定之后，任何 Agent 都不能再改。"))));
 }
 
+/** Fill in the request that continues this project; starting it is left to the user. */
+function goOn(more = "") {
+  const name = S.dir.split("/").pop();
+  ui.request = T(`The project ${name} already exists; continue from the position recorded in veriport/ledger.md`, `${name} 这个项目已经建好，从 veriport/ledger.md 记录的位置接着做`) + (more && T(". ", "。") + more);
+  go("run");
+}
+
 function outcomeCard() {
   if (!ui.outcome) return null;
-  const name = S.dir.split("/").pop();
   const [next, button] = S.desk.liveRun
     ? [S.runs.find((one) => one.id === S.desk.liveRun)?.agent === "pi"
         ? T("The run does not notice by itself. Tell its supervisor on the Terminal page, in the box at the bottom.", "正在进行的运行不会自己发现。去“终端”页，在底部的输入框里告诉监督者一声。")
         : T("The run does not notice by itself. Tell Claude Code to continue in the terminal.", "正在进行的运行不会自己发现。去终端对 Claude Code 说一声“继续”。"), pill(T("Go to the terminal", "去终端"), () => { ui.target = S.desk.liveRun; go("terminal"); })]
     : [T("Nothing is running. To have the agents go on from here, start another run.", "现在没有在进行的运行。要让各个角色接着做，再启动一次。"),
-      pill(T("Continue the port", "接着做"), () => { ui.request = T(`The project ${name} already exists; continue from the position recorded in veriport/ledger.md`, `${name} 这个项目已经建好，从 veriport/ledger.md 记录的位置接着做`); go("run"); })];
+      pill(T("Continue the port", "接着做"), () => goOn())];
   return h("div.card", h("div.row", mark(true), h("div.grow", h("div", ui.outcome), h("div.muted", next)), button));
 }
 
@@ -1048,6 +1084,143 @@ function decidePage() {
           pill(T("Change", "更改"), () => { pick(item.id, own ? "" : decision); if (own) set({ answer: decision }); }));
       })))];
 }
+
+// ───────────── documents ─────────────
+
+function openDoc(rel) {
+  ui.doc[S.dir] = rel;
+  document.querySelector(".paper")?.scrollTo(0, 0);
+  go("documents");
+}
+
+/** Put a message where the agents will read it: the box of a running pi, the terminal of Claude Code, or a new run. */
+function pass(text) {
+  const run = S.runs.find((one) => one.id === S.desk.liveRun);
+  if (!run) return goOn(text);
+  ui.target = run.id;
+  if (run.agent === "pi") ui.say = text;
+  else copy(text);
+  go("terminal");
+}
+
+const inline = (spans) => spans.map(({ text, bold, italic, code }) => (code ? h("code", text) : bold || italic ? h("span", { class: (bold ? "bold " : "") + (italic ? "italic" : "") }, text) : text));
+
+function paper(block, index) {
+  const indent = block.depth ? `margin-left:${(block.depth - 1) * 20}px` : null;
+  if (block.kind === "heading") return h("div.head", { class: "l" + block.level, "data-at": index, role: "heading", "aria-level": block.level }, inline(block.spans));
+  if (block.kind === "code") return h("pre", { style: indent }, block.text);
+  if (block.kind === "rule") return h("hr");
+  if (block.kind === "table") {
+    return h("div.sheet", h("table", h("thead", h("tr", block.head.map((cell) => h("th", inline(cell))))), h("tbody", block.rows.map((row) => h("tr", row.map((cell) => h("td", inline(cell))))))));
+  }
+  return h("div.para", { class: block.quote ? "quote" : "", style: indent }, block.depth > 0 && h("span.marker", block.marker), h("span.words", inline(block.spans)));
+}
+
+/** The laid out document, built once per version: it can be long, and the page is drawn often. */
+let drawn = { page: null, node: null };
+function laidOut(page) {
+  if (drawn.page !== page) drawn = { page, node: h("div.document", page.blocks.map(paper)) };
+  return drawn.node.cloneNode(true);
+}
+
+function startEdit() {
+  ui.edits[editKey(D.doc.rel)] = { version: D.version, before: D.text, text: D.text, problem: "", conflict: false };
+  render();
+  // The page is drawn in the next frame. Start at the top, where reading starts.
+  requestAnimationFrame(() => {
+    const area = document.querySelector("textarea.source");
+    if (!area) return;
+    area.setSelectionRange(0, 0);
+    area.focus({ preventScroll: true });
+    area.scrollTop = 0;
+  });
+}
+
+async function saveEdit(rel) {
+  const [key, edit] = [editKey(rel), ui.edits[editKey(rel)]];
+  const changed = [...new Set([...(ui.told?.changed || []), rel])];
+  try {
+    const { said, state } = await call("/api/document", { dir: S.dir, rel, version: edit.version, text: edit.text, changed });
+    if (said.saved === "conflict") Object.assign(edit, { conflict: true, problem: "" });
+    else {
+      delete ui.edits[key];
+      if (said.saved === "done") ui.told = { changed, text: said.tell };
+    }
+    accept(state);
+    render();
+  } catch (error) {
+    if (error instanceof Refused || error instanceof TypeError) return fail(error);
+    Object.assign(edit, { problem: error.message, conflict: false });
+    render();
+  }
+}
+
+/** The file changed since it was opened. Keep this text and save it over the new content, on the user's word. */
+async function keepMine(rel) {
+  const edit = ui.edits[editKey(rel)];
+  try {
+    const now = await call(`/api/document?dir=${encodeURIComponent(S.dir)}&rel=${encodeURIComponent(rel)}`);
+    Object.assign(edit, { version: now.version, conflict: false });
+    await saveEdit(rel);
+  } catch (error) {
+    fail(error);
+  }
+}
+
+const dropEdit = (rel) => { delete ui.edits[editKey(rel)]; render(); };
+
+function editor(doc, edit) {
+  return [
+    edit.conflict && h("div.row.wrap.note.amber", h("span.grow", T("This file was changed while you were editing, probably by an agent. Nothing was saved.", "你修改期间这个文件又变了，多半是 Agent 改的。还没有保存。")),
+      pill(T("Save mine over it", "用我的盖掉它"), () => keepMine(doc.rel)), pill(T("Drop mine, show the new one", "放弃我的，看新的"), () => dropEdit(doc.rel))),
+    edit.problem && h("div.note.red.wordy", edit.problem),
+    h("textarea.source", { "data-key": doc.rel, spellcheck: "false", "aria-label": doc.title, value: edit.text,
+      oninput: (event) => { edit.text = event.target.value; render(); },
+      onkeydown: (event) => { if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); if (dirty(edit) && !S.docs.writing) saveEdit(doc.rel); } } }),
+    h("div.row", primary(T("Save", "保存"), () => saveEdit(doc.rel), dirty(edit) && !S.docs.writing), pill(dirty(edit) ? T("Discard changes", "放弃修改") : T("Close", "关闭"), () => dropEdit(doc.rel)),
+      S.docs.writing ? h("span.note.amber", T("The spec-writer is still working. You can save when it is done.", "规格 Agent 还在写，等它写完才能保存。")) : h("span.muted", T("The previous version stays in the history.", "改之前的内容会留在历史里。"))),
+  ];
+}
+
+function toldCard() {
+  if (!ui.told) return null;
+  const run = S.runs.find((one) => one.id === S.desk.liveRun);
+  const [note, label] = !run ? [T("Nothing is running. The next run reads the new content.", "现在没有在进行的运行，下一次启动会读到新的内容。"), T("Continue the port", "接着做")]
+    : run.agent === "pi" ? [T("The run does not notice by itself.", "正在进行的运行不会自己发现。"), T("Tell the supervisor", "去告诉监督者")]
+    : [T("The run does not notice by itself. The message is copied; paste it in the terminal.", "正在进行的运行不会自己发现。会把要说的话复制好，去终端粘贴。"), T("Copy and go to the terminal", "复制并去终端")];
+  return h("div.card.saved", h("div.row", mark(true), h("div.grow", h("div", T(`Saved: ${ui.told.changed.join(", ")}`, `已保存：${ui.told.changed.join("、")}`)), h("div.muted", note)),
+    pill(label, () => { const { text } = ui.told; ui.told = null; pass(text); }), quiet(T("Close", "关闭"), () => set({ told: null }))));
+}
+
+function documentsPage() {
+  const head = title(T("Documents", "文档"), T("What is being ported and how it is judged, why, and how it went. You can change the specs, and the contract until it is approved.", "移植什么、怎么算对、理由和经过都在这里。规格可以改，契约在批准之前也可以改。"));
+  const rows = S.docs.rows;
+  if (!rows.length) {
+    return [head, h("div.card.empty", avatar("spec-writer", 44), h("h2", T("No documents yet", "还没有文档")),
+      h("div.muted", T("The profile comes first, then the contract and the specs. They appear here as soon as they are written.", "先有画像，再有契约和规格，写出来就会显示在这里。")))];
+  }
+  const doc = chosenDoc();
+  const page = D && D.dir === S.dir && D.doc.rel === doc.rel ? D : null;
+  const edit = ui.edits[editKey(doc.rel)];
+  const outline = !edit && !ui.raw && page?.blocks ? page.blocks.map((block, at) => ({ ...block, at })).filter((block) => block.kind === "heading" && block.level > 1 && block.level < 4) : [];
+  const jump = (at) => document.querySelector(`.paper [data-at="${at}"]`)?.scrollIntoView({ block: "start" });
+  const groups = [...new Set(rows.map((row) => row.group))];
+  const state = { edit: [T("editable", "可以改"), "green"], locked: [T("locked", "已锁定"), "gray"], read: [T("read only", "只读"), "gray"] }[doc.access];
+  return [head, toldCard(), h("div.library",
+    h("div.shelf", groups.map((group) => [h("div.group", { "data-key": group }, group), rows.filter((row) => row.group === group).map((row) => [
+      h("button.book", { "data-key": row.rel, class: row === doc ? "on" : "", "aria-current": row === doc ? "true" : null, title: row.rel, onclick: () => openDoc(row.rel) }, h("span.grow.cut", row.title), dirty(ui.edits[editKey(row.rel)]) && h("i.dot", { title: T("not saved", "还没有保存") })),
+      row === doc && outline.length > 2 && h("div.outline", { "data-key": "outline" }, outline.map((block) => h("button", { class: "l" + block.level, onclick: () => jump(block.at) }, block.spans.map((span) => span.text).join("")))),
+    ])])),
+    h("div.desk", { "data-key": doc.rel },
+      h("div.row.top", h("div.grow", h("div.row.small", h("h2.cut", doc.title), badge(...state)), h("div.muted.wordy", h("span.mono", doc.rel), ` · ${doc.when} · ${doc.note}`)),
+        !edit && page?.blocks && segments([[false, T("Layout", "排版")], [true, T("Source", "原文")]], ui.raw, (raw) => set({ raw })),
+        !edit && doc.access === "edit" && pill(T("Ask the agents", "请 Agent 改"), () => pass(page?.ask || ""), { disabled: !page }),
+        !edit && doc.access === "edit" && primary(T("Edit", "修改"), startEdit, !!page && !S.docs.writing)),
+      !edit && doc.access === "edit" && S.docs.writing && h("div.note.amber", T("The spec-writer is still working on these documents.", "规格 Agent 还在写这些文档，等它写完再改。")),
+      edit ? editor(doc, edit) : h("div.paper", !page ? h("div.muted", T("Reading…", "正在读取…")) : ui.raw || !page.blocks ? h("pre.whole", page.text) : laidOut(page))))];
+}
+
+window.addEventListener("beforeunload", (event) => { if (Object.values(ui.edits).some(dirty)) event.preventDefault(); });
 
 // ───────────── results ─────────────
 
@@ -1219,7 +1392,7 @@ function historyPage() {
 
 /** Which project these pages are about, and the others in the directory to switch to. */
 function projectBar() {
-  if (!["decide", "overview", "timeline", "history"].includes(ui.tab) || !S.projects.length) return null;
+  if (!["decide", "documents", "overview", "timeline", "history"].includes(ui.tab) || !S.projects.length) return null;
   const dot = (one) => one.running && h("i.dot.busy");
   return h("div.row.small.wrap.projects", h("span.muted", T("Project", "项目")),
     S.projects.length > 1
@@ -1228,7 +1401,7 @@ function projectBar() {
     S.projects.some((one) => one.running) && h("span.muted", T("Blue dot: a run is working on it", "蓝点：有运行正在做它")));
 }
 
-const PAGES = { setup: setupPage, models: modelsPage, run: runPage, terminal: terminalPage, decide: decidePage, overview: overviewPage, timeline: timelinePage, history: historyPage };
+const PAGES = { setup: setupPage, models: modelsPage, run: runPage, terminal: terminalPage, decide: decidePage, documents: documentsPage, overview: overviewPage, timeline: timelinePage, history: historyPage };
 
 function sidebar() {
   const found = S.detection;
@@ -1238,9 +1411,10 @@ function sidebar() {
   const nav = (tab, name, hint) => h("button.nav", { class: ui.tab === tab ? "on" : "", "aria-current": ui.tab === tab ? "page" : null, title: name, onclick: () => go(tab) }, pixels(ICONS[tab], (cell) => (cell === "o" ? "currentColor" : null), 18), h("span", name), hint);
   const other = S.lang === "zh" ? ["en", "English"] : ["zh", "中文"];
   return h("nav.side",
-    h("div.brand", h("span.logo", pixels(LOGO, (cell) => ({ o: "#e8743b", m: "#9aa4af" })[cell], 24)), h("div", "VeriPort")),
+    h("div.brand", h("span.logo", pixels(LOGO, (cell) => ({ o: "#e8743b", m: "#9aa4af" })[cell], 24)), h("div", "VeriPort", h("span.release", "v" + S.version))),
     h("div.group", T("Get ready", "准备")), nav("setup", T("Setup", "环境"), todo(found && ready)), nav("models", T("Models", "模型"), todo(modelsReady())),
     h("div.group", T("Work", "工作")), nav("run", T("Run", "运行"), count(S.runs.filter((run) => run.running).length, "blue")), nav("terminal", T("Terminal", "终端")), nav("decide", T("Decisions", "决定"), count(S.desk.waiting, "amber")),
+    nav("documents", T("Documents", "文档"), Object.entries(ui.edits).some(([key, edit]) => key.startsWith(S.dir + "\n") && dirty(edit)) && h("i.dot")),
     h("div.group", T("Results", "结果")), nav("overview", T("Overview", "总览")), nav("timeline", T("Timeline", "时间线"), count(S.eventCount, "gray")), nav("history", T("History", "历史")),
     h("button.nav.lang", { onclick: () => setLang(other[0]) }, h("span.gray", other[1])));
 }
@@ -1261,7 +1435,7 @@ function render() {
     if (!token) return;
     document.documentElement.lang = S.lang;
     document.title = (S.desk.waiting ? `(${S.desk.waiting}) ` : "") + "VeriPort";
-    const fixed = ["terminal", "decide"].includes(ui.tab);
+    const fixed = ["terminal", "decide", "documents"].includes(ui.tab);
     const next = h("div", { id: "app" }, h("div.shell", sidebar(), h("main", { class: fixed ? "fixed" : "", "data-key": ui.tab },
       ui.offline && h("div.offline", T("VeriPort has stopped. Start veriport web again in the terminal and open the new link.", "VeriPort 已经停了。在终端里重新运行 veriport web，再打开新的链接。")),
       h("div.page", { class: ["overview", "timeline", "history"].includes(ui.tab) ? "tight" : "" }, projectBar(), PAGES[ui.tab]()))),

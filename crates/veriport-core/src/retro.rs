@@ -319,7 +319,7 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// 几时做成了什么：看得出时间花在哪里。
 fn timeline(project: &Project) -> String {
-    const KINDS: [&str; 15] = ["init", "worth", "approve", "relock", "seal", "submit", "rejected", "crosscheck", "milestone", "branch", "review", "merge", "rollback", "delegate", "report"];
+    const KINDS: [&str; 16] = ["init", "worth", "edit", "approve", "relock", "seal", "submit", "rejected", "crosscheck", "milestone", "branch", "review", "merge", "rollback", "delegate", "report"];
     let lines: Vec<String> = events::load(project)
         .iter()
         .filter(|event| KINDS.contains(&event.kind.as_str()))

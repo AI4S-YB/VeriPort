@@ -37,7 +37,7 @@ Download the macOS archive, unpack it and double-click `VeriPort.app`. The first
 
    ![Terminal](terminal.png)
 
-5. **Decisions** shows items that need your attention. Enter your name, choose an option and click **Record**. If you chose to approve the contract yourself, it appears here too. Open **Live terminal** and tell Claude Code to continue. If the run ended, click **Continue the port** to prepare the next run.
+5. **Decisions** shows items that need your attention. Enter your name, choose an option and click **Record**. If you chose to approve the contract yourself, it appears here too. Before approving, click **Read and edit** to read the contract and the specs on the **Documents** page and change them as you like. Open **Live terminal** and tell Claude Code to continue. If the run ended, click **Continue the port** to prepare the next run.
 
    ![Decisions](decide.png)
 
@@ -324,7 +324,7 @@ veriport-ui ~/ports --launch     # the desktop app
 veriport -C ~/ports web          # or in the browser (Linux, WSL, macOS)
 ```
 
-On desktop, Setup and Models handle installation and configuration. Start, watch, stop and resume tasks on Tasks. *Delete…* next to a finished task shows what it left behind; what you choose goes to the trash, or only the build cache is deleted. Open Agent activity to review each role’s log and respond to command requests. Overview and Timeline show project results and events; History shows the saved versions. Use the button at the bottom left to switch languages.
+On desktop, Setup and Models handle installation and configuration. Start, watch, stop and resume tasks on Tasks. *Delete…* next to a finished task shows what it left behind; what you choose goes to the trash, or only the build cache is deleted. Open Agent activity to review each role’s log and respond to command requests. Documents lets you read and change the contract and the specs. Overview and Timeline show project results and events; History shows the saved versions. Use the button at the bottom left to switch languages.
 
 ### 5.4 Or inside interactive Claude Code
 
@@ -401,7 +401,7 @@ veriport report      # writes validation/REPORT.md and prints the verdict
 veriport-ui <project directory>
 ```
 
-When a directory holds several projects, the top of the page says which one you are looking at; click a name to switch. The app moves to the project of a new task by itself, except while you are on Decisions or History, where it waits until you leave the page. A milestone shown as “merged, to be accepted” has been reviewed and merged, but its acceptance checks have not all passed.
+When a directory holds several projects, the top of the page says which one you are looking at; click a name to switch. The app moves to the project of a new task by itself, except while you are on Decisions or History, or have unsaved changes on Documents, where it waits until you leave the page. A milestone shown as “merged, to be accepted” has been reviewed and merged, but its acceptance checks have not all passed.
 
 There are six verdicts. They are computed from numbers and the state of the locks, never from what an agent says. The report's "Reasons the contract is not met" section is the list of what remains.
 

@@ -325,6 +325,9 @@ pub enum Kind {
     Milestone,
     Approve,
     Relock,
+    /// 研究者在界面里改文档之前（那时的内容还没有存过）和之后。
+    BeforeEdit,
+    Edit,
     BeforeRollback,
     Rollback,
     /// 为一个里程碑建立分支之前。
@@ -336,7 +339,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 10] = [Kind::Init, Kind::Eval, Kind::Submit, Kind::Milestone, Kind::Approve, Kind::Relock, Kind::BeforeRollback, Kind::Rollback, Kind::Branch, Kind::Merge];
+    const ALL: [Kind; 12] = [Kind::Init, Kind::Eval, Kind::Submit, Kind::Milestone, Kind::Approve, Kind::Relock, Kind::BeforeEdit, Kind::Edit, Kind::BeforeRollback, Kind::Rollback, Kind::Branch, Kind::Merge];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -346,6 +349,8 @@ impl Kind {
             Kind::Milestone => "milestone",
             Kind::Approve => "approve",
             Kind::Relock => "relock",
+            Kind::BeforeEdit => "before-edit",
+            Kind::Edit => "edit",
             Kind::BeforeRollback => "before-rollback",
             Kind::Rollback => "rollback",
             Kind::Branch => "branch",
@@ -451,6 +456,8 @@ impl Snapshot {
             Kind::Milestone => tf!("Milestone {} passed", "里程碑 {} 通过", self.subject),
             Kind::Approve => tf!("Contract approved by {}", "契约由 {} 批准", self.subject),
             Kind::Relock => tf!("Acceptance criteria relocked by {}", "验收标准由 {} 重新锁定", self.subject),
+            Kind::BeforeEdit => tf!("Just before the researcher changed {}", "研究者修改 {} 之前", self.subject),
+            Kind::Edit => tf!("Researcher changed {}", "研究者修改了 {}", self.subject),
             Kind::BeforeRollback => tf!("Just before rolling back to {}", "退回到 {} 之前", short(&self.subject)),
             Kind::Rollback => tf!("Rolled back to {}", "已退回到 {}", short(&self.subject)),
             Kind::Branch => tf!("Branch started: {}", "建立分支：{}", self.subject),

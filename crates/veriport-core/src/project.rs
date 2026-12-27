@@ -211,6 +211,44 @@ pub struct Project {
     pub root: PathBuf,
 }
 
+pub(crate) fn parse_contract(text: &str) -> Result<Contract> {
+    serde_yaml_ng::from_str(text).with_context(|| tf!("{CONTRACT} is malformed", "{CONTRACT} 格式错误"))
+}
+
+pub(crate) fn parse_milestones(text: &str) -> Result<Vec<Milestone>> {
+    let file: MilestoneFile = serde_yaml_ng::from_str(text).with_context(|| tf!("{MILESTONES} is malformed", "{MILESTONES} 格式错误"))?;
+    // 模板里的占位项没有标题，不算真正的里程碑。
+    Ok(file.milestones.into_iter().filter(|m| !m.id.is_empty() && !m.title.is_empty()).collect())
+}
+
+/// 每个里程碑要先等哪些做完，没写的按前一个补齐，顺序同 `milestones.yaml`。
+/// 写了不存在的编号、重复的编号或者互相等待时出错：那样的阶梯永远做不完。
+pub(crate) fn order(milestones: Vec<Milestone>) -> Result<Vec<(Milestone, Vec<String>)>> {
+    let ids: Vec<String> = milestones.iter().map(|m| m.id.clone()).collect();
+    let mut all = Vec::new();
+    for (index, milestone) in milestones.into_iter().enumerate() {
+        let id = &milestone.id;
+        if ids[..index].contains(id) {
+            bail!("{}", tf!("{MILESTONES}: the id {id} is used twice", "{MILESTONES}：编号 {id} 用了两次"));
+        }
+        let needs = milestone.needs.clone().unwrap_or_else(|| index.checked_sub(1).map(|before| ids[before].clone()).into_iter().collect());
+        if let Some(unknown) = needs.iter().find(|need| !ids.contains(need)) {
+            bail!("{}", tf!("{MILESTONES}: {id} needs {unknown}, which is not a milestone", "{MILESTONES}：{id} 依赖的 {unknown} 不是里程碑"));
+        }
+        all.push((milestone, needs));
+    }
+    // 反复划掉依赖都已划掉的；剩下的就是互相等待的。
+    let mut done: Vec<&str> = Vec::new();
+    while let Some((next, _)) = all.iter().find(|(m, needs)| !done.contains(&m.id.as_str()) && needs.iter().all(|need| done.contains(&need.as_str()))) {
+        done.push(&next.id);
+    }
+    let stuck: Vec<&str> = ids.iter().map(String::as_str).filter(|id| !done.contains(id)).collect();
+    if !stuck.is_empty() {
+        bail!("{}", tf!("{MILESTONES}: these milestones wait for each other and can never start: {}", "{MILESTONES}：这些里程碑互相等待，永远开始不了：{}", stuck.join(t!(", ", "、"))));
+    }
+    Ok(all)
+}
+
 impl Project {
     /// 从 `start` 向上查找包含 `veriport/guard.json` 的目录。
     pub fn find_root(start: &Path) -> Option<PathBuf> {
@@ -246,47 +284,16 @@ impl Project {
     }
 
     pub fn contract(&self) -> Result<Contract> {
-        serde_yaml_ng::from_str(&self.read(CONTRACT)?).with_context(|| tf!("{CONTRACT} is malformed", "{CONTRACT} 格式错误"))
+        parse_contract(&self.read(CONTRACT)?)
     }
 
     pub fn milestones(&self) -> Result<Vec<Milestone>> {
-        let file: MilestoneFile = serde_yaml_ng::from_str(&self.read(MILESTONES)?)
-            .with_context(|| tf!("{MILESTONES} is malformed", "{MILESTONES} 格式错误"))?;
-        // 模板里的占位项没有标题，不算真正的里程碑。
-        Ok(file
-            .milestones
-            .into_iter()
-            .filter(|m| !m.id.is_empty() && !m.title.is_empty())
-            .collect())
+        parse_milestones(&self.read(MILESTONES)?)
     }
 
-    /// 每个里程碑要先等哪些做完，没写的按前一个补齐，顺序同 `milestones.yaml`。
-    /// 写了不存在的编号、重复的编号或者互相等待时出错：那样的阶梯永远做不完。
+    /// 每个里程碑要先等哪些做完，见 [`order`]。
     pub fn needs(&self) -> Result<Vec<(Milestone, Vec<String>)>> {
-        let milestones = self.milestones()?;
-        let ids: Vec<String> = milestones.iter().map(|m| m.id.clone()).collect();
-        let mut all = Vec::new();
-        for (index, milestone) in milestones.into_iter().enumerate() {
-            let id = &milestone.id;
-            if ids[..index].contains(id) {
-                bail!("{}", tf!("{MILESTONES}: the id {id} is used twice", "{MILESTONES}：编号 {id} 用了两次"));
-            }
-            let needs = milestone.needs.clone().unwrap_or_else(|| index.checked_sub(1).map(|before| ids[before].clone()).into_iter().collect());
-            if let Some(unknown) = needs.iter().find(|need| !ids.contains(need)) {
-                bail!("{}", tf!("{MILESTONES}: {id} needs {unknown}, which is not a milestone", "{MILESTONES}：{id} 依赖的 {unknown} 不是里程碑"));
-            }
-            all.push((milestone, needs));
-        }
-        // 反复划掉依赖都已划掉的；剩下的就是互相等待的。
-        let mut done: Vec<&str> = Vec::new();
-        while let Some((next, _)) = all.iter().find(|(m, needs)| !done.contains(&m.id.as_str()) && needs.iter().all(|need| done.contains(&need.as_str()))) {
-            done.push(&next.id);
-        }
-        let stuck: Vec<&str> = ids.iter().map(String::as_str).filter(|id| !done.contains(id)).collect();
-        if !stuck.is_empty() {
-            bail!("{}", tf!("{MILESTONES}: these milestones wait for each other and can never start: {}", "{MILESTONES}：这些里程碑互相等待，永远开始不了：{}", stuck.join(t!(", ", "、"))));
-        }
-        Ok(all)
+        order(self.milestones()?)
     }
 
     pub fn guard(&self) -> Result<GuardConfig> {

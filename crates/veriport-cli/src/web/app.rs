@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use veriport_core::decide::{self, Draft, Item};
+use veriport_core::documents::{self, Doc};
 use veriport_core::events::{self, Event};
 use veriport_core::lang::{self, Lang};
 use veriport_core::launch::{self, Config, Connection, Detection, Progress, Run, State};
@@ -56,6 +57,9 @@ pub struct App {
     pub items: Vec<Item>,
     pub draft: Option<Draft>,
     pub drafting: bool,
+    /// 规格 Agent 正在干活：文档先不让改，免得互相盖掉。
+    pub writing: bool,
+    pub docs: Vec<Doc>,
     pub desk_problem: String,
     refreshed: Option<Instant>,
 }
@@ -137,6 +141,8 @@ impl App {
             items: Vec::new(),
             draft: None,
             drafting: false,
+            writing: false,
+            docs: Vec::new(),
             desk_problem: String::new(),
             refreshed: None,
         }
@@ -171,9 +177,10 @@ impl App {
             }
         }
         self.view = self.load(full).map_err(|error| format!("{error:#}"));
-        (self.events, self.items, self.draft, self.desk_problem) = Default::default();
+        (self.events, self.items, self.draft, self.desk_problem, self.docs) = Default::default();
         if let Ok(project) = Project::discover(&self.dir) {
             self.events = events::load(&project);
+            self.docs = documents::list(&project);
             match decide::items(&project) {
                 Ok(items) => self.items = items,
                 Err(error) => self.desk_problem = format!("{error:#}"),
@@ -181,7 +188,8 @@ impl App {
             // 草案写到一半时文件可能暂时读不懂，等它写完。
             self.draft = decide::draft(&project).unwrap_or_default();
         }
-        self.drafting = self.draft.is_some() && self.live_run().is_some_and(|run| run.crew().get("spec-writer").copied().unwrap_or(false));
+        self.writing = self.live_run().is_some_and(|run| run.crew().get("spec-writer").copied().unwrap_or(false));
+        self.drafting = self.draft.is_some() && self.writing;
         self.refreshed = Some(Instant::now());
     }
 
@@ -659,15 +667,31 @@ impl Shared {
         Ok(tf!("Rolled back to: {}", "已退回到：{}", done.summary()))
     }
 
-    /// 一件事项或契约的原文。
+    /// 打开当前项目的一份文档。
+    pub fn document(&self, shown: &str, rel: &str) -> Result<documents::Page> {
+        documents::read(&self.app().project_shown(shown)?, rel)
+    }
+
+    /// 保存研究者对文档的修改。
+    pub fn save_document(&self, shown: &str, rel: &str, version: &str, text: &str) -> Result<documents::Saved> {
+        let mut app = self.app();
+        let project = app.project_shown(shown)?;
+        if app.writing {
+            bail!("{}", t!("the spec-writer is still working on it", "规格 Agent 还在写，等它写完"));
+        }
+        let saved = documents::save(&project, rel, version, text)?;
+        app.refresh(false);
+        Ok(saved)
+    }
+
+    /// 一件事项的原文。
     pub fn source(&self, id: &str) -> Result<String> {
         let app = self.app();
-        let paths = match (&app.draft, app.items.iter().find(|item| item.id == id)) {
-            (Some(draft), _) if id == "contract" => vec![draft.path.clone(), draft.path.with_file_name("milestones.yaml")],
-            (_, Some(item)) => vec![item.path.clone()],
-            _ => bail!("{}", t!("no such record", "没有这条记录")),
+        let path = match app.items.iter().find(|item| item.id == id) {
+            Some(item) => item.path.clone(),
+            None => bail!("{}", t!("no such record", "没有这条记录")),
         };
-        Ok(paths.iter().map(|path| std::fs::read_to_string(path).unwrap_or_else(|error| error.to_string())).collect::<Vec<_>>().join("\n\n"))
+        Ok(std::fs::read_to_string(path).unwrap_or_else(|error| error.to_string()))
     }
 
     /// 把按键或窗口大小送给一次运行。

@@ -6,6 +6,7 @@
 //!   与 `veriport doctor`、`veriport launch`、`veriport runs` 用的是同一套代码。
 //! - “Agent 活动”页：逐行看各个角色在做什么，处理请求或打开终端。
 //! - “决定”页：只能由研究者本人做的决定，以及契约的批准。
+//! - “文档”页：契约、规格、理由和报告；契约批准之前和规格可以在这里改。
 //! - “总览”和“时间线”页：只读的结果和过程。所有数字都来自 veriport-core，
 //!   与 `veriport status`、`veriport report`、`veriport log` 完全一致。
 
@@ -13,6 +14,8 @@
 
 mod cast;
 mod decide;
+mod documents;
+mod editor;
 mod history;
 mod input;
 mod models;
@@ -62,6 +65,7 @@ enum Tab {
     Launch,
     Terminal,
     Decide,
+    Documents,
     Overview,
     Timeline,
     History,
@@ -120,6 +124,7 @@ struct Dashboard {
     job: Option<Arc<veriport_core::setup::Job>>,
     terminal: terminal::Terminal,
     desk: decide::Desk,
+    library: documents::Library,
     past: history::Past,
     removal: tidy::Removal,
     reviews: retro::Reviews,
@@ -221,6 +226,7 @@ impl Dashboard {
             job: None,
             terminal: terminal::Terminal::new(),
             desk: decide::Desk::new(cx),
+            library: documents::Library::new(),
             past: Default::default(),
             removal: Default::default(),
             reviews: Default::default(),
@@ -243,12 +249,14 @@ impl Dashboard {
             this.follow(cx);
         }
         this.read_history(true, cx);
+        this.read_documents(cx);
 
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(REFRESH).await;
             let alive = this.update(cx, |this, cx| {
                 this.refresh(false);
                 this.read_history(false, cx);
+                this.read_documents(cx);
                 cx.notify();
             });
             if alive.is_err() {
@@ -291,6 +299,7 @@ impl Dashboard {
         self.notice.clear();
         self.refresh(true);
         self.read_history(true, cx);
+        self.read_documents(cx);
         cx.notify();
     }
 
@@ -374,6 +383,7 @@ impl Dashboard {
         self.set_project(dir);
         self.refresh(false);
         self.read_history(true, cx);
+        self.read_documents(cx);
         cx.notify();
     }
 
@@ -391,8 +401,9 @@ impl Dashboard {
         self.read_reviews();
         self.projects = owners::projects_of_runs(&self.workdir);
         self.choices = owners::choices(&self.workdir);
-        // 新任务建出了项目就换过去看它。正在做决定或看历史时不换，免得点到另一个项目上；离开那一页再换。
-        let settled = matches!(self.tab, Tab::Decide | Tab::History) && !self.refreshed_at.is_empty();
+        // 新任务建出了项目就换过去看它。正在做决定、看历史或改文档时不换，免得点到另一个项目上；离开那一页再换。
+        let editing = self.tab == Tab::Documents && self.library.unsaved();
+        let settled = (editing || matches!(self.tab, Tab::Decide | Tab::History)) && !self.refreshed_at.is_empty();
         let running = self.runs.iter().filter(|(_, state, ..)| *state == State::Running).map(|(run, ..)| run);
         if let Some((run, dir)) = owners::to_follow(running, &self.projects, &self.followed).filter(|_| !settled) {
             self.followed = run;
@@ -434,6 +445,7 @@ impl Dashboard {
         self.terminal = terminal::Terminal::new();
         self.tested = None;
         self.follow(cx);
+        self.read_documents(cx);
         cx.notify();
     }
 }
@@ -776,8 +788,8 @@ impl Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 终端和“决定”页自己滚动，占满窗口剩下的高度；其他页整页滚动。每页各记各的滚动位置。
-        let terminal = matches!(self.tab, Tab::Terminal | Tab::Decide);
+        // 终端、“决定”和“文档”页自己滚动，占满窗口剩下的高度；其他页整页滚动。每页各记各的滚动位置。
+        let terminal = matches!(self.tab, Tab::Terminal | Tab::Decide | Tab::Documents);
         let content = div().w_full().max_w(px(1040.)).px(px(30.)).pt(px(34.)).pb(px(30.)).flex().flex_col().map(|this| if terminal { this.h_full() } else { this.flex_none() });
         let content = content.children(self.project_bar(cx)).child(match self.tab {
             Tab::Setup => self.setup_page(cx),
@@ -785,6 +797,8 @@ impl Render for Dashboard {
             Tab::Launch => self.run_page(cx),
             Tab::Terminal => self.terminal_page(cx),
             Tab::Decide => self.decide_page(cx),
+            Tab::Documents if self.view.is_err() && self.library.docs().is_empty() => self.results_page(cx),
+            Tab::Documents => self.documents_page(cx),
             Tab::Overview | Tab::Timeline => self.results_page(cx),
             // 还没有项目时和“总览”一样，说怎么开始。
             Tab::History if self.view.is_err() => self.results_page(cx),
@@ -807,7 +821,7 @@ impl Render for Dashboard {
 impl Dashboard {
     /// 正在看哪个项目，和切换到别的项目的按钮。这几页的内容和要做的决定都是它的。
     fn project_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !matches!(self.tab, Tab::Decide | Tab::Overview | Tab::Timeline | Tab::History) || self.choices.is_empty() {
+        if !matches!(self.tab, Tab::Decide | Tab::Documents | Tab::Overview | Tab::Timeline | Tab::History) || self.choices.is_empty() {
             return None;
         }
         let busy = |dir: &PathBuf| self.runs.iter().any(|(run, state, ..)| *state == State::Running && self.projects.get(&run.id) == Some(dir));
@@ -837,6 +851,7 @@ impl Dashboard {
                 let name = match self.tab {
                     Tab::Timeline => t!("Timeline", "时间线"),
                     Tab::History => t!("History", "历史"),
+                    Tab::Documents => t!("Documents", "文档"),
                     _ => t!("Overview", "总览"),
                 };
                 let crew = div().flex().gap_2().children(std::iter::once("main").chain(launch::ROLES).map(|role| cast::avatar(role, 36.)));
@@ -874,7 +889,7 @@ impl Dashboard {
 }
 
 fn main() {
-    // 用法：veriport-ui [工作目录或项目目录] [--lang=en|zh] [--setup] [--models] [--launch] [--terminal] [--decide] [--history] [--timeline] [--only=eval|denied|agent] [--height=像素]
+    // 用法：veriport-ui [工作目录或项目目录] [--lang=en|zh] [--setup] [--models] [--launch] [--terminal] [--decide] [--documents] [--history] [--timeline] [--only=eval|denied|agent] [--height=像素]
     // 界面语言：--lang（也可以写成 --lang en），其次环境变量 VERIPORT_LANG，其次上次在界面里选的，默认英文。
     // 核心库给出的文字（结论、角色名、未达标的原因）跟着同一个设置走。
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -896,6 +911,8 @@ fn main() {
         Some(Tab::Models)
     } else if args.iter().any(|arg| arg == "--decide") {
         Some(Tab::Decide)
+    } else if args.iter().any(|arg| arg == "--documents") {
+        Some(Tab::Documents)
     } else if args.iter().any(|arg| arg == "--history") {
         Some(Tab::History)
     } else if args.iter().any(|arg| arg == "--terminal") {
@@ -906,6 +923,7 @@ fn main() {
     let dir = startup_workdir(dir_arg(&args));
     application().run(move |cx: &mut App| {
         input::bind_keys(cx);
+        editor::bind_keys(cx);
         let height = args.iter().find_map(|arg| arg.strip_prefix("--height=")?.parse::<f32>().ok()).unwrap_or(820.);
         let bounds = Bounds::centered(None, size(px(1180.), px(height)), cx);
         cx.open_window(
@@ -920,7 +938,12 @@ fn main() {
                 window_min_size: Some(size(px(960.), px(600.))),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| Dashboard::new(dir, start, filter, cx)),
+            move |window, cx| {
+                let dashboard = cx.new(|cx| Dashboard::new(dir, start, filter, cx));
+                let open = dashboard.downgrade();
+                window.on_window_should_close(cx, move |window, cx| open.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
+                dashboard
+            },
         )
         .detach_and_log_err(cx);
         cx.on_window_closed(|cx, _| {

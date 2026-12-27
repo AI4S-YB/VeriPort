@@ -118,7 +118,7 @@ impl EvalBrief {
 pub struct Event {
     /// 本地时间，RFC 3339。
     pub time: String,
-    /// init | approve | relock | seal | capture | eval | submit | rejected | milestone |
+    /// init | edit | approve | relock | seal | capture | eval | submit | rejected | milestone |
     /// finding | tick | report | rollback | branch | review | merge | denied | delegate | returned
     pub kind: String,
     /// 角色名（main、implementer、validator……），或 terminal（不经 Agent，直接在终端运行）。

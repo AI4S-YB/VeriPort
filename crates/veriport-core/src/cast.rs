@@ -329,7 +329,7 @@ pub fn persona(key: &str) -> &'static Persona {
 /// 一条事件算在谁头上：研究者的决定算研究者的，其余按记录的角色。
 pub fn of_event(event: &Event) -> &'static Persona {
     match event.kind.as_str() {
-        "decide" => persona("researcher"),
+        "decide" | "edit" => persona("researcher"),
         _ => persona(&event.actor),
     }
 }

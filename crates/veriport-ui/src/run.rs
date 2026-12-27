@@ -124,7 +124,7 @@ impl Dashboard {
             }))
         })))
         .child(muted(if self.config.confirm_contract {
-            t!("The run stops when the contract is drafted. You read it and approve it on the Decisions page.", "契约（做什么、做到什么程度）写好后停下，你在“决定”页看过再批准。")
+            t!("The run stops when the contract is drafted. Read it and the specs on the Documents page, change what you want, then approve it on the Decisions page.", "契约（做什么、做到什么程度）写好后停下，你在“文档”页看契约和规格，想改就改，再到“决定”页批准。")
         } else {
             t!("The contract says what is ported and how good it has to be. The run goes on as soon as it is drafted.", "契约写明做什么、做到什么程度。写好后不等你，直接往下做。")
         }));
