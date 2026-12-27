@@ -40,10 +40,12 @@ pub struct StageIssue {
     pub detail: String,
 }
 
-/// 守恒检查：每个阶段 `input == output + 丢弃之和`，相邻阶段上一级的 `output` 等于下一级的 `input`。
-/// 返回第一处不守恒的位置。
+/// 守恒检查：每个阶段 `input == output + 丢弃之和`。返回第一处不守恒的位置。
+///
+/// 只看阶段内部。相邻阶段数的可以不是同一种东西（一个模型进来，下一阶段按它的几十行计数），不能要求上一级的
+/// `output` 等于下一级的 `input`。阶段之间漏掉的记录由 [`first_divergence`] 与参考软件逐阶段核对时发现。
 pub fn conservation(stages: &[StageCount]) -> Option<StageIssue> {
-    for (index, stage) in stages.iter().enumerate() {
+    for stage in stages {
         if !stage.expanding {
             let dropped: u64 = stage.dropped.values().sum();
             if stage.input != stage.output + dropped {
@@ -56,18 +58,6 @@ pub fn conservation(stages: &[StageCount]) -> Option<StageIssue> {
                         stage.output,
                         dropped,
                         stage.input.abs_diff(stage.output + dropped)
-                    ),
-                });
-            }
-        }
-        if let Some(next) = stages.get(index + 1) {
-            if stage.output != next.input {
-                return Some(StageIssue {
-                    stage: next.name.clone(),
-                    detail: tf!(
-                        "The previous stage {} output {} records, this stage received only {}",
-                        "上一阶段 {} 输出 {} 条，这一阶段只收到 {} 条",
-                        stage.name, stage.output, next.input
                     ),
                 });
             }
@@ -152,8 +142,13 @@ mod tests {
         let lost = [stage("read", 100, 100, &[]), stage("filter", 100, 90, &[("short", 7)])];
         assert_eq!(conservation(&lost).unwrap().stage, "filter");
 
+        // 下一阶段换了计数的单位：一个模型，按它的 32 行计。
+        let units = [stage("model", 1, 1, &[]), stage("rows", 32, 30, &[("blank", 2)])];
+        assert_eq!(conservation(&units), None);
+        // 阶段之间真的漏了记录，与参考软件核对时看得出来。
+        let read = [stage("read", 100, 100, &[]), stage("filter", 100, 100, &[])];
         let gap = [stage("read", 100, 100, &[]), stage("filter", 40, 40, &[])];
-        assert_eq!(conservation(&gap).unwrap().stage, "filter");
+        assert_eq!(first_divergence(&read, &gap).unwrap().stage, "filter");
     }
 
     #[test]

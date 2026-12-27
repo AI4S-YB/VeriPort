@@ -26,6 +26,11 @@ fn write(root: &Path, rel: &str, text: &str) {
 /// 一个已批准、已封存的项目：参考软件是“把每行转成大写”，实现是 `src/tool.sh`。
 /// 返回项目、评估方目录和评估方密钥。
 fn project(name: &str, tool: &str) -> (Project, PathBuf, PathBuf) {
+    project_timed(name, tool, 100.0)
+}
+
+/// 同上，`seconds` 是采集参考结果时记下的用时。
+fn project_timed(name: &str, tool: &str, seconds: f64) -> (Project, PathBuf, PathBuf) {
     let base = scratch(name);
     let root = base.join("project");
     fs::create_dir_all(&root).unwrap();
@@ -42,7 +47,7 @@ fn project(name: &str, tool: &str) -> (Project, PathBuf, PathBuf) {
 
     write(&root, "tests/fixtures/c1/in.txt", "alpha\nbeta\ngamma\ndelta\n");
     write(&root, "tests/oracle/c1/out.txt", "ALPHA\nBETA\nGAMMA\nDELTA\n");
-    write(&root, "tests/oracle/c1/RUN.json", r#"{"seconds": 100.0, "peak_rss_bytes": 1000000000000}"#);
+    write(&root, "tests/oracle/c1/RUN.json", &format!(r#"{{"seconds": {seconds:?}, "peak_rss_bytes": 1000000000000}}"#));
     write(&root, "tests/acceptance/candidate.yaml", "sources: [\"src/**\"]\nbuild: \"\"\nunit: \"true\"\nbin: src/tool.sh\n");
     write(
         &root,
@@ -247,5 +252,52 @@ fn evaluations_started_at_the_same_moment_do_not_share_a_directory() {
                 });
             }
         });
+    }
+}
+
+/// 用时的倍数，和计时用例里参考软件的总用时。`recorded` 是封存的用时，`reference` 是现在机器上的参考软件。
+fn timed(name: &str, recorded: f64, reference: Option<&str>) -> (f64, f64) {
+    let (p, ..) = project(name, GOOD_TOOL);
+    let run = serde_json::json!({"command": "sh references/upper.sh {input} {out}", "seconds": recorded, "peak_rss_bytes": 1000000000000u64, "exit_code": 0});
+    // 直接改封存的文件：这里只看计时，不看锁。
+    write(&p.root, "tests/oracle/c1/RUN.json", &run.to_string());
+    if let Some(script) = reference {
+        write(&p.root, "references/upper.sh", script);
+    }
+    let metrics = attest::evaluate_local(&p, "auto", false).unwrap().body().unwrap().outcome.metrics;
+    (metrics.time_ratio.unwrap(), metrics.reference_seconds.unwrap())
+}
+
+#[test]
+fn both_sides_are_timed_under_the_same_conditions() {
+    // 采集时参考软件第一次启动，慢得多：两边一起重跑，实现不能靠这个显得快。
+    let (ratio, seconds) = timed("timing-cold", 0.9, Some(GOOD_TOOL));
+    assert!(seconds < 0.5 && ratio > 0.3, "{ratio} {seconds}");
+    // 参考软件后来变慢了：仍按封存的算，只补沙箱的启动开销。
+    let (_, seconds) = timed("timing-slowed", 0.02, Some(&format!("sleep 0.3; {GOOD_TOOL}")));
+    assert!((0.02..0.2).contains(&seconds), "{seconds}");
+    // 结果对不上的重跑不算数，机器上没有参考软件时也一样。
+    for (name, reference) in [("timing-wrong", Some("echo nothing > \"$2/out.txt\"\n")), ("timing-absent", None)] {
+        let (_, seconds) = timed(name, 0.9, reference);
+        assert!((0.9..1.2).contains(&seconds), "{name} {seconds}");
+    }
+    // 用时长的不重跑。
+    let (_, seconds) = timed("timing-long", 5.0, Some(GOOD_TOOL));
+    assert!((5.0..5.3).contains(&seconds), "{seconds}");
+}
+
+#[test]
+fn run_time_is_not_judged_from_commands_that_only_start_up() {
+    veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
+    // 封存的用时 0.9 秒，实现只要几毫秒：倍数远低于上限，但数据量不够，不能算达标。
+    for (name, seconds, judged) in [("brief", 0.9, false), ("long-enough", 5.0, true)] {
+        let (p, home, key) = project_timed(name, GOOD_TOOL, seconds);
+        p.set_milestone("M1", "passed").unwrap();
+        let submission = attest::pack_submission(&p, &sources()).unwrap();
+        attest::save(&p, &attest::evaluate_submission(&home, &submission, &key, "auto").unwrap()).unwrap();
+        let summary = report::summarize(&p).unwrap();
+        assert_eq!(summary.verdict == Verdict::MeetsContract, judged, "{name} {:?}", summary.blockers);
+        assert_eq!(summary.blockers.iter().any(|b| b.contains("用时还不能判定")), !judged, "{:?}", summary.blockers);
+        assert_eq!(report::render(&summary).contains("主要比的是启动快慢"), !judged);
     }
 }

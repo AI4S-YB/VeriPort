@@ -242,6 +242,12 @@ pub fn ratio(value: f64) -> String {
     }
 }
 
+/// 计时的用例太短时，返回参考软件一共用了几秒。几毫秒的命令，外面多包一层 shell 就能改变快慢的结论。
+/// 旧的评估证明没有记这一项，照原来的规则判。
+fn too_brief(metrics: &Metrics) -> Option<f64> {
+    metrics.reference_seconds.filter(|seconds| *seconds < crate::eval::SHORT_SECONDS)
+}
+
 pub fn summarize(project: &Project) -> Result<Summary> {
     summarize_with(project, lock::check(project)?)
 }
@@ -300,6 +306,7 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
         options_supported,
         time_ratio: measured.as_ref().and_then(|m| m.time_ratio),
         memory_ratio: measured.as_ref().and_then(|m| m.memory_ratio),
+        reference_seconds: measured.as_ref().and_then(|m| m.reference_seconds),
     };
     let findings = findings::load_all(project)?;
     let acceptance = contract.acceptance.clone();
@@ -483,8 +490,13 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
                 )),
                 Some(_) => {}
             }
+            let brief = too_brief(&metrics);
+            blockers.extend(brief.map(|seconds| tf!(
+                "Run time cannot be judged: the timed cases take the reference software {seconds:.2} s in total, which mostly compares how fast the programs start. Add a case with reference_run that processes enough data",
+                "用时还不能判定：计时的用例里参考软件一共只跑了 {seconds:.2} 秒，比的主要是启动快慢。需要补一个数据量足够、填写了 reference_run 的用例"
+            )));
             for (name, measured, limit) in [
-                (t!("Run time", "用时"), metrics.time_ratio, acceptance.time_ratio),
+                (t!("Run time", "用时"), metrics.time_ratio, if brief.is_some() { f64::INFINITY } else { acceptance.time_ratio }),
                 (t!("Peak memory", "峰值内存"), metrics.memory_ratio, acceptance.memory_ratio),
             ] {
                 match measured {
@@ -851,6 +863,16 @@ pub fn render(summary: &Summary) -> String {
             ratio(s.acceptance.memory_ratio)
         )
     );
+    if let Some(seconds) = too_brief(&s.metrics) {
+        let _ = writeln!(
+            out,
+            "{}\n",
+            tf!(
+                "The timed cases take the reference software {seconds:.2} s in total, so the run time above mostly compares how fast the programs start. It says little about the speed on real data.",
+                "计时的用例里参考软件一共只跑了 {seconds:.2} 秒，所以上面的用时主要比的是启动快慢，说明不了处理真实数据的速度。"
+            )
+        );
+    }
     match s.performance.text() {
         Some(text) => {
             let _ = writeln!(

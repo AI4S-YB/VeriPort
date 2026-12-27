@@ -202,6 +202,8 @@ pub struct Metrics {
     pub options_supported: Option<u64>,
     pub time_ratio: Option<f64>,
     pub memory_ratio: Option<f64>,
+    /// 计时的用例里参考软件一共用了几秒。
+    pub reference_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone)]

@@ -29,11 +29,11 @@ cases:
         tolerance: 0                # used only by numeric, relative error; the justification goes into decisions/
         ignore_prefixes: ["@PG"]    # lines that do not take part in the comparison
     stages: tests/oracle/dev-small/stages.json      # the reference software's stage counts, used to locate the first diverging stage
-    reference_run: tests/oracle/dev-small/RUN.json  # the reference software's time and memory
+    reference_run: tests/oracle/dev-small/RUN.json  # the reference software's time and memory; see below for which cases to time
     properties:                     # property layer
       - deterministic               # repeated runs give identical results
       - thread-invariant            # a different thread count gives identical results
-      - conserved                   # record counts are conserved across the stages
+      - conserved                   # in every stage, records in = records out + dropped
     metamorphic:                    # metamorphic layer: relations the output must satisfy after the input is transformed
       - { transform: gzip-multimember, file: reads.fq.gz, expect: same }
       - { transform: shuffle-fastq, file: reads.fq.gz, expect: same }
@@ -49,6 +49,8 @@ Relations: `same` (identical under each output's compare mode), `scaled` (the va
 For a tool that prints its results only to standard output, just compare `stdout.txt` in `outputs` like an ordinary file.
 The exit code of `run` is the exit code of the last shell command: when several commands are written, save the program's exit code first and end with `exit $rc`.
 The evaluator cannot assert "a certain file should not exist"; when that is needed, write the fact into a file in `run` and compare that.
+
+Run time is compared over the cases that have `reference_run`. The implementation runs in a sandbox, so the cost of starting the sandbox is added to the captured time of the reference software; cases shorter than one second are run again on both sides, in turn, and the fastest run of each counts. Fill in `reference_run` for cases that process data: commands on empty input or with an error exit only compare how fast the programs start. At least one of them should run the dataset named under `performance` in the contract, or a part of it that keeps the reference software busy for several seconds. When all timed cases together take the reference software less than one second, run time is not judged and the contract is not met.
 
 The comparator processes text line by line. Binary output (BAM etc.) is first converted to text in `run`, for example by appending a `samtools view`.
 

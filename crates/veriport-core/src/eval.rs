@@ -96,6 +96,7 @@ mod names {
         t!("stage counts", "阶段计数")
     }
 
+    /// 英文名不能改：签过名的旧评估里存的就是它，改了就和发现记录对不上。
     pub fn conserved() -> &'static str {
         t!("record counts conserved across stages", "各阶段记录数守恒")
     }
@@ -168,7 +169,17 @@ pub struct EvalMetrics {
     /// 实现用时 / 参考软件用时，只统计记录了参考用时的用例。
     pub time_ratio: Option<f64>,
     pub memory_ratio: Option<f64>,
+    /// 计时的用例里参考软件一共用了多久。不到 [`SHORT_SECONDS`] 时，用时的倍数主要反映启动快慢。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_seconds: Option<f64>,
 }
+
+/// 参考软件用时短于这么多秒的用例，启动开销占得多，要重测，见 [`Runner::paired_seconds`]。
+pub const SHORT_SECONDS: f64 = 1.0;
+/// 短的用例两边各跑这么多次，取最快的一次。
+const TIMED_RUNS: usize = 3;
+/// 量沙箱启动开销时跑的次数。
+const LAUNCH_RUNS: usize = 9;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -260,7 +271,7 @@ pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: 
     let (input_dir, out_dir) = (fs::canonicalize(input_dir)?, fs::canonicalize(out_dir)?);
     let script = command.replace("{input}", &sh_quote(&input_dir)).replace("{out}", &sh_quote(&out_dir));
     let captured_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
-    let (seconds, peak_rss) = run_reference(root, &script, &out_dir, expect_exit)?;
+    let (mut seconds, peak_rss) = run_reference(root, &script, &out_dir, expect_exit)?;
     let mut varies = Vec::new();
     if !once {
         // 第二次也写到同一个路径：输出里带着自己路径的软件不应该因此显得不稳定。
@@ -271,7 +282,11 @@ pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: 
         let again = fs::create_dir_all(&out_dir)
             .map_err(anyhow::Error::from)
             .and_then(|()| run_reference(root, &script, &out_dir, expect_exit))
-            .and_then(|_| keep_differences(&first, &out_dir));
+            .and_then(|(again, _)| {
+                // 第一次启动要把程序读进内存。实现那边也是取较快的一次。
+                seconds = seconds.min(again);
+                keep_differences(&first, &out_dir)
+            });
         // 不论第二次怎样结束，都不能把第一次的结果留在临时名字下。
         let _ = fs::remove_dir_all(&out_dir);
         match again {
@@ -456,6 +471,8 @@ struct Runner<'a> {
     candidate: PathBuf,
     work: PathBuf,
     sandbox: Sandbox,
+    /// 沙箱启动比直接启动多花的秒数，用到时才量。
+    launch: std::cell::OnceCell<f64>,
 }
 
 impl Runner<'_> {
@@ -464,11 +481,15 @@ impl Runner<'_> {
     }
 
     fn exec(&self, script: &str, network: bool, envs: &[(&str, &OsStr)], logs: &Path) -> Result<Run> {
+        self.exec_in(&self.candidate, script, network, envs, logs)
+    }
+
+    fn exec_in(&self, dir: &Path, script: &str, network: bool, envs: &[(&str, &OsStr)], logs: &Path) -> Result<Run> {
         fs::create_dir_all(logs)?;
         let stderr_log = logs.join("stderr.log");
         let mut command = sandbox::command(self.sandbox, &self.policy(network), script);
         command
-            .current_dir(&self.candidate)
+            .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(File::create(logs.join("stdout.log"))?)
             .stderr(File::create(&stderr_log)?);
@@ -507,6 +528,77 @@ impl Runner<'_> {
         }
         run.ok = run.code == Some(case.exit_code);
         Ok(Variant { run, out, trace })
+    }
+
+    /// 沙箱启动比直接启动多花多少秒。采集参考结果时没有沙箱，比较用时要把这一段补给参考软件。
+    fn launch_cost(&self) -> f64 {
+        *self.launch.get_or_init(|| {
+            if self.sandbox == Sandbox::None {
+                return 0.0;
+            }
+            let policy = self.policy(false);
+            let time = |sandbox: Sandbox| {
+                let started = Instant::now();
+                let ran = sandbox::command(sandbox, &policy, ":").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+                ran.is_ok_and(|status| status.success()).then(|| started.elapsed().as_secs_f64())
+            };
+            // 轮流跑，机器忙闲对两边的影响相同；取中间的一次。
+            let (mut inside, mut outside): (Vec<f64>, Vec<f64>) = (0..LAUNCH_RUNS).filter_map(|_| Some((time(self.sandbox)?, time(Sandbox::None)?))).unzip();
+            let middle = |times: &mut Vec<f64>| {
+                times.sort_by(f64::total_cmp);
+                times.get(times.len() / 2).copied().unwrap_or(0.0)
+            };
+            (middle(&mut inside) - middle(&mut outside)).max(0.0)
+        })
+    }
+
+    /// 在同一个沙箱里再跑一次参考软件，返回用时。这台机器上没有参考软件，或者结果和封存的不一样时返回空。
+    fn rerun_reference(&self, case: &Case, reference: &ReferenceRun, input: &Path, label: &str) -> Option<f64> {
+        if reference.command.is_empty() {
+            return None;
+        }
+        let dir = self.work.join(&case.id).join(label);
+        let out = dir.join("out");
+        fs::create_dir_all(&out).ok()?;
+        let trace = dir.join("trace.json");
+        let script = reference.command.replace("{input}", &sh_quote(input)).replace("{out}", &sh_quote(&out));
+        let run = self.exec_in(&self.evidence, &script, false, &[(veriport_trace_env(), trace.as_os_str())], &dir).ok()?;
+        fs::copy(dir.join("stdout.log"), out.join(STDOUT_FILE)).ok()?;
+        fs::copy(dir.join("stderr.log"), out.join(STDERR_FILE)).ok()?;
+        fs::write(out.join(EXIT_CODE_FILE), format!("{}\n", run.code?)).ok()?;
+        let captured = Path::new(&case.reference_run).parent()?;
+        let same = run.code == Some(reference.exit_code.unwrap_or(0))
+            && case.outputs.iter().enumerate().all(|(index, spec)| {
+                let Ok(rel) = Path::new(&spec.oracle).strip_prefix(captured) else { return true };
+                let lines = compare::read_lines(&out.join(rel)).map(|lines| compare::without_prefixes(lines, &spec.ignore_prefixes));
+                match (self.oracle_lines(case, index), lines) {
+                    (Ok(sealed), Ok(lines)) => compare::compare(spec.compare, spec.tolerance, &sealed, &lines).passed(),
+                    _ => false,
+                }
+            });
+        same.then_some(run.seconds)
+    }
+
+    /// 两边在同样条件下的用时：（实现，参考软件）。`times` 是实现已经跑过的几次。
+    ///
+    /// 实现在沙箱里跑，采集参考结果时没有沙箱，所以封存的用时要加上沙箱的启动开销。几毫秒的命令光加还不够：
+    /// 采集那次可能是第一次启动，也可能是在另一台机器上，所以两边在这里轮流再跑几次。参考软件取封存的和
+    /// 重跑的里最快的：重跑用的程序不在封存范围内，它变慢了不能让实现占便宜。
+    fn paired_seconds(&self, case: &Case, input: &Path, mut times: Vec<f64>, reference: &ReferenceRun, recorded: f64) -> Result<(f64, f64)> {
+        let mut theirs = recorded + self.launch_cost();
+        if recorded < SHORT_SECONDS {
+            for round in 0..TIMED_RUNS {
+                let Some(seconds) = self.rerun_reference(case, reference, input, &format!("reference{round}")) else { break };
+                theirs = theirs.min(seconds);
+                if times.len() < TIMED_RUNS {
+                    let ours = self.run_case(case, &format!("timed{round}"), input, case.threads)?.run;
+                    if ours.ok {
+                        times.push(ours.seconds);
+                    }
+                }
+            }
+        }
+        Ok((times.into_iter().fold(f64::INFINITY, f64::min), theirs))
     }
 
     fn oracle_lines(&self, case: &Case, index: usize) -> Result<Vec<String>> {
@@ -627,7 +719,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
         reference_run = Some(reference);
     }
     // 新构建的程序第一次启动会慢（系统要校验它），所以声明了“重复运行”时用两次里较快的一次计时。
-    let mut best_seconds = base.run.seconds;
+    let mut times = vec![base.run.seconds];
 
     let base_stages = stages::load(&base.trace).ok();
 
@@ -673,7 +765,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
                 };
                 let other = runner.run_case(case, label, &input, threads)?;
                 if other.run.ok && property == "deterministic" {
-                    best_seconds = best_seconds.min(other.run.seconds);
+                    times.push(other.run.seconds);
                 }
                 let result = if other.run.ok {
                     runner.compare_runs(case, &base.out, &other.out, compare::compare)
@@ -695,7 +787,12 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     }
 
     if let Some(reference) = &reference_run {
-        tally.performance(best_seconds, base.run.peak_rss, reference);
+        if let Some(recorded) = reference.seconds.filter(|seconds| *seconds > 0.0) {
+            let (ours, theirs) = runner.paired_seconds(case, &input, times, reference, recorded)?;
+            tally.seconds.0 += ours;
+            tally.seconds.1 += theirs;
+        }
+        tally.memory(base.run.peak_rss, reference);
     }
 
     // 变形：输入做特定变换后，输出应满足已知的关系。
@@ -758,11 +855,7 @@ impl Tally {
         slot.1 += result.total;
     }
 
-    fn performance(&mut self, seconds_taken: f64, peak_rss: u64, reference: &ReferenceRun) {
-        if let Some(seconds) = reference.seconds.filter(|s| *s > 0.0) {
-            self.seconds.0 += seconds_taken;
-            self.seconds.1 += seconds;
-        }
+    fn memory(&mut self, peak_rss: u64, reference: &ReferenceRun) {
         if let Some(peak) = reference.peak_rss_bytes.filter(|p| *p > 0) {
             self.peak.0 = self.peak.0.max(peak_rss);
             self.peak.1 = self.peak.1.max(peak);
@@ -778,6 +871,7 @@ impl Tally {
             holdout_records: self.holdout.1,
             time_ratio: (self.seconds.1 > 0.0).then(|| self.seconds.0 / self.seconds.1),
             memory_ratio: (self.peak.1 > 0).then(|| self.peak.0 as f64 / self.peak.1 as f64),
+            reference_seconds: (self.seconds.1 > 0.0).then_some(self.seconds.1),
         }
     }
 }
@@ -805,6 +899,7 @@ pub fn run(options: &EvalOptions) -> Result<EvalOutcome> {
         candidate,
         work: work.clone(),
         sandbox: sandbox::detect(&options.sandbox)?,
+        launch: Default::default(),
     };
     let result = evaluate(&runner, options);
     if !options.keep_work {
@@ -888,6 +983,11 @@ mod tests {
             detail: String::new(),
         }
         .key())
+    }
+
+    #[test]
+    fn names_in_signed_evaluations_stay_recognised() {
+        assert_eq!(stable_name(Layer::Property, "record counts conserved across stages"), "各阶段记录数守恒");
     }
 
     #[test]
