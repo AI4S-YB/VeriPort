@@ -481,7 +481,7 @@ VeriPort 交付的是一份与参考软件逐字节一致的实现。这回答�
 
 决定只能由研究者做，并且做成了机制：
 
-- 研究者在界面的“决定”页点选并记录，或在终端运行 `veriport decide <编号> --decision … --by 姓名`，决定记在 `decisions/rulings.json`。四类编号都走这一条命令：
+- 研究者在界面的“决定”页点选并记录，或在终端运行 `veriport decide <编号> --decision … --by 姓名`，决定记在 `decisions/rulings.json`。下面的编号都走这一条命令：
 
   | 编号 | 是什么 | 可选的决定 |
   |---|---|---|
@@ -489,7 +489,7 @@ VeriPort 交付的是一份与参考软件逐字节一致的实现。这回答�
   | `R0001` | 参考软件自身的问题 | `keep`、`fix`、`upstream` |
   | `A0001` | 复现之后的建议 | `accept`、`decline` |
   | `F0001` | 一条发现的归类 | `acceptable`、`reference-defect`、`bug` |
-  | `Q1` | `decisions/queue.md` 里的待裁决事项 | 选的选项，原样记下 |
+  | `Q1`、`QM3-1` | `decisions/queue.md` 里的待裁决事项；在里程碑分支里提的带里程碑的编号，免得两个分支重号 | 选的选项，原样记下 |
 
 - hook 不让任何 Agent 运行 `veriport decide`，不让任何角色用编辑工具改 `decisions/rulings.json`，命令里提到这个文件也会被拦下。
 - 写在问题、建议、发现文件里的决定和 `decided_by`，报告都不认。第二次真实运行里，分类 Agent 把监督者代做的一条裁决记成了研究者本人（填了邮箱）；现在这样的记录按未分类计，报告开头点名。

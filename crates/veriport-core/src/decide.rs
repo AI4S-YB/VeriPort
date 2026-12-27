@@ -153,7 +153,7 @@ fn questions(project: &Project) -> Vec<Item> {
     let mut items = Vec::new();
     for id in rulings::questions(project) {
         let row = text.lines().filter(|line| line.trim_start().starts_with('|')).map(cells).find(|row| {
-            row.first().is_some_and(|cell| cell.chars().take_while(|c| c.is_ascii_alphanumeric()).eq(id.chars()))
+            row.first().is_some_and(|cell| rulings::question_id(cell) == Some(id.as_str()))
         });
         let row = row.unwrap_or_default();
         // 格数比表头多，说明正文里有没转义的竖线，分不清哪格是选项：整行原样给人看。

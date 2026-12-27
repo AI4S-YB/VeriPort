@@ -390,7 +390,7 @@ veriport decide A0001 --decision accept|decline --by "你的名字"
 veriport decide F0001 --decision acceptable|reference-defect|bug --by "你的名字"
 ```
 
-待裁决事项（Q1、Q2…）列在项目的 `decisions/queue.md` 里，`--decision` 写你选的那个选项。
+待裁决事项（Q1、Q2…；做里程碑 M3 时提的写成 QM3-1）列在项目的 `decisions/queue.md` 里，`--decision` 写你选的那个选项。
 
 ## 7. 看结果
 

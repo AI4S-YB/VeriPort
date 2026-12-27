@@ -382,3 +382,39 @@ fn the_page_moves_to_the_project_of_a_new_run_once_and_otherwise_stays_where_the
     let _ = alive.kill();
     let _ = alive.wait();
 }
+
+#[test]
+fn a_question_numbered_by_milestone_is_answered_on_the_page_and_in_the_terminal() {
+    let page = Page::open("milestone-question");
+    let port = page.home.join("work/port");
+    let run = |args: &[&str]| Command::new(VERIPORT).arg("-C").arg(&port).args(args).env("HOME", &page.home).stdout(Stdio::null()).status().unwrap().success();
+    assert!(run(&["init", "--request", "rewrite tool"]));
+    let queue = port.join("decisions/queue.md");
+    let text = fs::read_to_string(&queue).unwrap() + "| Q1 | one | A. x. B. y | | 2026 |\n| QM3-1 | two | A. keep. B. change | | 2026 |\n| QM3-2 | three | A. keep. B. change | | 2026 |\n";
+    fs::write(&queue, text).unwrap();
+
+    let token = page.enter().1["token"].as_str().unwrap().to_string();
+    let state = || serde_json::from_str::<Value>(&page.ask("GET", "/api/state", "localhost", &token, "").1).unwrap();
+    // 页面隔一会儿才读到新内容。
+    let until = |ready: &dyn Fn(&Value) -> bool| {
+        (0..60).find_map(|_| {
+            let state = state();
+            if ready(&state) {
+                return Some(state);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            None
+        }).expect("页面没有更新")
+    };
+    let listed = until(&|state| state["desk"]["items"].as_array().is_some_and(|items| items.len() == 3));
+    let ids: Vec<&str> = listed["desk"]["items"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["Q1", "QM3-1", "QM3-2"]);
+
+    let body = json!({"dir": listed["dir"], "id": "QM3-1", "decision": "B. change", "by": "Xu", "note": ""}).to_string();
+    let (status, said) = page.ask("POST", "/api/decide", "localhost", &token, &body);
+    assert_eq!(status, 200, "{said}");
+    assert!(run(&["decide", "QM3-2", "--decision", "A. keep.", "--by", "Xu"]));
+    assert!(!run(&["decide", "QM3-3", "--decision", "A", "--by", "Xu"]), "没有的编号不能决定");
+    let rulings = fs::read_to_string(port.join("decisions/rulings.json")).unwrap();
+    assert!(rulings.contains("QM3-1") && rulings.contains("QM3-2") && !rulings.contains("QM3-3"), "{rulings}");
+}

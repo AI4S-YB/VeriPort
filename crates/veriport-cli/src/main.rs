@@ -267,7 +267,7 @@ enum Command {
     },
     /// The researcher's decisions: reference software issues (R), advice (A), classification of findings (F), pending decisions (Q). Only the researcher may run this
     Decide {
-        /// Id, e.g. R0001, A0002, F0011, Q5
+        /// Id, e.g. R0001, A0002, F0011, Q5, QM3-1
         id: String,
         /// Issue: keep (stay consistent) | fix (correct it, deviating from the reference) | upstream (stay consistent and report upstream); advice: accept | decline;
         /// finding: acceptable | reference-defect | bug; pending decision: the chosen option, recorded verbatim

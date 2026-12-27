@@ -4,8 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use veriport_core::project::Project;
-use veriport_core::rulings::Kind;
-use veriport_core::{decide, events, lock, template};
+use veriport_core::rulings::{self, Kind};
+use veriport_core::{decide, events, lock, report, template};
 
 /// 一个空的临时目录，各测试互不相干。
 fn empty_dir(name: &str) -> PathBuf {
@@ -95,4 +95,29 @@ fn a_contract_can_be_approved_only_when_it_is_complete_and_past_the_gate() {
     assert_eq!(lock::load(&project).unwrap().contract.unwrap().approved_by, "Xu");
     assert!(decide::draft(&project).unwrap().is_none());
     assert!(decide::approve(&project, "terminal", "Xu").is_err(), "不能再批准一次");
+}
+
+#[test]
+fn questions_numbered_by_milestone_are_listed_counted_and_answered() {
+    let dir = empty_dir("milestone-ids");
+    let project = project(&dir);
+    let queue = project.path("decisions/queue.md");
+    let text = fs::read_to_string(&queue).unwrap()
+        + "| Q1 | first | A. x. B. y | | 2026 |\n| QM3-1 | **Third.** Which one? | A. keep. B. change | | 2026 |\n| QM3-2 | fourth | | | 2026 |\n| QM10-1: note | fifth | | | 2026 |\n";
+    fs::write(&queue, text).unwrap();
+    assert_eq!(rulings::questions(&project), ["Q1", "QM3-1", "QM3-2", "QM10-1"]);
+
+    let items = decide::items(&project).unwrap();
+    assert_eq!(items.iter().map(|item| (item.id.as_str(), item.title.as_str())).collect::<Vec<_>>(), [("Q1", "first"), ("QM3-1", "Third."), ("QM3-2", "fourth"), ("QM10-1", "fifth")]);
+    assert_eq!(items[1].choices.len(), 2);
+    assert_eq!(report::summarize(&project).unwrap().pending_decisions, 4);
+
+    for item in &items[..2] {
+        decide::record(&project, "terminal", &item.id, &item.choices[1].key, "Xu", "").unwrap();
+    }
+    assert!(decide::record(&project, "terminal", "QM3-9", "x", "Xu", "").is_err(), "没有的编号不能决定");
+    let decided: Vec<bool> = decide::items(&project).unwrap().iter().map(|item| item.ruling.is_some()).collect();
+    assert_eq!(decided, [true, true, false, false]);
+    let summary = report::summarize(&project).unwrap();
+    assert_eq!((summary.pending_decisions, summary.decided_questions.len()), (2, 2));
 }

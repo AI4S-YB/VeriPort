@@ -390,7 +390,7 @@ veriport decide A0001 --decision accept|decline --by "Your Name"
 veriport decide F0001 --decision acceptable|reference-defect|bug --by "Your Name"
 ```
 
-Pending decisions (Q1, Q2…) are listed in the project's `decisions/queue.md`; for those, `--decision` takes the option you choose.
+Pending decisions (Q1, Q2…, or QM3-1 for one raised while working on milestone M3) are listed in the project's `decisions/queue.md`; for those, `--decision` takes the option you choose.
 
 ## 7. Read the result
 

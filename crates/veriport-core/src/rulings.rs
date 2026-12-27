@@ -21,7 +21,7 @@ pub const QUEUE: &str = "decisions/queue.md";
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ruling {
-    /// 问题（R0001）、建议（A0001）、发现（F0001）或待裁决事项（Q1）的编号。
+    /// 问题（R0001）、建议（A0001）、发现（F0001）或待裁决事项（Q1、QM3-1）的编号。
     pub id: String,
     /// 问题：keep | fix | upstream。建议：accept | decline。发现：acceptable | reference-defect | bug。
     /// 待裁决事项：研究者选的选项，原样记下。
@@ -66,7 +66,7 @@ pub enum Kind {
     Advice,
     /// 发现记录，F 开头。
     Finding,
-    /// 待裁决队列里的事项，Q 开头。
+    /// 待裁决队列里的事项，Q 开头：`Q1`，或者在里程碑分支里提的 `QM3-1`。
     Question,
     /// 值不值得重写这道关口，编号固定为 W。
     Worth,
@@ -85,7 +85,23 @@ pub fn kind(id: &str) -> Option<Kind> {
         _ => return None,
     };
     let rest = chars.as_str();
-    (!rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())).then_some(kind)
+    let number = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+    // 里程碑分支里提的事项带里程碑的编号，免得两个分支重号。
+    let in_milestone = || rest.rsplit_once('-').is_some_and(|(milestone, last)| !milestone.is_empty() && milestone.chars().all(in_id) && number(last));
+    (number(rest) || (kind == Kind::Question && in_milestone())).then_some(kind)
+}
+
+/// 待裁决事项的编号里可以有的字符：里程碑编号不限于字母加数字。
+fn in_id(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')
+}
+
+/// 队列表格第一格开头的待裁决事项编号；编号后面可以跟别的字。
+pub(crate) fn question_id(cell: &str) -> Option<&str> {
+    let cell = cell.trim_start();
+    let whole = cell.split(|c| !in_id(c)).next()?.trim_end_matches(['-', '_', '.']);
+    let plain = cell.split(|c: char| !c.is_ascii_alphanumeric()).next()?;
+    [whole, plain].into_iter().find(|id| kind(id) == Some(Kind::Question))
 }
 
 /// 这个编号可以做哪些决定。待裁决事项的选项各不相同，返回空表，表示原样记下研究者写的内容。
@@ -99,15 +115,15 @@ pub fn choices(id: &str) -> &'static [&'static str] {
     }
 }
 
-/// `decisions/queue.md` 里的待裁决事项编号（表格里第一格以 Q 加数字开头的行）。
+/// `decisions/queue.md` 里的待裁决事项编号（表格里第一格以 `Q1` 或 `QM3-1` 这种编号开头的行）。
 pub fn questions(project: &Project) -> Vec<String> {
     let text = fs::read_to_string(project.path(QUEUE)).unwrap_or_default();
     let mut ids = Vec::new();
     for line in text.lines() {
         let Some(cell) = line.trim_start().strip_prefix('|') else { continue };
-        let id: String = cell.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-        if kind(&id) == Some(Kind::Question) && !ids.contains(&id) {
-            ids.push(id);
+        let Some(id) = question_id(cell) else { continue };
+        if !ids.iter().any(|known| known == id) {
+            ids.push(id.to_string());
         }
     }
     ids
@@ -154,4 +170,39 @@ pub fn decide(project: &Project, id: &str, decision: &str, by: &str, note: &str)
     }
     fs::write(&path, serde_json::to_string_pretty(&file)? + "\n")?;
     Ok(ruling)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_is_numbered_alone_or_within_its_milestone() {
+        for id in ["Q1", "Q12", "QM3-1", "QM10-12", "QM2a-1", "Qread-input-3", "QM1.2-1"] {
+            assert_eq!(kind(id), Some(Kind::Question), "{id}");
+        }
+        // 里程碑的写法只用于待裁决事项。
+        for id in ["", "Q", "Q-1", "QM3", "QM3-", "QM3-a", "QM3 -1", "QM/3-1", "RM3-1", "AM3-1", "FM3-1", "W-1", "M3-1"] {
+            assert_eq!(kind(id), None, "{id}");
+        }
+        assert_eq!((kind("R0001"), kind("F0001")), (Some(Kind::Issue), Some(Kind::Finding)));
+    }
+
+    #[test]
+    fn a_question_id_ends_where_the_text_begins() {
+        for (cell, id) in [
+            (" Q1 ", "Q1"),
+            (" Q1. Which genome", "Q1"),
+            (" Q1-Q3 ", "Q1"),
+            (" Q1（M3）", "Q1"),
+            (" QM3-1 ", "QM3-1"),
+            (" QM3-1. Which genome", "QM3-1"),
+            (" QM3-1：分母", "QM3-1"),
+        ] {
+            assert_eq!(question_id(cell), Some(id), "{cell}");
+        }
+        for cell in ["", "---", " ID ", " 编号 ", " QM3 ", " F0001 "] {
+            assert_eq!(question_id(cell), None, "{cell}");
+        }
+    }
 }

@@ -82,6 +82,10 @@ fn open(project: &Project) -> Project {
 #[test]
 fn trading_one_failure_for_another_is_not_progress() {
     let p = project("swap", &[]);
+    // 队列里已经有两种编号；工具自己加的接着 Q4 往下排，不受里程碑编号影响。
+    let queue = p.path("decisions/queue.md");
+    let old = fs::read_to_string(&queue).unwrap();
+    fs::write(&queue, old + "| Q4 | a | | | |\n| QM3-7 | b | | | |\n").unwrap();
     let own = open(&p);
     assert_eq!(call(&own), None);
     state(&own, 10, 0);
@@ -104,7 +108,7 @@ fn trading_one_failure_for_another_is_not_progress() {
     assert_eq!(status(&p), "in_progress");
     state(&own, 10, 0);
     let third = call(&own).unwrap();
-    assert!(third.contains("blocked") && third.contains("Q1"), "{third}");
+    assert!(third.contains("blocked") && third.contains("Q5"), "{third}");
     assert!(call(&own).is_some(), "一直不放行");
     assert_eq!(status(&p), "blocked");
     // 名额让出来了，别的接着做。
@@ -112,12 +116,12 @@ fn trading_one_failure_for_another_is_not_progress() {
     assert_eq!(effort::on_delegate(&Project { root: branches::start(&p, "M2", 1).unwrap() }, "implementer", "Implement M2").unwrap(), None);
 
     // 研究者在“决定”页看到它，有两个选项。
-    let item = decide::items(&p).unwrap().into_iter().find(|item| item.id == "Q1").unwrap();
+    let item = decide::items(&p).unwrap().into_iter().find(|item| item.id == "Q5").unwrap();
     assert_eq!(item.choices.len(), 2, "{item:?}");
     assert!(item.title.contains("M1"), "{}", item.title);
-    veriport_core::rulings::decide(&p, "Q1", &item.choices[1].key, "xu", "").unwrap();
+    veriport_core::rulings::decide(&p, "Q5", &item.choices[1].key, "xu", "").unwrap();
     assert!(call(&own).is_some(), "选了先放着");
-    veriport_core::rulings::decide(&p, "Q1", &item.choices[0].key, "xu", "").unwrap();
+    veriport_core::rulings::decide(&p, "Q5", &item.choices[0].key, "xu", "").unwrap();
     assert_eq!(call(&own), None);
     assert_eq!(status(&p), "in_progress");
     state(&own, 10, 10);
