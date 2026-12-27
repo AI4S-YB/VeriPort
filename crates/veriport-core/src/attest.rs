@@ -476,6 +476,8 @@ pub fn save(project: &Project, attestation: &Attestation) -> Result<PathBuf> {
 /// 一份通过了校验的证明。
 #[derive(Debug, Clone)]
 pub struct Verified {
+    /// 证明文件的名字。
+    pub file: String,
     pub body: Body,
     pub trust: Trust,
     pub public_key: String,
@@ -498,7 +500,7 @@ pub fn load_all(project: &Project) -> Result<(Vec<Verified>, Vec<String>)> {
             .and_then(|text| Ok(serde_json::from_str::<Attestation>(&text)?))
             .and_then(|attestation| {
                 let trust = attestation.trust(&trusted)?;
-                Ok(Verified { body: attestation.body()?, trust, public_key: attestation.public_key })
+                Ok(Verified { file: name.clone(), body: attestation.body()?, trust, public_key: attestation.public_key })
             });
         match parsed {
             Ok(item) => verified.push(item),

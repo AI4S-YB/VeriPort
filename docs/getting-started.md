@@ -415,6 +415,7 @@ VeriPort saves a snapshot of the project with git after `init`, every `eval` and
 veriport history                    # the snapshots: id, time, why, result, files changed
 veriport history --changes          # what changed since the last one
 veriport history <id>               # the files changed in one; with two ids, between them
+veriport history --regressions      # checks that used to pass and fail now, and what changed in between
 veriport rollback <id> --dry-run    # what going back would change
 veriport rollback <id>              # go back
 ```
@@ -423,6 +424,7 @@ The **History** page of the app and of `veriport web` shows the same list, with 
 
 - A rollback restores the implementation only (`src/`, `Cargo.toml`, `vendor/`, `tests/unit/` and whatever else the acceptance list counts as the implementation). The contract, the lock, sealed evidence, `decisions/`, findings and the event log stay as they are now. Milestones that had not passed in that snapshot no longer count as passed.
 - Nothing is lost: the state before the rollback is saved first, and rolling back to that snapshot undoes it. Earlier evaluations no longer count, so run `veriport eval` afterwards. Stop a run that is working on the project first.
+- When an evaluation breaks a check that used to pass, `veriport eval` and `veriport submit` say so, and the finding they create names the snapshot and the files changed since. The triager starts from there.
 - Agents can read the history. They cannot roll back, rewrite it or delete it.
 - The snapshots are commits on the branch `veriport-snapshots` of the project's own git repository, and nothing is pushed. A project that already is a repository keeps its branches and staged changes; a project inside a larger repository gets a repository of its own.
 - Not in the snapshots: holdout data, `references/`, `target/`, run records, whatever `.gitignore` excludes, and files over 20 MB that are not part of the implementation.

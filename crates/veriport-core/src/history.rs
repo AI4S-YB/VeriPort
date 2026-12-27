@@ -652,6 +652,14 @@ pub fn unsaved(project: &Project) -> Result<Option<Vec<Change>>> {
     Ok(Some(between(&git, &scope, &head, &tree)?))
 }
 
+/// 从一份快照到现在的工作区改了什么。
+pub fn since(project: &Project, from: &str) -> Result<Vec<Change>> {
+    let git = repository(project)?;
+    let scope = Scope::new(project, false)?;
+    let (tree, _) = write_tree(&git, &scope)?;
+    between(&git, &scope, &resolve(&git, from)?, &tree)
+}
+
 /// 两份快照之间改了什么。
 pub fn compare(project: &Project, from: &str, to: &str) -> Result<Vec<Change>> {
     let git = repository(project)?;

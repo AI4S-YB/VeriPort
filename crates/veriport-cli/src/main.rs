@@ -334,6 +334,9 @@ enum Command {
         /// Show only the files changed since the last snapshot
         #[arg(long, conflicts_with = "from")]
         changes: bool,
+        /// Show the checks that used to pass and fail now: between which two snapshots each broke, and what changed in the implementation
+        #[arg(long, conflicts_with_all = ["from", "changes"])]
+        regressions: bool,
         /// How many snapshots to list; 0 lists them all
         #[arg(long, default_value_t = 20)]
         limit: usize,
@@ -779,6 +782,7 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
     let sync = if branches::mark(&project.root).is_some() { Default::default() } else { findings::sync_from_eval(project, &body.outcome)? };
 
     let judged = accepted::load(project)?.judge(&body.outcome);
+    let mut broken = history::broken_by(project, &judged.failed, &sync.created);
     let brief = EvalBrief::from_attestation(attestation, trust)?;
     let (passed, total) = brief.totals();
     let (kind, what) = if body.environment.submitted { ("submit", t!("Independent evaluation", "独立评估")) } else { ("eval", t!("Local evaluation", "本地评估")) };
@@ -814,7 +818,12 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
     println!("{}", tf!("Attestation: {}", "评估证明：{}", path.strip_prefix(&project.root).unwrap_or(&path).display()));
     if let Some(id) = snapshot {
         println!("{}", tf!("Snapshot: {}", "快照：{}", snapshots::short(&id)));
+        // 刚坏的那几项：不通过的那一份就是刚存下的这份。
+        for regression in broken.iter_mut().filter(|one| one.bad.is_none()) {
+            regression.bad = Some(id.clone());
+        }
     }
+    history::print_regressions(&broken);
     if !sync.created.is_empty() {
         println!("{}", tf!("New findings (untriaged): {}", "新建发现记录（未分类）：{}", sync.created.join(t!(", ", "、"))));
     }
@@ -1858,7 +1867,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{id} → {}", status_label(&status));
         }
         Command::Branch { command } => return branch::run(&project, command),
-        Command::History { from, to, changes, limit } => history::show(&project, from.as_deref(), to.as_deref(), changes, limit)?,
+        Command::History { regressions: true, .. } => history::show_regressions(&project)?,
+        Command::History { from, to, changes, limit, .. } => history::show(&project, from.as_deref(), to.as_deref(), changes, limit)?,
         Command::Rollback { snapshot, dry_run } => history::rollback(&project, &events::current_actor(&project), &snapshot, dry_run)?,
         Command::Tick => {
             let round = project.tick()?;

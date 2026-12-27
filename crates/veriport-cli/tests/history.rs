@@ -69,7 +69,12 @@ fn commands_take_snapshots_and_the_researcher_can_go_back() {
     write(&dir, "src/tool.sh", "cat \"$1/in.txt\" > \"$2/out.txt\"\n");
     write(&dir, "decisions/D-1.md", "why\n");
     assert!(ok(&["history", "--changes"]).contains("M src/tool.sh  +1 −1"));
-    assert_eq!(veriport(&dir, None, &["eval"]).0, 1);
+    let (code, broken, _) = veriport(&dir, None, &["eval"]);
+    assert_eq!(code, 1);
+    assert!(broken.contains("Checks that passed before and fail now") && broken.contains("what changed: git diff "), "{broken}");
+    let again = ok(&["history", "--regressions"]);
+    let command = again.lines().find_map(|line| line.trim().strip_prefix("what changed: ")).unwrap();
+    assert!(broken.contains(command), "{broken}\n{again}");
 
     let all = listed(&dir);
     let titles: Vec<&str> = all.iter().map(|(_, title)| title.as_str()).collect();

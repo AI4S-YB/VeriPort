@@ -2,6 +2,8 @@
 
 use anyhow::Result;
 use veriport_core::history::{self, Change, Rollback, Snapshot};
+use veriport_core::eval::CheckResult;
+use veriport_core::regress::{self, Regression};
 use veriport_core::{t, tf, Project};
 
 fn print_changes(changes: &[Change], indent: &str) {
@@ -57,6 +59,56 @@ pub fn show(project: &Project, from: Option<&str>, to: Option<&str>, changes: bo
             println!("{}", t!("Files of one snapshot: veriport history <id>  Go back to it: veriport rollback <id>", "看一份快照改了哪些文件：veriport history <编号>　退回到它：veriport rollback <编号>"));
         }
     }
+    Ok(())
+}
+
+/// 这次没过、以前过了的检查，并把线索写进新建的发现记录。只是线索：查不出来（例如没有 git）不影响评估的命令。
+pub fn broken_by(project: &Project, failed: &[CheckResult], created: &[String]) -> Vec<Regression> {
+    let failed: Vec<String> = failed.iter().map(CheckResult::key).collect();
+    if failed.is_empty() {
+        return Vec::new();
+    }
+    let mut broken = regress::find(project).unwrap_or_default();
+    broken.iter_mut().for_each(|one| one.checks.retain(|(key, _)| failed.contains(key)));
+    broken.retain(|one| !one.checks.is_empty());
+    if let Err(error) = regress::annotate(project, &broken, created) {
+        eprintln!("{}", tf!("note: the findings do not say what changed ({error:#})", "提示：发现记录里没有写上改了什么（{error:#}）"));
+    }
+    broken
+}
+
+pub fn print_regressions(broken: &[Regression]) {
+    if broken.is_empty() {
+        return;
+    }
+    println!();
+    println!("{}", t!("Checks that passed before and fail now", "以前通过、现在不通过的检查"));
+    for one in broken {
+        for (_, name) in &one.checks {
+            println!("  ✗ {name}");
+        }
+        let good = tf!("last passed in snapshot {} ({})", "最后一次通过：快照 {}（{}）", history::short(&one.good.id), one.good.when());
+        match &one.bad {
+            Some(bad) => println!("{}", tf!("      {good}, first failed in {}", "      {good}，第一次不通过：{}", history::short(bad))),
+            None => println!("      {good}"),
+        }
+        match one.diff_command() {
+            Some(command) => {
+                print_changes(&one.changes, "      ");
+                println!("{}", tf!("      what changed: {command}", "      看改了什么：{command}"));
+            }
+            None => println!("      {}", Regression::same_code()),
+        }
+    }
+    println!();
+}
+
+pub fn show_regressions(project: &Project) -> Result<()> {
+    let broken = regress::find(project)?;
+    if broken.is_empty() {
+        println!("{}", t!("No check that passed before fails in its latest evaluation", "没有哪项检查以前通过、而最近一次评估不通过"));
+    }
+    print_regressions(&broken);
     Ok(())
 }
 

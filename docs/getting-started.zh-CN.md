@@ -415,6 +415,7 @@ VeriPort 会用 git 给项目存快照：`init` 之后、每次 `eval` 和 `subm
 veriport history                    # 列出快照：编号、时间、原因、结果、改动的文件数
 veriport history --changes          # 最新快照之后改了什么
 veriport history <编号>             # 一份快照改了哪些文件；写两个编号就是两份之间
+veriport history --regressions      # 以前通过、现在不通过的检查，以及这中间改了什么
 veriport rollback <编号> --dry-run  # 退回会动哪些文件
 veriport rollback <编号>            # 退回
 ```
@@ -423,6 +424,7 @@ veriport rollback <编号>            # 退回
 
 - 退回只动实现（`src/`、`Cargo.toml`、`vendor/`、`tests/unit/`，以及验收清单里算作实现的其他文件）。契约、锁、已封存的证据、`decisions/`、发现记录和事件日志都保持现在的样子。在那份快照里还没有通过的里程碑，不再算通过。
 - 不会丢东西：退回之前先存一份现在的样子，再退回到那一份就是撤销。以前的评估不再算数，退回之后要重新运行 `veriport eval`。有运行正在做这个项目时，要先停下它。
+- 一次评估让以前通过的检查不通过了，`veriport eval` 和 `veriport submit` 会指出来，新建的发现记录里也写明是哪份快照、之后改了哪些文件。分诊 Agent 从这里开始查。
 - Agent 可以看历史，不能退回，也不能改写或删除历史。
 - 快照是项目自己的 git 仓库里 `veriport-snapshots` 分支上的提交，不会推送到任何地方。项目本来就是仓库的，你的分支和暂存区不变；项目在一个更大的仓库里面的，会有一个自己的仓库。
 - 不进快照的有：留出数据、`references/`、`target/`、运行记录、`.gitignore` 排除的文件，以及超过 20 MB 又不属于实现的文件。

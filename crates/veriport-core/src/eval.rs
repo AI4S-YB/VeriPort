@@ -79,6 +79,9 @@ impl CheckResult {
     }
 }
 
+/// “构建”这一项的标识（[`CheckResult::key`]）。只在构建失败时才有这一项。
+pub const BUILD_KEY: &str = "/unit/构建";
+
 /// 评估器自己起的检查名。名字进入检查的标识（[`CheckResult::key`]）：
 /// 改这里的英文时，同时改 [`stable_name`] 里认英文名的地方；中文名不能改。
 mod names {
@@ -229,6 +232,14 @@ fn is_zero(count: &usize) -> bool {
 }
 
 impl EvalOutcome {
+    /// 这次评估里一项检查过了没有；没有运行到它时为空。
+    pub fn status(&self, key: &str) -> Option<bool> {
+        if key == BUILD_KEY {
+            return Some(self.build_ok);
+        }
+        self.results.iter().find(|result| result.key() == key).map(|result| result.passed)
+    }
+
     pub fn failed(&self) -> Vec<&CheckResult> {
         self.results.iter().filter(|result| !result.passed).collect()
     }

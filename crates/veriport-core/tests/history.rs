@@ -8,7 +8,7 @@ use veriport_core::events::{self, EvalBrief};
 use veriport_core::guard::{evaluate_hook, Decision, HookInput};
 use veriport_core::history::{self, Edit, Kind, Tally};
 use veriport_core::attest::{self, Trust};
-use veriport_core::{lock, report, template, Project};
+use veriport_core::{findings, lock, regress, report, template, Project};
 
 const GOOD: &str = "tr a-z A-Z < \"$1/in.txt\" > \"$2/out.txt\"\n";
 const BAD: &str = "cat \"$1/in.txt\" > \"$2/out.txt\"\n";
@@ -280,4 +280,75 @@ fn agents_can_look_at_the_history_but_not_change_it() {
         }
         assert!(matches!(said(role, "Write", serde_json::json!({"file_path": ".git/config"})), Decision::Deny(_)), "{role:?}");
     }
+}
+
+/// 每次评估之间错开一秒：证明文件的名字精确到秒。
+fn evaluate_next(project: &Project) -> String {
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    evaluate(project)
+}
+
+#[test]
+fn a_check_that_broke_points_at_what_changed_when_it_broke() {
+    let p = project("regress");
+    evaluate(&p);
+    write(&p, "decisions/D-1.md", "why\n");
+    let good = evaluate_next(&p);
+    assert!(regress::find(&p).unwrap().is_empty());
+
+    write(&p, "src/tool.sh", BAD);
+    // 存快照之前就能查：和工作区比。
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let local = attest::evaluate_local(&p, "auto", false).unwrap();
+    attest::save(&p, &local).unwrap();
+    let sync = findings::sync_from_eval(&p, &local.body().unwrap().outcome).unwrap();
+    let now = regress::find(&p).unwrap();
+    assert_eq!((now.len(), now[0].good.id.as_str(), now[0].bad.as_deref()), (1, good.as_str(), None));
+    assert_eq!(paths(&now[0].changes), ["src/tool.sh"]);
+    regress::annotate(&p, &now, &sync.created).unwrap();
+    let finding = read(&p, &format!("validation/findings/{}.md", sync.created[0]));
+    assert!(finding.contains(history::short(&good)) && finding.contains("`src/tool.sh`"), "{finding}");
+    assert_eq!(findings::load_all(&p).unwrap()[0].problems, Vec::<String>::new());
+    let bad = history::snapshot(&p, Kind::Eval, "", None).unwrap();
+
+    // 之后又改了别的，还是没过：指向的仍是弄坏它的那一次。
+    write(&p, "src/other.sh", "x\n");
+    evaluate_next(&p);
+    let later = regress::find(&p).unwrap();
+    assert_eq!((later.len(), later[0].bad.as_deref()), (1, Some(bad.as_str())));
+    assert_eq!(paths(&later[0].changes), ["src/tool.sh"]);
+    let command = later[0].diff_command().unwrap();
+    assert_eq!(command, format!("git diff {} {} -- src", history::short(&good), history::short(&bad)));
+    assert!(git(&p, &command.split(' ').skip(1).collect::<Vec<_>>()).contains("+cat "));
+
+    // 研究者接受了这处差异，就不再当作弄坏了。
+    veriport_core::rulings::decide(&p, &sync.created[0], "acceptable", "Xu", "").unwrap();
+    assert!(regress::find(&p).unwrap().is_empty());
+    fs::remove_file(p.path(veriport_core::rulings::RULINGS)).unwrap();
+    assert_eq!(regress::find(&p).unwrap().len(), 1);
+
+    // 修好了就不再列出。
+    write(&p, "src/tool.sh", GOOD);
+    evaluate_next(&p);
+    assert!(regress::find(&p).unwrap().is_empty());
+}
+
+#[test]
+fn a_broken_build_and_a_check_that_never_passed_are_told_apart() {
+    let p = project("regress-build");
+    write(&p, "tests/acceptance/candidate.yaml", "sources: [\"src/**\"]\nbuild: \"sh src/build.sh\"\nunit: \"\"\nbin: src/tool.sh\n");
+    write(&p, "src/build.sh", "exit 0\n");
+    write(&p, "src/tool.sh", BAD);
+    evaluate(&p);
+    assert!(regress::find(&p).unwrap().is_empty(), "从来没通过的检查不算");
+    write(&p, "src/build.sh", "exit 1\n");
+    evaluate_next(&p);
+    let found = regress::find(&p).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].checks.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), [veriport_core::eval::BUILD_KEY]);
+    assert_eq!(paths(&found[0].changes), ["src/build.sh"]);
+    // 构建修好之后，它不再列出。
+    write(&p, "src/build.sh", "exit 0\n");
+    evaluate_next(&p);
+    assert!(regress::find(&p).unwrap().is_empty());
 }

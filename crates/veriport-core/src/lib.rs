@@ -54,6 +54,7 @@ pub mod prefs;
 pub mod project;
 pub mod refissue;
 pub mod rulings;
+pub mod regress;
 pub mod report;
 pub mod retro;
 pub mod sandbox;
