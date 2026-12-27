@@ -5827,7 +5827,7 @@ dependencies = [
 
 [[package]]
 name = "veriport-cli"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -5837,7 +5837,7 @@ dependencies = [
 
 [[package]]
 name = "veriport-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5864,7 +5864,7 @@ version = "0.1.0"
 
 [[package]]
 name = "veriport-ui"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
