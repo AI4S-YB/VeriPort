@@ -89,7 +89,19 @@ Before the last milestone passes, check two more things:
 - `veriport corpus status` exits with status 1, which means the probe library still has inputs that can be imported: have the validator import them, seal, and run the cross-check once more. Pitfalls that other ports have already hit should not be avoided by luck this time.
 - When "Differences found only outside the acceptance list" in `veriport thickness` is not 0, have the validator confirm that every one of them has been turned into a case.
 
-After each merge, run `veriport tick` and append an entry to `veriport/ledger.md`: time, milestone, what was done, acceptance result, next step.
+After each merge, append an entry to `veriport/ledger.md` (the tool counts the iterations itself: every merge attempt is one): time, milestone, what was done, acceptance result, next step.
+
+### When a milestone does not get further
+
+The tool counts this, not you. Each call of the implementer for a milestone is a round. It brought progress when a check passed for the first time, fewer checks failed than ever before, the differences in a check at least halved, or a finding was closed that had not been closed before. Repairing A by breaking B and then the reverse is not progress. After several rounds without any, the call is refused, and the refusal says what to do:
+
+1. **After 3:** have the triager find the cause first, then call the implementer with the cause, what was tried and why it failed, and one different approach.
+2. **After 4:** cut the work down to a single failing check with its smallest input.
+3. **After 5:** the tool marks the milestone `blocked`, frees its place and puts the question to the researcher. Leave it, and go on with everything that does not depend on it. Only the researcher's answer opens it again. In a shadow copy nobody is asked: that milestone is then compared with the reference software directly.
+
+A refusal of the first two kinds comes once; the next call goes through, so do what it says before you call. `veriport branch` shows the count.
+
+One call of a role agent also has a time limit (45 minutes unless the user chose otherwise). When it is over, the agent's tool calls are refused and it hands over what it has; its files are kept. Read the hand-off, and call the role again with the remaining work cut smaller and with what did not work. For long work, name the first piece to finish.
 
 ## 4. Performance
 
@@ -104,7 +116,8 @@ On every call to `veriport:perf`:
 1. It first writes the diagnosis (`benchmarks/DIAGNOSIS.md`): which kernel the time goes to, whether the cause is memory-bound or compute-bound, and how existing fast implementations do it. If the diagnosis does not answer these three questions, send it back; do not let it go straight to the code.
 2. It does one optimization at a time, each with a before/after comparison of the kernel benchmark and the hardware counters.
 3. When it finishes, run `veriport submit` and `veriport crosscheck`: the code has changed, so the earlier results are void. Performance optimization is the easiest way to change results silently; do not skip this cross-check.
-4. If the run time still misses the contract target, look at "which kernel the gap is in" in its handoff note. If two consecutive calls make no progress on the same kernel, write the problem and the diagnosis into `decisions/queue.md` for the researcher; do not retry indefinitely.
+4. If the run time still misses the contract target, look at "which kernel the gap is in" in its handoff note. After two consecutive calls without a measurable gain the tool no longer lets the perf agent change the implementation: write the problem and the diagnosis into `decisions/queue.md` for the researcher.
+5. Once an evaluation meets the contract's limits for run time and memory, the optimization is over, and the tool refuses further changes by the perf agent. What else could be done becomes advice. Do not ask for more speed than the contract does.
 
 When it proposes that the structure of a kernel needs refactoring, hand that refactoring to `veriport:implementer`, and return to the perf agent only after the refactoring passes the five verification layers.
 
@@ -144,7 +157,7 @@ Stop when any of the following occurs, and always generate the report before sto
 
 - The report's verdict is "meets the contract, pending researcher review".
 - `veriport worth` exits nonzero and shows "stop, awaiting the researcher's decision on whether to continue" or "decided not to rewrite": the profile judges the rewrite not recommended and the researcher has not decided to continue, or the researcher has decided not to rewrite.
-- The limit set by `budget` in `contract.yaml` is reached.
+- The iterations set by `budget.max_iterations` in `contract.yaml` are used up. The tool then refuses new implementation work and says so.
 - All remaining work is waiting for rulings in `decisions/queue.md`.
 - `veriport check` reports that locked files were changed. In that case do not try to repair anything; tell the user directly which files were changed.
 
@@ -157,4 +170,4 @@ Stop when any of the following occurs, and always generate the report before sto
 - When `veriport submit` is rejected by the evaluator, tell the user the reason exactly as given; do not try to work around it.
 - Task descriptions for role agents must be self-contained: milestone id, relevant spec files, ids of the relevant findings. Do not relay the content of the holdout data to the implementer.
 - Do not relay one implementation's approach, its code, or its agent's report to the agent of the other implementation. Cross-check findings may be passed on: those are facts the reference software has ruled on.
-- When a milestone makes no progress for three consecutive rounds, mark the milestone `blocked` (its branch then no longer counts toward the limit), write in the ledger where it is stuck, keep trying other work that does not depend on it, and in the end reflect this truthfully in the report.
+- When the tool marks a milestone `blocked`, write in the ledger where it is stuck and what was tried, keep going with other work that does not depend on it, and in the end reflect this truthfully in the report. You may also mark one `blocked` yourself when it clearly cannot be done now.

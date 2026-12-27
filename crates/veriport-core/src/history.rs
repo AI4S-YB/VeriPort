@@ -225,7 +225,7 @@ impl Scope {
         sources.extend(owned(&["rust-toolchain", "rust-toolchain.toml", ".cargo/**", "benches/**", "examples/**"]));
         let mut kept = owned(&["veriport/**", "decisions/**", "validation/**", "specs/**", "holdout/**", "references/**", "target/**"]);
         kept.extend(rules.lock.contract.iter().chain(&rules.lock.evidence).cloned());
-        let mut private = owned(&["holdout/**", "references/**", "target/**", events::ACTOR_MARK, "veriport/.*.busy", branches::MARK]);
+        let mut private = owned(&["holdout/**", "references/**", "target/**", events::ACTOR_MARK, "veriport/.*.busy", branches::MARK, crate::effort::FILE]);
         private.push(format!("{}/**", launch::RUNS_DIR));
         // 评估方的密钥，以及建在项目里面的评估方目录（里面有留出数据），任何角色都不能看。
         private.push(format!("**/{}", guard::KEY_FILE));
@@ -789,6 +789,7 @@ pub fn rollback(project: &Project, actor: &str, id: &str) -> Result<Rollback> {
     project.save_state(&state)?;
     // 退掉的里程碑不再算已经合并，要重新做。
     branches::rolled_back(project, git.run(&["cat-file", "blob", &format!("{}:{}", target.id, branches::FILE)], None).ok().as_deref())?;
+    crate::effort::forget(project)?;
 
     let mut outcome = Rollback { target, changes, withdrawn, before, after: None };
     outcome.write_ledger(project, &at);

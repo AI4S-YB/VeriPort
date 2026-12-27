@@ -2,9 +2,10 @@
  * VeriPort for pi (https://pi.dev): the same separation of duties that the Claude Code plugin enforces
  * with hooks and subagents.
  *
- * It does four things:
+ * It does five things:
  * - asks `veriport guard` before every tool call and blocks what the role may not do;
  * - refuses calls that an agent repeats in circles, and stops the agent if it goes on (loops.ts);
+ * - gives every role agent a time limit for one call, after which it hands over what it has;
  * - gives the main session a `veriport_role` tool that runs a role agent (profiler, spec-writer,
  *   validator, implementer, reviewer, triager, perf) in its own pi process, with the role's prompt from `agents/`;
  * - registers the model source that `veriport launch` passed in, if any (models.ts).
@@ -13,6 +14,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -38,10 +40,20 @@ const TIMEOUT_NOTE =
 	`A command that gives no \`timeout\` is stopped after ${COMMAND_SECONDS} seconds. ` +
 	"Pass `timeout` (in seconds) to a command that needs longer, such as a build or a benchmark, and never start one that waits for input.";
 
+/**
+ * How long one call of a role agent may take, in minutes; 0 means no limit. `veriport guard` counts the time and then
+ * refuses further tool calls, so that the agent still writes its hand-off. An agent that does not even do that
+ * (a model that never answers, a command with a very long timeout) is ended this many minutes later.
+ */
+const ROLE_MINUTES = Number(process.env.VERIPORT_ROLE_MINUTES?.trim() || 45);
+const GRACE_MINUTES = Number(process.env.VERIPORT_PI_GRACE_MINUTES) > 0 ? Number(process.env.VERIPORT_PI_GRACE_MINUTES) : 10;
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pluginDir = process.env.VERIPORT_PLUGIN_DIR || path.resolve(here, "..");
 /** Set in a role agent's process; empty in the main session. */
 const ownRole = (process.env.VERIPORT_ROLE || "").trim();
+/** Which call of the role this process is. */
+const ownCall = (process.env.VERIPORT_ROLE_CALL || "").trim();
 
 function veriportProgram(): string {
 	if (process.env.VERIPORT_BIN) return process.env.VERIPORT_BIN;
@@ -90,7 +102,7 @@ function hookInput(toolName: string, input: Record<string, unknown>, cwd: string
 		tool_name: tool,
 		tool_input: fields,
 		hook_event_name: event,
-		...(ownRole ? { agent_type: `veriport:${ownRole}` } : {}),
+		...(ownRole ? { agent_type: `veriport:${ownRole}`, ...(ownCall ? { agent_id: ownCall } : {}) } : {}),
 	};
 }
 
@@ -248,15 +260,27 @@ export default function (pi: ExtensionAPI) {
 			let turns = 0;
 			let calls = 0;
 			let stderr = "";
+			let late = false;
 			const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 			try {
 				const invocation = piInvocation(args);
 				const exitCode = await new Promise<number>((resolve) => {
 					const child = spawn(invocation.command, invocation.args, {
 						cwd,
-						env: { ...process.env, VERIPORT_ROLE: role, VERIPORT_PLUGIN_DIR: pluginDir },
+						env: { ...process.env, VERIPORT_ROLE: role, VERIPORT_ROLE_CALL: randomUUID(), VERIPORT_PLUGIN_DIR: pluginDir },
 						stdio: ["ignore", "pipe", "pipe"],
 					});
+					const stop = () => {
+						child.kill("SIGTERM");
+						setTimeout(() => child.kill("SIGKILL"), 5000).unref();
+					};
+					const timer =
+						ROLE_MINUTES > 0
+							? setTimeout(() => {
+									late = true;
+									stop();
+								}, (ROLE_MINUTES + GRACE_MINUTES) * 60_000)
+							: undefined;
 					let buffer = "";
 					// What the role agent is writing right now, sent on at most a few times a second.
 					let writing = "";
@@ -333,23 +357,28 @@ export default function (pi: ExtensionAPI) {
 						stderr = (stderr + data.toString()).slice(-4000);
 					});
 					child.on("close", (code) => {
+						clearTimeout(timer);
 						if (buffer.trim()) onLine(buffer);
 						resolve(code ?? 0);
 					});
 					child.on("error", (error) => {
+						clearTimeout(timer);
 						stderr += String(error);
 						resolve(1);
 					});
 					if (signal) {
-						const stop = () => {
-							child.kill("SIGTERM");
-							setTimeout(() => child.kill("SIGKILL"), 5000).unref();
-						};
 						if (signal.aborted) stop();
 						else signal.addEventListener("abort", stop, { once: true });
 					}
 				});
 				if (signal?.aborted) throw new Error(`The ${role} agent was stopped.`);
+				if (late) {
+					const text =
+						`VeriPort ended the ${role} agent: it was still busy ${GRACE_MINUTES} minutes after the ${ROLE_MINUTES} minutes for one call were over. What it wrote to the project is still there.\n\n` +
+						"Look at what it left behind (`veriport status`, `veriport branch`), then call the role again with a smaller piece of the work. It starts with an empty memory.\n\n" +
+						`Its last message: ${report || "(none)"}`;
+					return { content: [{ type: "text", text }], details: { role, turns, calls, usage, stopped: "time" } };
+				}
 				if (stderr.includes(STOPPED)) {
 					const text =
 						`VeriPort stopped the ${role} agent: it kept repeating the same few tool calls without getting further. What it wrote to the project is still there.\n\n` +

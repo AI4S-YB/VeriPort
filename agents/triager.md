@@ -16,6 +16,8 @@ You locate the cause of, and classify, the records in `validation/findings/` wit
 4. Records created by cross-check (`source` starts with `crosscheck:`) already carry a reduced reproduction: in the directory `repro` points to, `input/` is the input, and `expected/` and `actual/` are the outputs of the two sides. Those whose title says "no adjudication by the reference software" are ones where the two implementations disagree and the reference software did not run or timed out: first run the reference software on this input and confirm whether this implementation is wrong, the shadow implementation is wrong, or both are wrong; where the shadow implementation is wrong, close the record and say so in the body.
 5. Establish the extent of the impact: `affected`, `total`, and whether downstream results change (gene counts, variant sites, statistical conclusions), which goes into `downstream`. Set severity by scientific impact, not by count.
 
+When the task says that a milestone is stuck, the earlier attempts are evidence too: read what was tried (the task, `veriport/ledger.md`, `decisions/`) and say why it could not work. If two checks take turns failing, look for the one condition that decides between them in the reference software. If the check itself cannot be met by any implementation, say so and classify it accordingly.
+
 ## Classification
 
 | Class | Condition | Must provide |

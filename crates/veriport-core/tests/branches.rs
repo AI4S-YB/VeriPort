@@ -362,7 +362,7 @@ fn the_guard_keeps_the_roles_apart() {
     let old = read(&two, "veriport/guard.json").replace("\"reviewer\", ", "");
     write(&two, "veriport/guard.json", &old);
     let ask = |project: &Project, role: Option<&str>, tool: &str, input: serde_json::Value| {
-        evaluate_hook(&HookInput { cwd: project.root.to_string_lossy().into_owned(), tool_name: tool.into(), tool_input: input, agent_type: role.map(str::to_string), hook_event_name: None })
+        evaluate_hook(&HookInput { cwd: project.root.to_string_lossy().into_owned(), tool_name: tool.into(), tool_input: input, agent_type: role.map(str::to_string), agent_id: None, hook_event_name: None })
     };
     let run = |project: &Project, role: Option<&str>, command: &str| ask(project, role, "Bash", serde_json::json!({"command": command})) == Decision::Allow;
     let edit = |project: &Project, role: Option<&str>, path: &str| ask(project, role, "Write", serde_json::json!({"file_path": path})) == Decision::Allow;

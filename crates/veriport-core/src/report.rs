@@ -388,6 +388,13 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     } else if milestones_passed < milestones.len() {
         blockers.push(tf!("Milestones passed: {milestones_passed} / {}", "里程碑通过 {milestones_passed} / {}", milestones.len()));
     }
+    let budget = contract.budget.max_iterations;
+    if budget > 0 && state.iteration >= budget && milestones_passed < milestones.len() {
+        blockers.push(tf!(
+            "The contract's budget of {budget} iterations is used up, so no new implementation work is started",
+            "契约规定的 {budget} 轮已经用完，不再开始新的实现工作"
+        ));
+    }
     if untriaged > acceptance.max_untriaged {
         blockers.push(tf!(
             "Untriaged differences: {untriaged} (limit {})",

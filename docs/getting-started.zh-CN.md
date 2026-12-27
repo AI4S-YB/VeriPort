@@ -307,6 +307,7 @@ veriport -C ~/ports launch --request "用 Rust 重写 fastx_trimmer，源码在 
 | `--subagent-model` | 角色 Agent 的模型，默认与主会话相同 |
 | `--own-login` | 不经网关，用你自己的 Claude Code 登录 |
 | `--max-hours` | 时间上限，默认 3 小时，到点进程被结束；0 表示不限 |
+| `--role-minutes` | 一个角色一次调用的时间上限，默认 45 分钟；到点它交代做到哪里然后返回。0 表示不限 |
 | `--parallel` | 同时做几个里程碑，默认 2，可以写任何不小于 1 的整数。越大越快，额度也用得越快 |
 | `--gateway` | 网关地址 |
 

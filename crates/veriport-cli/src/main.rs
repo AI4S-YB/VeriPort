@@ -20,7 +20,7 @@ use veriport_core::report::{self, status_label, Summary, Verdict};
 use veriport_core::worth::{self, Gate};
 use veriport_core::lang::Lang;
 use veriport_core::{t, tf};
-use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, launch, lock, owners, refissue, retro, shadow, steady, template, tidy, Project};
+use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, effort, launch, lock, owners, refissue, retro, shadow, steady, template, tidy, Project};
 
 #[derive(Parser)]
 #[command(name = "veriport", version, about = "Verifiably rewrite existing scientific software in Rust")]
@@ -149,6 +149,9 @@ enum Command {
         /// Time limit in hours; 0 means no limit
         #[arg(long, default_value_t = 3.0)]
         max_hours: f64,
+        /// Time limit in minutes for one call of a role agent; 0 means no limit. When it is reached the agent hands over what it has, and the supervisor decides how to go on
+        #[arg(long, value_name = "N", default_value_t = effort::ROLE_MINUTES)]
+        role_minutes: u32,
         /// Stop once the contract is drafted and wait for you to approve it (veriport approve --by <name>, or the Decisions page of the app)
         #[arg(long)]
         confirm_contract: bool,
@@ -784,6 +787,10 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
     // 分支上的检查由做这个里程碑的 Agent 自己改到通过，不建发现；合并时才对账。
     let sync = if branches::mark(&project.root).is_some() { Default::default() } else { findings::sync_from_eval(project, &body.outcome)? };
 
+    if let Err(error) = effort::observe(project, &body.outcome) {
+        eprintln!("{}", tf!("note: progress could not be recorded ({error:#})", "提示：没能记下有没有进展（{error:#}）"));
+    }
+
     let judged = accepted::load(project)?.judge(&body.outcome);
     let mut broken = history::broken_by(project, &judged.failed, &sync.created);
     let brief = EvalBrief::from_attestation(attestation, trust)?;
@@ -947,7 +954,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             veriport_core::narrate::run(serde_json::from_str(&job)?)?;
             Ok(ExitCode::SUCCESS)
         })(),
-        Command::Launch { request, after, agent, model, subagent_model, role_models, summary_model, thinking, context, max_output, gateway, own_login, permission_mode, max_hours, confirm_contract, parallel } => (|| {
+        Command::Launch { request, after, agent, model, subagent_model, role_models, summary_model, thinking, context, max_output, gateway, own_login, permission_mode, max_hours, role_minutes, confirm_contract, parallel } => (|| {
             let after = after.clone().unwrap_or_default();
             let request = match request {
                 Some(request) => request.clone(),
@@ -968,6 +975,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                 gateway: if *own_login { String::new() } else { gateway.clone() },
                 permission_mode: permission_mode.clone(),
                 max_hours: *max_hours,
+                role_minutes: *role_minutes,
                 terminal: false,
                 confirm_contract: *confirm_contract,
                 parallel: *parallel,
@@ -1134,14 +1142,31 @@ fn guard_hook() -> ExitCode {
     let Ok(input) = serde_json::from_str::<HookInput>(&raw) else {
         return ExitCode::SUCCESS;
     };
-    let report = guard::inspect_hook(&input);
+    let mut report = guard::inspect_hook(&input);
     let project = report.root.clone().map(|root| Project { root });
     let arg = |key: &str| input.tool_input.get(key).and_then(|v| v.as_str()).unwrap_or("");
     let delegation = matches!(input.tool_name.as_str(), "Task" | "Agent");
     let after = input.hook_event_name.as_deref() == Some("PostToolUse");
 
+    if let (Some(project), Decision::Allow, false) = (&project, &report.decision, after) {
+        let refused = if delegation {
+            // 判断不了时放行：这一层只是防止原地打转，不该让流程停下。
+            effort::on_delegate(project, &guard::role_from_agent_type(Some(arg("subagent_type"))), arg("description")).unwrap_or_else(|error| {
+                eprintln!("{}", tf!("note: progress could not be checked ({error:#})", "提示：没能判断有没有进展（{error:#}）"));
+                None
+            })
+            .map(|reason| format!("veriport: {reason}"))
+        } else {
+            let role = guard::role_from_agent_type(input.agent_type.as_deref());
+            input.agent_id.as_deref().filter(|_| launch::ROLES.contains(&role.as_str())).and_then(|call| effort::overdue(&role, call))
+        };
+        if let Some(reason) = refused {
+            report.decision = Decision::Deny(reason);
+        }
+    }
+
     if let Some(project) = &project {
-        if delegation {
+        if delegation && (after || report.decision == Decision::Allow) {
             // 监督者把工作交给角色 Agent，以及角色 Agent 返回。
             let role = guard::role_from_agent_type(Some(arg("subagent_type")));
             let (kind, title) = if after {
@@ -1151,7 +1176,8 @@ fn guard_hook() -> ExitCode {
             };
             events::record_as(project, &report.role, kind, title, arg("description"), None);
         } else if let Decision::Deny(reason) = &report.decision {
-            events::record_as(project, &report.role, "denied", tf!("Blocked: {}", "拦下：{}", report.what), reason.as_str(), None);
+            let what = if delegation { actor_label(&guard::role_from_agent_type(Some(arg("subagent_type")))) } else { report.what.clone() };
+            events::record_as(project, &report.role, "denied", tf!("Blocked: {what}", "拦下：{what}"), reason.as_str(), None);
         } else if matches!(input.tool_name.as_str(), "Bash" | "PowerShell") && arg("command").to_ascii_lowercase().contains("veriport") {
             // 记下是谁在运行，随后启动的 veriport 命令据此给自己的事件署名。
             events::mark_actor(project, &report.role);
@@ -1162,7 +1188,7 @@ fn guard_hook() -> ExitCode {
     }
     // 用户给各角色选了模型：主会话调用时临时指定的模型优先级更高，去掉它，选择才算数。
     let role = guard::role_from_agent_type(Some(arg("subagent_type")));
-    if delegation && std::env::var_os(launch::ROLE_MODELS_ENV).is_some() && launch::ROLES.contains(&role.as_str()) {
+    if delegation && report.decision == Decision::Allow && std::env::var_os(launch::ROLE_MODELS_ENV).is_some() && launch::ROLES.contains(&role.as_str()) {
         let mut updated = input.tool_input.clone();
         if updated.as_object_mut().is_some_and(|fields| fields.remove("model").is_some()) {
             println!("{}", serde_json::json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": updated}}));
@@ -1862,6 +1888,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         },
         Command::Milestone { id, status } => {
+            // 停滞的里程碑不能靠改状态绕过去：由研究者答复那个事项（veriport decide，或“决定”页）。
+            if status != "blocked" {
+                if let Some(reason) = effort::halted(&project, &id)? {
+                    bail!("{reason}");
+                }
+            }
             project.set_milestone(&id, &status)?;
             events::record(&project, "milestone", tf!("Milestone {id} → {}", "里程碑 {id} → {}", status_label(&status)), "");
             if status == "passed" {

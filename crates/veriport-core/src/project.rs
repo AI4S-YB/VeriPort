@@ -39,6 +39,16 @@ pub struct Contract {
     pub acceptance: Acceptance,
     pub performance: Performance,
     pub rationale: Rationale,
+    pub budget: Budget,
+}
+
+/// 花多少为止。0 表示不限。费用没有可靠的来源，工具不判断，所以这里不读 `max_cost_usd`。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Budget {
+    /// 最多几轮：每次合并（成功或不成功）算一轮。
+    #[serde(deserialize_with = "loose::count")]
+    pub max_iterations: u64,
 }
 
 /// 为什么值得重写：效率低，还是没人维护。来自画像，写进契约，显示在报告开头。

@@ -73,7 +73,8 @@ Check the license before borrowing a technique. Copying or adapting someone else
 3. After touching a kernel, run `veriport crosscheck`. The places most prone to error: SIMD saturation and overflow, the 8-bit to 16-bit fallback, batch boundaries, tie-breaking, output order under multithreading.
 4. Keep a scalar version of each SIMD kernel as a reference, and write a property test: the two give item-by-item identical results on random inputs. Detect the instruction set at run time and dispatch on it; do not assume the build machine's instruction set.
 5. `unsafe` appears only inside kernels, and each occurrence states the invariant it relies on.
-6. Do not do optimizations that change results. If parallelization changes the output order, the statistics or tie-breaking, it counts as changing results: either keep determinism consistent with the reference software, or give it up and record the reason in `decisions/`.
+6. Stop at the target. As soon as an evaluation meets the contract's limits for run time and memory, do not change the implementation any further for speed, however much is left to gain: every change voids the evaluation and the cross-check that already passed. The tool refuses such edits. Record the rest as advice. The same holds after two calls in a row without a measurable gain.
+7. Do not do optimizations that change results. If parallelization changes the output order, the statistics or tie-breaking, it counts as changing results: either keep determinism consistent with the reference software, or give it up and record the reason in `decisions/`.
 
 ## Writing down advice
 

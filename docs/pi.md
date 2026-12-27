@@ -88,6 +88,8 @@ Some models run the same few commands again and again. The extension looks at ea
 
 An agent that keeps sending the refused calls, or falls into one loop after another without changing a file, is stopped. When a role is stopped, the supervisor is told and can call it again with a fresh context; when the supervisor itself is stopped, the run ends.
 
+Changing a little each time without getting anywhere is not something this check can see. Other counts take care of that: one call of a role has a time limit (45 minutes by default, `--role-minutes`), and a milestone whose implementer makes no progress several times in a row is approached differently and in the end marked blocked, with a question for you on the Decisions page.
+
 ## Progress reports
 
 During a run, a separate model call reads the run's log about every 10 minutes and says in one to three sentences how far the project is, and once more when the run ends. It does not go through pi: the agent that does the work only hands out tasks and spends no turns on reporting. The reports appear on the Agent activity page (the Terminal page on the web) and in `veriport runs`.

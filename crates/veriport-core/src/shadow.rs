@@ -41,7 +41,7 @@ fn private(rel: &str) -> bool {
         || rel.starts_with("validation/crosscheck/")
         || (rel.starts_with("validation/findings/") && name.starts_with('F'))
         || rel.starts_with("tests/regression/xc-")
-        || matches!(rel, "validation/REPORT.md" | "veriport/events.jsonl" | "veriport/.actor" | crate::branches::FILE | MARK)
+        || matches!(rel, "validation/REPORT.md" | "veriport/events.jsonl" | "veriport/.actor" | crate::branches::FILE | crate::effort::FILE | MARK)
         || rel.ends_with(".busy")
 }
 

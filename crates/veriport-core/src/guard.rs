@@ -314,7 +314,7 @@ impl GuardConfig {
                 });
             }
         }
-        if command.contains(crate::branches::PARALLEL_ENV) || mentions_path(command, crate::branches::FILE) || mentions_path(command, crate::branches::MARK) {
+        if command.contains(crate::branches::PARALLEL_ENV) || mentions_path(command, crate::branches::FILE) || mentions_path(command, crate::branches::MARK) || mentions_path(command, crate::effort::FILE) || command.contains(crate::effort::ROLE_MINUTES_ENV) {
             return branches_denied();
         }
         if command.contains(KEY_FILE) {
@@ -410,6 +410,8 @@ pub struct HookInput {
     pub tool_name: String,
     pub tool_input: serde_json::Value,
     pub agent_type: Option<String>,
+    /// 角色 Agent 这一次调用的编号；主会话没有。
+    pub agent_id: Option<String>,
     /// `PreToolUse` 或 `PostToolUse`。缺省按调用前处理。
     #[serde(default)]
     pub hook_event_name: Option<String>,
@@ -440,11 +442,16 @@ const REVIEWER: &str = "reviewer";
 fn branches_denied() -> Decision {
     Decision::Deny(
         t!(
-            "veriport: how many milestones run at the same time is set by the user, and the record of branches and review rounds is kept by veriport branch; no agent may change either. veriport branch shows the current state",
-            "veriport：同时做几个里程碑由用户设定，分支和审查轮数由 veriport branch 记录，任何 Agent 都不能改。运行 veriport branch 看现在的情况"
+            "veriport: how many milestones run at the same time is set by the user, and the records of branches, review rounds and progress are kept by the tool; no agent may change them. veriport branch shows the current state",
+            "veriport：同时做几个里程碑由用户设定，分支、审查轮数和有没有进展由工具记录，任何 Agent 都不能改。运行 veriport branch 看现在的情况"
         )
         .to_string(),
     )
+}
+
+/// 算作实现的文件：性能达标之后不能再改的就是它们。`benchmarks/` 和 `decisions/` 照常写。
+fn implementation(rel: &str) -> bool {
+    ["src/", "vendor/", ".cargo/"].iter().any(|dir| rel.starts_with(dir)) || matches!(rel, "Cargo.toml" | "Cargo.lock" | "build.rs")
 }
 
 /// 里程碑分支里不能写的：这些只认主项目里的，写了也不会合并。
@@ -649,11 +656,14 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         }
         (_, Some(op), Some(path)) => match relative(&project.root, &path) {
             Some(rel) if op == Op::Write && crate::guard_git::decide_edit(&rel) != Decision::Allow => crate::guard_git::decide_edit(&rel),
-            Some(rel) if op == Op::Write && (rel == crate::branches::FILE || rel == crate::branches::MARK) => branches_denied(),
+            Some(rel) if op == Op::Write && (rel == crate::branches::FILE || rel == crate::branches::MARK || rel == crate::effort::FILE) => branches_denied(),
             Some(rel) if op == Op::Write && role == REVIEWER => Decision::Deny(tf!(
                 "veriport: the reviewer changes nothing; record what is unmet with veriport branch review ({rel})",
                 "veriport：审查 Agent 什么都不改；不满足的需求用 veriport branch review 记录（{rel}）"
             )),
+            Some(rel) if op == Op::Write && role == "perf" && implementation(&rel) && crate::effort::perf_done(&project).is_some() => {
+                Decision::Deny(crate::effort::perf_done(&project).unwrap_or_default())
+            }
             Some(rel) if op == Op::Write && branch_only_code(&project, &config, &rel) != Decision::Allow => branch_only_code(&project, &config, &rel),
             Some(rel) => config.decide(locked, if role == REVIEWER { "implementer" } else { role }, op, &rel),
             None => Decision::Allow,

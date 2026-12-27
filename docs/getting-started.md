@@ -307,6 +307,7 @@ Common options:
 | `--subagent-model` | Model of the role agents; defaults to the main session's model |
 | `--own-login` | Bypass the gateway and use your own Claude Code login |
 | `--max-hours` | Time limit, 3 hours by default; the process is ended when it is reached. 0 means no limit |
+| `--role-minutes` | Time limit for one call of a role agent, 45 minutes by default; when it is reached the agent hands over what it has. 0 means no limit |
 | `--parallel` | How many milestones are worked on at the same time, 2 by default; any number from 1 up. More finish sooner and use up the model quota faster |
 | `--gateway` | Address of the gateway |
 

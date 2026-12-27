@@ -660,6 +660,8 @@ pub struct Config {
     pub permission_mode: String,
     /// 时间上限，小时；0 表示不限。到时间进程被结束。
     pub max_hours: f64,
+    /// 一次角色调用的时间上限，分钟；0 表示不限。见 [`crate::effort::overdue`]。
+    pub role_minutes: u32,
     /// 运行带界面的 Claude Code，在“终端”页里看和操作；否则在后台无界面地运行，只留逐条记录。
     pub terminal: bool,
     /// 契约写好后停下，等研究者本人批准；否则由 Agent 批准后接着做。
@@ -684,6 +686,7 @@ impl Default for Config {
             gateway: DEFAULT_GATEWAY.to_string(),
             permission_mode: PERMISSION_MODES[0].to_string(),
             max_hours: 3.0,
+            role_minutes: crate::effort::ROLE_MINUTES,
             terminal: false,
             confirm_contract: false,
             parallel: crate::branches::DEFAULT_PARALLEL,
@@ -1185,6 +1188,7 @@ exit "$status"
     command.env("VERIPORT_RUN_LOG", &log);
     command.env("VERIPORT_RUN_FILTER", if with_pi { PI_NOISE } else { r#""subtype":"thinking_tokens""# });
     command.env(crate::branches::PARALLEL_ENV, config.parallel.to_string());
+    command.env(crate::effort::ROLE_MINUTES_ENV, config.role_minutes.to_string());
     command.env(APPROVAL_ENV, if config.confirm_contract { "1" } else { "0" });
     if with_pi {
         command.env("VERIPORT_PLUGIN_DIR", &plugin).env("VERIPORT_BIN", veriport);

@@ -75,5 +75,5 @@ performance:
   allowed_result_changes: [] # optimizations allowed to change results. Empty by default: no optimization may change the output
 
 budget:
-  max_iterations: 0          # 0 means unlimited
-  max_cost_usd: 0
+  max_iterations: 0          # every merge attempt counts as one; when they are used up, no new implementation work is started. 0 means unlimited: leave it at 0 unless the user named a limit
+  max_cost_usd: 0            # for the record only: the tool has no reliable source for the cost and does not enforce it

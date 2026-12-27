@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use anyhow::{bail, Result};
 use clap::Subcommand;
 use veriport_core::branches::{self, Merge, REVIEW_ROUNDS};
-use veriport_core::{history, shadow, t, tf, Project};
+use veriport_core::{effort, history, shadow, t, tf, Project};
 
 #[derive(Subcommand)]
 pub enum BranchCommand {
@@ -40,6 +40,7 @@ fn show(project: &Project) -> Result<()> {
     let limit = branches::limit();
     let plan = branches::plan(project, limit)?;
     let reviewed = shadow::origin(&project.root).is_none();
+    let efforts = effort::all(project);
     println!("{}", tf!("Milestones at the same time: at most {limit}; {} more can start now", "同时做的里程碑：最多 {limit} 个，现在还能开始 {} 个", plan.free.min(plan.ready.len())));
     println!();
     if !plan.open.is_empty() {
@@ -49,6 +50,9 @@ fn show(project: &Project) -> Result<()> {
         println!("  {:<6} {}", milestone.id, milestone.title);
         println!("         {}", branch.dir);
         println!("{}", tf!("         next: {}", "         下一步：{}", branch.next_step(&milestone.id, reviewed)));
+        if let Some(effort) = efforts.get(&milestone.id).filter(|effort| effort.idle > 0) {
+            println!("{}", tf!("         calls without progress in a row: {} (blocked at {})", "         连续没有进展的调用：{} 次（到 {} 次标成受阻）", effort.idle, effort::PATIENCE[2]));
+        }
     }
     let row = |milestone: &veriport_core::project::Milestone, note: &str| println!("  {:<6} {}{note}", milestone.id, milestone.title);
     if !plan.ready.is_empty() {

@@ -25,7 +25,7 @@ use crate::events::{self, EvalBrief};
 use crate::findings::{self, Class};
 use crate::history::{self, Change, Git, Kind, Scope, Tally};
 use crate::project::{self, Milestone, Project};
-use crate::{accepted, checks, launch, lock, shadow};
+use crate::{checks, effort, launch, lock, shadow};
 
 pub const FILE: &str = "veriport/branches.json";
 pub const MARK: &str = "veriport/branch.json";
@@ -295,6 +295,9 @@ pub fn start(project: &Project, id: &str, limit: usize) -> Result<PathBuf> {
     if !lock::is_locked(project) {
         bail!("{}", t!("the contract is not approved yet", "契约尚未批准"));
     }
+    if let Some(reason) = effort::over_budget(project)?.map_or_else(|| effort::halted(project, id), |reason| Ok(Some(reason)))? {
+        bail!("{reason}");
+    }
     let name = project.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let target = project.root.with_file_name(format!("{name}-{}", slug(id)));
     let dir = edit(project, |registry| {
@@ -400,7 +403,7 @@ fn private(rel: &str) -> bool {
         || rel.strip_prefix(launch::RUNS_DIR).is_some_and(|rest| rest.starts_with('/'))
         || rel.ends_with(".busy")
         || rel.rsplit('/').next() == Some(crate::guard::KEY_FILE)
-        || matches!(rel, "validation/REPORT.md" | events::EVENTS | events::ACTOR_MARK | FILE | MARK | shadow::MARK)
+        || matches!(rel, "validation/REPORT.md" | events::EVENTS | events::ACTOR_MARK | FILE | effort::FILE | MARK | shadow::MARK)
 }
 
 /// 删掉一个 worktree。只删带着我们的记号、指回这个项目的目录，以及建到一半的。
@@ -677,6 +680,7 @@ pub fn review(project: &Project, id: &str, unmet: &[String]) -> Result<Verdict> 
         branch.reviews.push(Review { at: attest::now(), met, unmet: unmet.clone() });
         Ok(branch.reviews.len())
     })?;
+    effort::reviewed(project, id)?;
     let mut verdict = Verdict { round, met, findings: Vec::new() };
     if !met && round >= REVIEW_ROUNDS {
         for (index, item) in unmet.iter().enumerate() {
@@ -728,18 +732,22 @@ pub fn merge(project: &Project, id: &str, sandbox: &str) -> Result<Merge> {
     let update = bring_in(project, id)?;
     if !update.conflicts.is_empty() {
         returned(project, id)?;
+        project.tick()?;
+        effort::conflicted(project, id)?;
         return Ok(Merge::Conflicts(update.conflicts));
     }
 
     let attestation = attest::evaluate_local(&own, sandbox, false)?;
     let body = attestation.body()?;
     let brief = EvalBrief::from_attestation(&attestation, Trust::Local)?;
+    effort::observe(&own, &body.outcome)?;
     let blocking = blocking(project, id, &body.outcome.failed(), sandbox)?;
     if !body.outcome.build_ok || !blocking.is_empty() {
         attest::save(&own, &attestation)?;
         // 有检查的说法不对时，出路是由分类 Agent 归类，所以记成发现。
         let sync = findings::sync_due(project, &body.outcome, &BTreeSet::new())?;
         let attempts = returned(project, id)?;
+        project.tick()?;
         let detail = if body.outcome.build_ok { blocking.join(t!("; ", "；")) } else { t!("the merged code does not build", "合并后的代码无法构建").to_string() };
         events::record_as(project, &events::current_actor(project), "merge", tf!("Milestone {id} was not merged: checks fail on the combined code", "里程碑 {id} 没有合并：合在一起的代码有检查不过"), detail, Some(brief));
         return Ok(Merge::Failed { attestation: Box::new(attestation), findings: sync.created, attempts });
@@ -774,8 +782,11 @@ pub fn merge(project: &Project, id: &str, sandbox: &str) -> Result<Merge> {
         branch.conflicts.clear();
         Ok(())
     })?;
+    project.tick()?;
     attest::save(project, &attestation)?;
     findings::sync_from_eval(project, &body.outcome)?;
+    effort::merged(project, id, !branch.is_merged())?;
+    effort::observe(project, &body.outcome)?;
     let own_files = changes.iter().filter(|change| change.implementation).count();
     let tally = Tally::from(&brief);
     events::record_as(project, &events::current_actor(project), "merge", tf!("Milestone {id} merged: {}", "里程碑 {id} 已合并：{}", tally.label()), tf!("{own_files} implementation files changed", "实现改动 {own_files} 个文件"), Some(brief));
@@ -801,12 +812,7 @@ fn blocking(project: &Project, id: &str, failed: &[&CheckResult], sandbox: &str)
     if failed.is_empty() {
         return Ok(Vec::new());
     }
-    let settled: BTreeSet<String> = findings::load_all(project)?.into_iter().filter(|finding| !matches!(finding.class, Class::Bug | Class::Untriaged)).map(|finding| finding.source).collect();
-    let waivers = accepted::load(project)?;
-    let open: Vec<&&CheckResult> = failed
-        .iter()
-        .filter(|result| waivers.covers(result).is_none() && (waivers.exceeded(result) || !settled.contains(&format!("eval:{}", result.key()))))
-        .collect();
+    let open = effort::unsettled(project, failed)?;
     let foreign = |result: &CheckResult| !result.milestone.is_empty() && result.milestone != id;
     let mut before: Option<BTreeMap<String, bool>> = None;
     let mut blocking = Vec::new();

@@ -269,7 +269,7 @@ fn agents_can_look_at_the_history_but_not_change_it() {
     let p = project("guard");
     history::snapshot(&p, Kind::Init, "", None).unwrap();
     let said = |role: Option<&str>, tool: &str, input: serde_json::Value| {
-        evaluate_hook(&HookInput { cwd: p.root.to_string_lossy().into_owned(), tool_name: tool.into(), tool_input: input, agent_type: role.map(str::to_string), hook_event_name: None })
+        evaluate_hook(&HookInput { cwd: p.root.to_string_lossy().into_owned(), tool_name: tool.into(), tool_input: input, agent_type: role.map(str::to_string), agent_id: None, hook_event_name: None })
     };
     for role in [None, Some("veriport:implementer"), Some("veriport:validator"), Some("veriport:triager"), Some("general-purpose")] {
         for command in ["veriport rollback 1a2b3c4d", "cd . && veriport rollback 1a2b3c4d --dry-run", "rm -rf .git", "git reset --hard HEAD~1", "git commit --amend -m x", "git rebase -i HEAD~3", "git branch -D veriport-snapshots", "git push --force", "git checkout -f HEAD~2"] {

@@ -49,4 +49,6 @@ The more your thinking differs from that of the first one's author, the more use
 
 ## Delivery
 
+One call has a time limit. Work in pieces that each leave the code building, and run `veriport eval` after each: what it shows as newly passing is what counts as progress. When your tool calls are refused because the time is over, end your turn with a hand-off. In every hand-off with checks still failing, say what you tried that did not work and why; the next call starts with nothing but that.
+
 The output of `veriport eval` is your delivery status. Finish with a few lines stating: what you implemented, which behaviors you are not sure about, and which checks still fail. Do not describe what failed as passing; local evaluation passing in full does not mean done either, because the holdout data is run separately by the independent evaluation environment.

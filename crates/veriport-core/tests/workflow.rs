@@ -41,6 +41,7 @@ fn hook(project: &Project, agent: Option<&str>, tool: &str, input: serde_json::V
         tool_name: tool.to_string(),
         tool_input: input,
         agent_type: agent.map(str::to_string),
+        agent_id: None,
         hook_event_name: None,
     })
 }
@@ -250,6 +251,7 @@ fn events_record_who_did_what() {
         tool_name: "Read".to_string(),
         tool_input: file("holdout/reads.fq"),
         agent_type: Some("veriport:implementer".to_string()),
+        agent_id: None,
         hook_event_name: Some("PreToolUse".to_string()),
     });
     assert!(denied(report.decision.clone()));
@@ -417,6 +419,7 @@ fn commands_issued_from_the_working_directory_are_checked_against_the_project_be
             tool_name: tool.to_string(),
             tool_input: input,
             agent_type: agent.map(str::to_string),
+            agent_id: None,
             hook_event_name: Some("PreToolUse".to_string()),
         })
     };
@@ -445,6 +448,7 @@ fn commands_issued_from_the_working_directory_are_checked_against_the_project_be
         tool_name: "Bash".to_string(),
         tool_input: command("veriport relock --by me"),
         agent_type: None,
+        agent_id: None,
         hook_event_name: None,
     });
     assert!(report.root.is_none() && !denied(report.decision));
