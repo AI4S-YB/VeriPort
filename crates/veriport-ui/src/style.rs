@@ -99,6 +99,43 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bo
         .child(label.into())
 }
 
+/// 不抢眼的按钮：没有边框，一行里有好几个动作时用。
+pub fn quiet(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(px(9.))
+        .py(px(4.))
+        .rounded(px(7.))
+        .text_color(rgb(MUTED))
+        .cursor_pointer()
+        .hover(|this| this.bg(rgb(FIELD)).text_color(rgb(TEXT)))
+        .child(label.into())
+}
+
+/// 只占一行、放不下时以省略号结尾。不裁剪：中英文混排时省略号会略微超出算好的宽度，裁掉就看不见了。
+pub fn one_line(this: Div) -> Div {
+    this.min_w_0().whitespace_nowrap().text_ellipsis()
+}
+
+/// 最多占 `lines` 行，其余同 [`one_line`]。
+pub fn clamped(this: Div, lines: usize) -> Div {
+    let mut this = this.min_w_0().line_clamp(lines).text_ellipsis();
+    this.style().overflow = Default::default();
+    this
+}
+
+/// 可以点开的一行前面的箭头。
+pub fn chevron(open: bool) -> Div {
+    div().flex_none().w(px(14.)).text_size(px(15.)).line_height(relative(1.)).text_color(rgb(MUTED)).child(if open { "▾" } else { "▸" })
+}
+
+/// 做到了几分之几的细条；没有数字时是空的。
+pub fn bar(done: usize, total: usize, color: u32) -> Div {
+    let fraction = if total == 0 { 0. } else { done as f32 / total as f32 };
+    div().w_full().h(px(4.)).rounded_full().overflow_hidden().bg(rgb(FIELD)).child(div().h_full().w(relative(fraction)).bg(rgb(color)))
+}
+
 /// 一页里最主要的那个动作。
 pub fn primary(id: &'static str, label: impl Into<SharedString>, enabled: bool) -> Stateful<Div> {
     div()

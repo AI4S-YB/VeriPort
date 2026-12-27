@@ -250,14 +250,15 @@ impl Dashboard {
         cx.notify();
     }
 
-    pub fn resume_button(&self, run: &Run, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// `strong`：这一页最主要的动作时用深色。任务列表里每一行都有它，就不用。
+    pub fn resume_button(&self, run: &Run, strong: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let run = run.clone();
         let label = if run.config.permission_mode == "bypassPermissions" {
             t!("Resume automatically", "继续（自动运行）")
         } else {
             t!("Resume", "继续")
         };
-        pill(gpui::SharedString::from(format!("resume-{}", run.id)), label, true).on_click(cx.listener(move |this, _, _, cx| {
+        pill(gpui::SharedString::from(format!("resume-{}", run.id)), label, strong).on_click(cx.listener(move |this, _, _, cx| {
             let result = match &this.detection {
                 None => Err(anyhow::anyhow!("{}", t!("Checking this computer. Try again shortly.", "环境检测中，请稍后再试。"))),
                 Some(_) if this.own_login == run.config.via_gateway() => Err(anyhow::anyhow!("{}", t!(
@@ -284,63 +285,20 @@ impl Dashboard {
         self.resume_error.as_ref().filter(|(id, _)| id == &run.id).map(|(_, error)| note(error.clone(), RED))
     }
 
-    fn runs_card(&self, cx: &mut Context<Self>) -> Div {
-        let mut list = panel();
-        let mut first = true;
-        for (index, (run, state, progress, attempts)) in self.runs.iter().enumerate() {
-            if self.task_filter.is_some_and(|active| active != (*state == State::Running)) {
-                continue;
-            }
-            let running = *state == State::Running;
-            let target = terminal::Target::Run(run.id.clone());
-            let mut top = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(if running && self.terminal.target.as_ref() == Some(&target) && self.terminal.needs_attention(cx) {
-                    badge(t!("Review", "待确认"), AMBER)
-                } else { badge(state.label(), run_color(*state)) })
-                .children(Some(self.reviews.round(&run.id)).filter(|round| *round > 1).map(|round| badge(tf!("Round {round}", "第 {round} 轮"), BLUE)))
-                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(run.config.request.clone()))
-                .child(muted(run.elapsed_text()).flex_none());
-            if running {
-                top = top.child(self.stop_button(("stop", index), run.clone(), cx));
-            } else if run.resumable() {
-                top = top.child(self.resume_button(run, cx));
-            }
-            top = top.child(pill(("watch", index), if running { t!("Watch", "看进展") } else { t!("Log", "看记录") }, false).on_click(cx.listener(move |this, _, _, cx| {
-                this.show_terminal(target.clone(), cx);
-                cx.notify();
-            })));
-            if let Some(project) = self.projects.get(&run.id).cloned() {
-                top = top.child(pill(("open", index), t!("Results", "看结果"), false).on_click(cx.listener(move |this, _, _, cx| {
-                    this.tab = Tab::Overview;
-                    this.show_project(project.clone(), cx);
-                })));
-            }
-            if !running {
-                top = top.children(self.review_buttons(run, cx)).child(self.remove_button(run, cx));
-            }
-            let mut body = div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(top);
-            let started = run.started_at.get(..16).unwrap_or(&run.started_at).replace('T', " ");
-            let model = if run.config.model.is_empty() { t!("Default model", "默认模型") } else { &run.config.model };
-            let agent = launch::agent_label(&run.config.agent);
-            let mode = match (run.config.permission_mode == "bypassPermissions", run.config.agent == "pi") {
-                (true, _) => t!("Automatic", "自动运行"),
-                (false, true) => t!("Trial run", "试运行"),
-                (false, false) => t!("Ask first", "逐条确认"),
-            };
-            let cap = run.config.max_hours;
-            let limit = if cap > 0.0 { tf!("{cap} h", "{cap} 小时") } else { t!("No limit", "不限时").to_string() };
-            body = body.child(muted(tf!(
-                "{started}  ·  Run {attempts}  ·  {agent}  ·  {model}  ·  {mode}  ·  {limit}",
-                "{started}  ·  第 {attempts} 次运行  ·  {agent}  ·  {model}  ·  {mode}  ·  {limit}"
-            )).truncate()).children(self.resume_problem(run));
-            // 正在运行的列出最近几步，结束了的只留结论。
-            let recent = progress.recent.iter().zip(&progress.who).skip(if running { 0 } else { progress.recent.len() });
-            for (text, key) in recent {
+    /// 正在做的几步：同一个角色连着做的，只在第一行写它是谁。
+    fn steps(&self, progress: &Progress) -> Option<Div> {
+        const SHOWN: usize = 4;
+        let skipped = progress.recent.len().saturating_sub(SHOWN);
+        let home = std::env::home_dir().map(|dir| dir.display().to_string()).filter(|dir| !dir.is_empty());
+        let mut last = None;
+        let rows: Vec<Div> = progress
+            .recent
+            .iter()
+            .zip(&progress.who)
+            .skip(skipped)
+            .map(|(text, key)| {
                 let persona = (!key.is_empty()).then(|| cast::persona(key));
-                let text = match persona {
+                let mut text = match persona {
                     // 行首的称呼由头像代替。核心库写的是 actor_label 给的称呼，后面英文跟两个空格，中文跟一个全角空格。
                     Some(persona) => text
                         .strip_prefix(events::actor_label(key).as_str())
@@ -350,27 +308,101 @@ impl Dashboard {
                         .to_string(),
                     None => text.clone(),
                 };
-                body = body.child(div().flex().items_center().gap_2().children(persona.map(cast::chip)).child(muted(text).flex_1().min_w_0().truncate()));
-            }
-            if let Some(result) = &progress.result {
-                body = body.child(muted(result.clone()));
-            }
-            if matches!(state, State::Failed(_) | State::Lost) && !progress.errors.is_empty() {
-                body = body.child(note(progress.errors.clone(), RED));
-            }
-            if !running {
-                body = body.children(self.review_card(run, cx));
-            }
-            body = body.children(self.removal_card(run, cx));
-            list = list.child(line(first).child(body));
-            first = false;
+                if let Some(home) = &home {
+                    text = text.replace(&format!("{}/", self.workdir.display()), "").replace(home.as_str(), "~");
+                }
+                let same = last == Some(key);
+                last = Some(key);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().flex_none().w(px(132.)).h(px(22.)).flex().items_center().gap_2().children(persona.filter(|_| !same).map(|persona| {
+                        div().flex().items_center().gap_2().child(cast::avatar(persona.key, 18.)).child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(persona.color)).child(persona.name()))
+                    })))
+                    .child(one_line(muted(text).flex_1()).mr_3())
+            })
+            .collect();
+        (!rows.is_empty()).then(|| div().px_3().py_2().rounded(px(8.)).bg(rgb(BG)).flex().flex_col().gap(px(2.)).children(rows))
+    }
+
+    /// 一个任务一张卡：任务和状态在上，动作在下。
+    fn task_card(&self, index: usize, run: &Run, state: State, progress: &Progress, attempts: usize, cx: &mut Context<Self>) -> Div {
+        let running = state == State::Running;
+        let target = terminal::Target::Run(run.id.clone());
+        let waiting = running && self.terminal.target.as_ref() == Some(&target) && self.terminal.needs_attention(cx);
+        let status = if waiting { badge(t!("Review", "待确认"), AMBER) } else { badge(state.label(), run_color(state)) };
+        let round = Some(self.reviews.round(&run.id)).filter(|round| *round > 1).map(|round| badge(tf!("Round {round}", "第 {round} 轮"), GRAY));
+        let top = div()
+            .flex()
+            .items_start()
+            .gap_2()
+            .child(status.mt(px(2.)))
+            .children(round.map(|round| round.mt(px(2.))))
+            .child(clamped(div().flex_1(), 2).mr_3().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(run.config.request.clone()))
+            .child(div().flex_none().pl_2().text_color(rgb(if running { BLUE } else { MUTED })).child(run.elapsed_text()));
+
+        let started = run.started_at.get(..16).unwrap_or(&run.started_at).replace('T', " ");
+        let model = if run.config.model.is_empty() { t!("Default model", "默认模型") } else { &run.config.model };
+        let agent = launch::agent_label(&run.config.agent);
+        let mode = match (run.config.permission_mode == "bypassPermissions", run.config.agent == "pi") {
+            (true, _) => t!("Automatic", "自动运行"),
+            (false, true) => t!("Trial run", "试运行"),
+            (false, false) => t!("Ask first", "逐条确认"),
+        };
+        let cap = run.config.max_hours;
+        let limit = if cap > 0.0 { tf!("limit {cap} h", "上限 {cap} 小时") } else { t!("No limit", "不限时").to_string() };
+        let again = if attempts > 1 { tf!("  ·  Run {attempts}", "  ·  第 {attempts} 次运行") } else { String::new() };
+        let facts = muted(format!("{started}{again}  ·  {agent}  ·  {model}  ·  {mode}  ·  {limit}")).truncate();
+
+        let mut actions = div().flex().flex_wrap().items_center().gap_1();
+        if running {
+            actions = actions.child(pill(("watch", index), t!("Watch", "看进展"), false).mr_1().on_click(cx.listener(move |this, _, _, cx| {
+                this.show_terminal(target.clone(), cx);
+                cx.notify();
+            })));
+        } else {
+            actions = actions
+                .children(run.resumable().then(|| self.resume_button(run, false, cx).mr_1()))
+                .child(quiet(("watch", index), t!("Log", "看记录")).on_click(cx.listener(move |this, _, _, cx| {
+                this.show_terminal(target.clone(), cx);
+                cx.notify();
+            })));
         }
+        if let Some(project) = self.projects.get(&run.id).cloned() {
+            actions = actions.child(quiet(("open", index), t!("Results", "看结果")).on_click(cx.listener(move |this, _, _, cx| {
+                this.tab = Tab::Overview;
+                this.show_project(project.clone(), cx);
+            })));
+        }
+        if !running {
+            actions = actions.children(self.review_buttons(run, cx));
+        }
+        actions = actions.child(div().flex_1()).child(if running { self.stop_button(("stop", index), run.clone(), cx) } else { self.remove_button(run, cx) });
+
+        // 自己停下的（包括到了时间上限）不是出错。
+        let ink = if run_color(state) == GRAY { AMBER } else { RED };
+        card()
+            .child(top)
+            .child(facts)
+            .children(self.resume_problem(run))
+            .children(running.then(|| self.steps(progress)).flatten())
+            .children(progress.result.as_ref().map(|result| clamped(div(), 4).text_color(rgb(GRAY)).child(result.clone())))
+            .children((matches!(state, State::Failed(_) | State::Lost) && !progress.errors.is_empty()).then(|| note(progress.errors.clone(), ink)))
+            .children((!running).then(|| self.review_card(run, cx)).flatten())
+            .child(actions.pt_1())
+            .children(self.removal_card(run, cx))
+    }
+
+    fn runs_card(&self, cx: &mut Context<Self>) -> Div {
+        let shown = self.runs.iter().enumerate().filter(|(_, (_, state, ..))| self.task_filter.is_none_or(|active| active == (*state == State::Running)));
+        let cards: Vec<Div> = shown.map(|(index, (run, state, progress, attempts))| self.task_card(index, run, *state, progress, *attempts, cx)).collect();
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .children(first.then(|| muted(t!("No matching tasks.", "没有符合条件的任务。"))))
-            .child(list)
+            .gap_3()
+            .children(cards.is_empty().then(|| muted(t!("No matching tasks.", "没有符合条件的任务。"))))
+            .children(cards)
             .child(muted(tf!("Line-by-line logs are in {}", "逐条记录在 {}", short_path(&self.workdir.join(launch::RUNS_DIR)))))
     }
 }

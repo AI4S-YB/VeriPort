@@ -63,6 +63,11 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .pill { flex: none; padding: 4px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); white-space: nowrap; }
 .pill:hover:not(:disabled) { background: var(--field); }
 .pill:disabled { opacity: .5; }
+.quiet { flex: none; padding: 4px 9px; border: 0; border-radius: 7px; background: none; color: var(--muted); white-space: nowrap; }
+.quiet:hover { background: var(--field); color: var(--text); }
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.recent { padding: 8px 12px; border-radius: 8px; background: var(--bg); }
+.recent .by { flex: none; width: 136px; }
 .pill.on, .pill.on:hover:not(:disabled) { background: var(--text); border-color: var(--text); color: #fff; }
 .dot.busy { display: inline-block; margin-right: 7px; vertical-align: 1px; background: var(--blue); }
 .primary { flex: none; padding: 7px 18px; border: 0; border-radius: 8px; background: var(--text); color: #fff; font-weight: 600; white-space: nowrap; }
@@ -164,6 +169,18 @@ pre.source { margin: 0; padding: 12px; border: 1px solid var(--border); border-r
 .tiles > div { flex: 1; min-width: 0; padding: 16px; border-left: 1px solid var(--border); }
 .tiles > div:first-child { border-left: 0; }
 .tiles .value { font-size: 20px; font-weight: 700; }
+.steps { display: flex; gap: 3px; }
+.steps i { flex: 1; height: 8px; border-radius: 2px; background: currentColor; }
+.steps i.gray { background: var(--border); }
+.milestones { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 28px; }
+.milestones .id { flex: none; width: 30px; }
+.section { padding-top: 10px; border-top: 1px solid var(--border); }
+.cluster { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border: 0; border-radius: 6px; background: none; text-align: left; font: inherit; cursor: pointer; }
+.cluster:hover { background: var(--bg); }
+.cluster .arrow { flex: none; width: 14px; color: var(--muted); }
+.cluster .what { flex: none; width: 230px; font-weight: 500; }
+.cluster b { flex: none; min-width: 36px; text-align: right; }
+.members { display: flex; flex-direction: column; gap: 6px; margin: 4px 8px 8px 28px; padding-left: 12px; border-left: 2px solid var(--border); }
 .half { display: flex; align-items: flex-start; gap: 16px; }
 .half > * { flex: 1; min-width: 0; }
 .five { display: flex; gap: 12px; }
@@ -225,6 +242,8 @@ pre.source { margin: 0; padding: 12px; border: 1px solid var(--border); border-r
   .page, main.fixed .page { padding: 20px 16px; }
   .roster, .modes, .half, .tiles, .five { flex-direction: column; }
   .team { width: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  .milestones { grid-template-columns: minmax(0, 1fr); }
+  .cluster .what { width: 130px; }
   .tiles > div { border-left: 0; border-top: 1px solid var(--border); }
   .what { width: 140px; }
   .roles { grid-template-columns: repeat(2, 1fr); }

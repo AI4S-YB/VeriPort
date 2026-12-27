@@ -201,6 +201,7 @@ fn run((run, state, progress): &(Run, State, Progress), has_project: bool, round
             json!({"text": brief.reports.last().map(|report| &report.text), "at": brief.reports.last().map(|report| &report.at), "problem": brief.problem})
         }),
         "round": round,
+        "after": run.config.after,
         "review": review,
         "reviewing": !running && retro::writing(run),
         "reviewProblem": retro::problem(run),
@@ -358,25 +359,41 @@ fn summary(s: &Summary) -> Value {
                 "blocked" => "red",
                 _ => "gray",
             };
-            json!({"status": row.label(), "color": color, "id": row.milestone.id, "title": row.milestone.title})
+            json!({"status": row.label(), "color": color, "id": row.milestone.id, "title": row.milestone.title,
+                // 还没开始的里程碑没有代码，检查当然过不了，不列。
+                "checks": s.checks_of(&row.milestone.id).filter(|_| color != "gray").map(|(passed, total)| format!("{passed} / {total}"))})
         })
         .collect();
-    let findings: Vec<Value> = Class::ALL
-        .into_iter()
-        .map(|class| {
-            let (items, open) = (s.in_class(class), s.open_in_class(class));
-            let color = match class {
-                Class::Bug | Class::Untriaged if open > 0 => "red",
-                Class::Optimization | Class::Uncovered if open > 0 => "amber",
+    // 同一件事的发现归成一组，见 [`veriport_core::findings::sections`]。
+    let settled = s.findings.iter().filter(|finding| !finding.is_open()).count();
+    let findings: Vec<Value> = veriport_core::findings::sections(&s.findings)
+        .iter()
+        .map(|section| {
+            let color = match section.class {
+                Class::Bug | Class::Untriaged if !section.waiting => "red",
+                Class::Untriaged | Class::Optimization | Class::Uncovered => "amber",
                 _ => "gray",
             };
-            let rows: Vec<Value> = items
+            let groups: Vec<Value> = section
+                .clusters
                 .iter()
-                .filter(|finding| finding.is_open())
-                .take(8)
-                .map(|finding| json!({"id": finding.id, "severity": finding.severity, "title": finding.title, "impact": finding.impact(), "bad": !finding.problems.is_empty()}))
+                .map(|cluster| {
+                    let rows: Vec<Value> = cluster
+                        .items
+                        .iter()
+                        .map(|finding| {
+                            let place = finding.about().1;
+                            json!({"id": finding.id, "severity": if finding.severity == "unknown" { "" } else { &finding.severity }, "serious": finding.severity_rank() < 2,
+                                "place": if place.is_empty() { &finding.title } else { &place },
+                                "affects": if finding.total > 0 { format!("{} / {}", finding.affected, finding.total) } else { String::new() },
+                                // 只差研究者裁决的，这一类的说明里已经讲过。
+                                "problems": if section.waiting { &[][..] } else { &finding.problems[..] }})
+                        })
+                        .collect();
+                    json!({"what": cluster.what, "preview": cluster.preview(), "milestones": cluster.milestones().join(" "), "rows": rows})
+                })
                 .collect();
-            json!({"label": class.label(), "count": tf!("{} ({open} open)", "{} 条，未解决 {open}", items.len()), "color": color, "rows": rows})
+            json!({"key": format!("{}-{}", section.class.key(), section.waiting), "label": section.label(), "note": section.note(), "waiting": section.waiting, "count": section.count, "color": color, "groups": groups})
         })
         .collect();
     let approval = match &s.check.approved {
@@ -384,7 +401,7 @@ fn summary(s: &Summary) -> Value {
         None => t!("Contract not approved yet", "契约尚未批准").to_string(),
     };
     json!({
-        "title": format!("{} → Rust", s.reference),
+        "title": format!("{} → Rust", s.short_reference()),
         "request": s.request,
         "verdict": s.verdict.label(),
         "color": verdict,
@@ -398,6 +415,7 @@ fn summary(s: &Summary) -> Value {
         "milestonesTitle": tf!("Milestones {} / {}", "里程碑 {} / {}", s.milestones_passed, s.milestones.len()),
         "milestones": milestones,
         "findings": findings,
+        "findingsNote": tf!("{} open, {settled} settled", "未解决 {}，已了结 {settled}", s.findings.len() - settled),
         "integrity": tf!(
             "{approval} · {} acceptance files sealed · {} modified · {} deleted · {} not sealed · iteration {}",
             "{approval} · 已封存 {} 个验收文件 · 被修改 {} · 被删除 {} · 未封存 {} · 第 {} 轮迭代",

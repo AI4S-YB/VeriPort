@@ -159,6 +159,34 @@ fn stable_name(layer: Layer, name: &str) -> String {
     name.to_string()
 }
 
+/// 检查名换成当前语言的写法：评估结果里存的是评估那一刻的语言。
+pub fn localized_name(layer: Layer, name: &str) -> String {
+    shown_name(layer, &stable_name(layer, name))
+}
+
+/// [`stable_name`] 反过来：标识里的中文名，换成当前语言的写法，只用来显示。
+pub fn shown_name(layer: Layer, stable: &str) -> String {
+    use crate::lang::{with, Lang};
+
+    let fixed: [fn() -> &'static str; 5] = [names::build, names::unit_tests, names::stage_counts, names::conserved, names::deterministic];
+    if let Some(name) = fixed.into_iter().find(|name| with(Lang::Zh, *name) == stable) {
+        return name().to_string();
+    }
+    match layer {
+        Layer::Holdout => [Layer::Differential, Layer::Property, Layer::Metamorphic]
+            .into_iter()
+            .find_map(|inner| Some(names::holdout(inner, &shown_name(inner, stable.strip_prefix(with(Lang::Zh, || inner.label()))?.strip_prefix(' ')?))))
+            .unwrap_or_else(|| stable.to_string()),
+        Layer::Property => (|| {
+            let (threads, other) = stable.strip_prefix("线程数 ")?.strip_suffix(" 结果一致")?.split_once(" 与 ")?;
+            Some(names::thread_invariant(threads.parse().ok()?, other.parse().ok()?))
+        })()
+        .unwrap_or_else(|| stable.to_string()),
+        Layer::Metamorphic => stable.strip_suffix('）').and_then(|rest| rest.split_once('（')).map_or_else(|| stable.to_string(), |(transform, file)| names::metamorphic(transform, file)),
+        _ => stable.to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EvalMetrics {
@@ -988,6 +1016,24 @@ mod tests {
     #[test]
     fn names_in_signed_evaluations_stay_recognised() {
         assert_eq!(stable_name(Layer::Property, "record counts conserved across stages"), "各阶段记录数守恒");
+    }
+
+    #[test]
+    fn stable_names_are_shown_in_either_language() {
+        use crate::lang::{with, Lang};
+        for (layer, english) in [
+            (Layer::Unit, "unit tests"),
+            (Layer::Differential, "stage counts"),
+            (Layer::Differential, "dump/options.jsonl"),
+            (Layer::Property, "record counts conserved across stages"),
+            (Layer::Property, "1 and 4 threads give the same result"),
+            (Layer::Metamorphic, "shuffle-lines (in.txt)"),
+            (Layer::Holdout, "property repeated runs give the same result"),
+        ] {
+            let stable = stable_name(layer, english);
+            assert_eq!(with(Lang::En, || shown_name(layer, &stable)), english);
+            assert_eq!(with(Lang::Zh, || shown_name(layer, &stable)), stable);
+        }
     }
 
     #[test]

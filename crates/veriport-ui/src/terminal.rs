@@ -439,7 +439,7 @@ impl Dashboard {
                         this.go(Tab::Launch, cx);
                     }))
                 }))
-                .children((!running && run.resumable()).then(|| self.resume_button(run, cx)))
+                .children((!running && run.resumable()).then(|| self.resume_button(run, true, cx)))
                 .children((running && self.terminal.screen.is_some()).then(|| {
                     segmented([("role-view", false, t!("Role activity", "角色活动")), ("term-view", true, t!("Live terminal", "实时终端"))].map(|(id, raw, label)| {
                         segment(id, label, self.terminal.raw == raw).on_click(cx.listener(move |this, _, _, cx| {

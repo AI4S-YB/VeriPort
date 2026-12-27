@@ -449,3 +449,49 @@ fn commands_issued_from_the_working_directory_are_checked_against_the_project_be
     });
     assert!(report.root.is_none() && !denied(report.decision));
 }
+
+/// 同一项检查在很多用例上没有通过，只算一件事；只差研究者裁决的单独列开。
+#[test]
+fn findings_about_the_same_check_are_grouped() {
+    use veriport_core::lang::{with, Lang};
+    let p = with(Lang::Zh, || {
+        let root = std::env::temp_dir().join(format!("veriport-groups-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        veriport_core::template::init(&root, "重写 x").unwrap();
+        Project::discover(&root).unwrap()
+    });
+    let add = |title: &str, class: Class, source: &str, milestone: &str| {
+        let path = findings::create(&p, title, class).unwrap();
+        let mut text = fs::read_to_string(&path).unwrap();
+        for (key, value) in [("source", source), ("milestone", milestone)] {
+            let line = format!("{key}: {}", serde_json::to_string(value).unwrap());
+            let mut lines: Vec<String> = text.lines().filter(|old| !old.starts_with(&format!("{key}:"))).map(String::from).collect();
+            lines.insert(1, line);
+            text = lines.join("\n");
+        }
+        fs::write(path, text).unwrap();
+    };
+    add("case a", Class::Acceptable, "eval:a/property/各阶段记录数守恒", "M10");
+    add("case b", Class::Acceptable, "eval:b/property/各阶段记录数守恒", "M2");
+    add("case c", Class::Untriaged, "eval:c/differential/dump/out.txt", "M2");
+    add("Cross-check q", Class::Untriaged, "crosscheck:q/candidate-wrong/a.txt+b.txt", "M2");
+    add("Review of M2: 少了一段", Class::Bug, "review:M2/1", "M2");
+    add("手写的", Class::Bug, "", "");
+
+    let all = findings::load_all(&p).unwrap();
+    let shape = || {
+        let sections = findings::sections(&all);
+        sections.iter().map(|section| (section.class, section.waiting, section.clusters.iter().map(|one| (one.what.clone(), one.preview(), one.milestones().join(" "))).collect::<Vec<_>>())).collect::<Vec<_>>()
+    };
+    let row = |what: &str, preview: &str, milestones: &str| (what.to_string(), preview.to_string(), milestones.to_string());
+    let sorted = |mut rows: Vec<(String, String, String)>| { rows.sort(); rows };
+    let zh: Vec<_> = with(Lang::Zh, shape).into_iter().map(|(class, waiting, rows)| (class, waiting, sorted(rows))).collect();
+    assert_eq!(zh, vec![
+        (Class::Bug, false, sorted(vec![row("M2 的审查意见", "少了一段", "M2"), row("单独的记录", "手写的", "")])),
+        (Class::Untriaged, false, sorted(vec![row("差分 · dump/out.txt", "c", "M2"), row("交叉检验", "q（a.txt、b.txt）", "M2")])),
+        (Class::Untriaged, true, vec![row("属性 · 各阶段记录数守恒", "a、b", "M2 M10")]),
+    ]);
+    assert_eq!(with(Lang::En, shape)[2].2, vec![row("property · record counts conserved across stages", "a, b", "M2 M10")]);
+    fs::remove_dir_all(&p.root).unwrap();
+}

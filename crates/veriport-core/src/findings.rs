@@ -168,6 +168,28 @@ impl Finding {
         }
     }
 
+    /// 是哪一项检查、具体在哪。工具建立的记录从 `source` 里读，手写的用标题。
+    pub fn about(&self) -> (String, String) {
+        let (kind, rest) = self.source.split_once(':').unwrap_or_default();
+        let parts: Vec<&str> = rest.splitn(3, '/').collect();
+        match (kind, parts.as_slice()) {
+            ("eval", [case, layer, name]) => {
+                if let Some(layer) = Layer::ALL.into_iter().find(|known| known.key() == *layer) {
+                    return (tf!("{} · {}", "{} · {}", layer.label(), crate::eval::shown_name(layer, name)), case.to_string());
+                }
+            }
+            ("crosscheck", [probe, _, outputs]) => {
+                return (t!("cross-check", "交叉检验").to_string(), tf!("{probe} ({})", "{probe}（{}）", outputs.replace('+', t!(", ", "、"))));
+            }
+            ("review", [milestone, ..]) => {
+                let title = self.title.split_once(": ").map_or(self.title.as_str(), |(_, title)| title);
+                return (tf!("review of {milestone}", "{milestone} 的审查意见"), title.to_string());
+            }
+            _ => {}
+        }
+        (t!("other records", "单独的记录").to_string(), self.title.clone())
+    }
+
     pub fn impact(&self) -> String {
         if self.total == 0 {
             return if self.affected == 0 { "—".to_string() } else { self.affected.to_string() };
@@ -180,6 +202,78 @@ impl Finding {
             self.affected as f64 / self.total as f64 * 100.0
         )
     }
+}
+
+/// 同一件事的几条发现：同一项检查在不同用例上没有通过，往往是同一个原因，放在一起看。
+#[derive(Debug, Clone)]
+pub struct Cluster<'a> {
+    pub what: String,
+    pub items: Vec<&'a Finding>,
+}
+
+impl Cluster<'_> {
+    /// 涉及哪些里程碑，按编号里的数字排。
+    pub fn milestones(&self) -> Vec<&str> {
+        let mut ids: Vec<&str> = self.items.iter().map(|finding| finding.milestone.as_str()).filter(|id| !id.is_empty()).collect();
+        ids.sort_by_key(|id| (id.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().unwrap_or(u64::MAX), *id));
+        ids.dedup();
+        ids
+    }
+
+    /// 一行的预览：前几条具体在哪。
+    pub fn preview(&self) -> String {
+        const SHOWN: usize = 6;
+        let places: Vec<String> = self.items.iter().take(SHOWN).map(|finding| finding.about().1).filter(|place| !place.is_empty()).collect();
+        let rest = if self.items.len() > SHOWN { "…" } else { "" };
+        format!("{}{rest}", places.join(t!(", ", "、")))
+    }
+}
+
+/// 未解决的发现里的一类。
+#[derive(Debug, Clone)]
+pub struct Section<'a> {
+    pub class: Class,
+    /// Agent 认为可以接受或是参考软件的缺陷，只差研究者的裁决。它们也计入“未分类”。
+    pub waiting: bool,
+    pub count: usize,
+    pub clusters: Vec<Cluster<'a>>,
+}
+
+impl Section<'_> {
+    pub fn label(&self) -> &'static str {
+        if self.waiting { t!("waiting for your ruling", "等你裁决") } else { self.class.label() }
+    }
+
+    pub fn note(&self) -> &'static str {
+        match self.class {
+            _ if self.waiting => t!("An agent proposes to accept these. They count as untriaged until you decide.", "Agent 建议接受。你决定之前，仍按未分类计。"),
+            Class::Untriaged => t!("The cause is not known yet.", "还没有查清原因。"),
+            Class::Bug => t!("The port behaves differently from the reference software and has to be fixed.", "移植结果与参考软件不一致，需要修复。"),
+            _ => "",
+        }
+    }
+}
+
+/// 未解决的发现，先按类别、再按是不是同一件事归在一起。没有的类别不列。
+pub fn sections(findings: &[Finding]) -> Vec<Section<'_>> {
+    let order = Class::ALL.into_iter().flat_map(|class| if class == Class::Untriaged { vec![(class, false), (class, true)] } else { vec![(class, false)] });
+    order
+        .filter_map(|(class, waiting)| {
+            let mut clusters: Vec<Cluster> = Vec::new();
+            let items = findings.iter().filter(|finding| finding.is_open() && finding.class == class && finding.awaits_ruling() == waiting);
+            let mut count = 0;
+            for finding in items {
+                count += 1;
+                let what = finding.about().0;
+                match clusters.iter_mut().find(|cluster| cluster.what == what) {
+                    Some(cluster) => cluster.items.push(finding),
+                    None => clusters.push(Cluster { what, items: vec![finding] }),
+                }
+            }
+            clusters.sort_by_key(|cluster| std::cmp::Reverse(cluster.items.len()));
+            (count > 0).then_some(Section { class, waiting, count, clusters })
+        })
+        .collect()
 }
 
 fn split_front_matter(text: &str) -> Option<&str> {

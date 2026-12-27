@@ -230,6 +230,9 @@ const title = (text, note) => h("div", h("h1", text), note && h("p", note));
 const badge = (text, color) => h("span.badge", { class: color }, text);
 const mark = (ok) => h("span.mark", { class: ok === true ? "green" : ok === false ? "red" : "amber" }, ok === true ? "✓" : ok === false ? "✗" : "!");
 const pill = (text, onclick, more = {}) => h("button.pill", { onclick, ...more }, text);
+/** A button without a border, for rows that hold several actions. */
+const quiet = (text, onclick, more = {}) => h("button.quiet", { onclick, ...more }, text);
+const flip = (key) => { ui.open.has(key) ? ui.open.delete(key) : ui.open.add(key); render(); };
 const primary = (text, onclick, ready = true) => h("button.primary", { onclick, disabled: !ready }, text);
 const segments = (options, current, choose) => h("div", h("div.segments", options.map(([value, text]) => h("button", { class: value === current ? "on" : "", "aria-pressed": String(value === current), onclick: () => choose(value) }, text))));
 const field = (name, ...content) => h("div.field", h("label", name), h("div.grow", ...content));
@@ -521,16 +524,22 @@ function reviewCard(run) {
   const failed = review?.problem && h("div.note.amber", T(`The review could not be written: ${review.problem}`, `总结没有写成：${review.problem}`));
   if (!review?.ready) return failed || null;
   const list = (name, items) => items.length > 0 && h("div", h("div.strong", name), h("ul", items.map((item) => h("li", item))));
-  return h("div.review.col.close",
+  const key = `review-${run.id}`;
+  const open = ui.open.has(key);
+  const later = S.runs.find((one) => one.after === run.id);
+  const use = (later ? pill : primary)(T("Use this request for the next round", "用这个任务做下一轮"), () => nextRound(run));
+  const head = h("div.row.small.wrap", h("span.strong", T("Review", "总结")), badge(T(`Next round: ${review.direction}`, `下一轮：${review.direction}`), "gray"),
+    later && badge(T(`Continued in round ${later.round}`, `已接着做第 ${later.round} 轮`), "blue"), h("span.grow"), quiet(open ? T("Show less", "收起") : T("Read it all", "看全文"), () => flip(key)));
+  if (!open) return h("div.review.col.close", head, h("div.gray.clamp", review.summary), failed, !later && h("div.row", use));
+  return h("div.review.col.close", head,
     h("div", review.summary),
     list(T("Learned", "经验"), review.lessons),
-    h("div", h("span.strong", T(`Next round: ${review.direction}. `, `下一轮：${review.direction}。`)), review.why),
-    h("div.suggested", review.prompt),
+    h("div", h("div.strong", T("Why", "为什么这样建议")), review.why),
+    h("div", h("div.strong", T("Suggested request", "建议的任务")), h("div.suggested", review.prompt)),
     list(T("Left for later rounds", "留给后面几轮"), review.later),
     failed,
-    h("div.row.wrap", primary(T("Use this request for the next round", "用这个任务做下一轮"), () => nextRound(run)),
-      pill(T("Copy", "复制"), () => copy(review.prompt)),
-      !run.reviewProblem && pill(T("Write it again", "重新总结"), () => act("review", { run: run.id })),
+    h("div.row.wrap", use, quiet(T("Copy the request", "复制任务"), () => copy(review.prompt)),
+      !run.reviewProblem && quiet(T("Write it again", "重新总结"), () => act("review", { run: run.id })),
       h("span.muted", T(`Written by ${review.model} from the log, ${review.at}. It does not count toward the verdict.`, `${review.model} 根据记录写成，${review.at}。不影响结论。`))));
 }
 
@@ -620,19 +629,20 @@ function removeCard({ id, plan, chosen, working }) {
 
 function runsCard() {
   return h("div.col.close", h("h2", T("Runs in this directory", "这个目录里的运行")),
-    h("div.panel", S.runs.map((run) => h("div.line", { "data-key": run.id }, h("div.grow.col.close",
-      h("div.row.small", badge(run.label, run.color), run.round > 1 && badge(T(`Round ${run.round}`, `第 ${run.round} 轮`), "blue"), h("span.grow.cut.strong", run.request), h("span.muted", run.elapsed),
-        run.running && stop(run.id),
-        pill(run.running ? T("Watch", "看进展") : T("Log", "看记录"), () => { ui.target = run.id; go("terminal"); }),
-        run.project && pill(T("Results", "看结果"), async () => { if (await act("project", { run: run.id })) go("overview"); }),
-        !run.running && !run.review?.ready && !run.reviewing && !run.reviewProblem && pill(T("Review", "总结"), () => act("review", { run: run.id })),
-        !run.running && !run.review?.ready && pill(T("Next round", "下一轮"), () => nextRound(run)),
-        !run.running && pill(T("Delete…", "删除…"), () => askRemove(run.id))),
-      run.recent.map((step) => h("div.row.small", step.who && chip(step.who), h("span.grow.cut.muted", step.text))),
-      run.result && h("div.muted", run.result),
-      run.errors && h("div.note.red", { style: "white-space:pre-wrap" }, run.errors),
+    S.runs.map((run) => h("div.card.task", { "data-key": run.id },
+      h("div.row.small.top", badge(run.label, run.color), run.round > 1 && badge(T(`Round ${run.round}`, `第 ${run.round} 轮`), "gray"), h("span.grow.strong.clamp", run.request), h("span.muted", run.elapsed)),
+      run.recent.length > 0 && h("div.recent", run.recent.slice(-4).map((step, index, all) => h("div.row.small", h("span.by", step.who && step.who !== all[index - 1]?.who && chip(step.who)), h("span.grow.cut.muted", step.text)))),
+      run.result && h("div.gray", run.result),
+      run.errors && h("div.note", { class: run.color === "gray" ? "amber" : "red", style: "white-space:pre-wrap" }, run.errors),
       reviewCard(run),
-      ui.remove?.id === run.id && removeCard(ui.remove))))));
+      h("div.row.small.wrap",
+        (run.running ? pill : quiet)(run.running ? T("Watch", "看进展") : T("Log", "看记录"), () => { ui.target = run.id; go("terminal"); }),
+        run.project && quiet(T("Results", "看结果"), async () => { if (await act("project", { run: run.id })) go("overview"); }),
+        !run.running && !run.review?.ready && !run.reviewing && !run.reviewProblem && quiet(T("Review", "总结"), () => act("review", { run: run.id })),
+        !run.running && !run.review?.ready && quiet(T("Next round", "下一轮"), () => nextRound(run)),
+        h("span.grow"),
+        run.running ? stop(run.id) : quiet(T("Delete…", "删除…"), () => askRemove(run.id))),
+      ui.remove?.id === run.id && removeCard(ui.remove))));
 }
 
 function runPage() {
@@ -1049,6 +1059,9 @@ function nothingYet(name) {
 const resultsHead = (s) => h("div.row.top", h("div.grow", title(s.title, s.request)), pill(T("Recheck", "重新校验"), () => act("recheck")));
 const failures = (rows) => rows.map((row) => h("div.row.small.wrap", badge(row.layer, "red"), h("span.gray", row.case), h("span", row.name), row.stage && badge(row.stage, "amber"), h("span.muted", row.matched)));
 
+/** Fits in half the width; a Chinese character is as wide as two letters. */
+const brief = (text) => [...text].reduce((sum, char) => sum + (char.charCodeAt(0) > 255 ? 2 : 1), 0) <= 68;
+
 /** Some reasons list every file concerned. */
 function blocker(text) {
   if (text.length <= 400) return h("div", "· " + text);
@@ -1057,13 +1070,34 @@ function blocker(text) {
     h("div", pill(all ? T("Show less", "收起") : T("Show all", "显示全部"), () => { all ? ui.open.delete(text) : ui.open.add(text); render(); })));
 }
 
+/** Findings are grouped: the same check failing on many cases is one row, opened with a click. */
+function findingsCard(s) {
+  const group = (section, one) => {
+    const key = `found-${section.key}-${one.what}`;
+    const open = ui.open.has(key);
+    return h("div", { "data-key": key },
+      h("button.cluster", { onclick: () => flip(key), "aria-expanded": String(open) }, h("span.arrow", open ? "▾" : "▸"), h("span.what.cut", one.what), h("span.muted.grow.cut", one.preview), h("span.muted", one.milestones), h("b", one.rows.length)),
+      open && h("div.members", one.rows.map((row) => h("div.row.small.top", h("span.muted.mono", row.id), h("div.grow", row.place, row.problems.map((text) => h("div.note.amber", text))),
+        row.severity && badge(row.severity, row.serious ? "amber" : "gray"), row.affects && h("span.muted", T(`affects ${row.affects}`, `涉及 ${row.affects}`))))));
+  };
+  return h("div.card", h("div.row.small", h("h2.grow", T("Findings", "发现记录")), h("span.muted", s.findingsNote)),
+    !s.findings.length && h("div.muted", T("No open findings.", "没有未解决的发现。")),
+    s.findings.map((section) => h("div.section", { "data-key": section.key },
+      h("div.row.small", badge(section.count, section.color), h("span.strong", section.label), h("span.muted.grow", section.note), section.waiting && pill(T("Decide", "去决定"), () => go("decide"))),
+      section.groups.map((one) => group(section, one)))));
+}
+
 function overviewPage() {
   const s = S.summary;
   if (!s) return nothingYet(T("Overview", "总览"));
   return [resultsHead(s),
     h("div.verdict", { class: s.color }, h("b", s.verdict), h("div.muted", s.worth)),
     h("div.panel.tiles", s.tiles.map((tile) => h("div", h("div.muted", tile.name), h("div.value", { class: tile.color || "" }, tile.value), h("div.muted", tile.note)))),
-    s.blockers.length > 0 && h("div.card", h("h2", T("Reasons the contract is not met", "未达标的原因")), s.blockers.map(blocker)),
+    s.blockers.length > 0 && h("div.card", h("h2", T("Reasons the contract is not met", "未达标的原因")), h("div.milestones", s.blockers.filter(brief).map(blocker)), s.blockers.filter((text) => !brief(text)).map(blocker)),
+    h("div.card", h("h2", s.milestonesTitle), !s.milestones.length && h("div.muted", T("None defined yet. They appear here once the contract is drafted.", "尚未定义。契约起草完成后会出现在这里。")),
+      s.milestones.length > 0 && h("div.steps", s.milestones.map((row) => h("i", { class: row.color }))),
+      h("div.milestones", s.milestones.map((row) => h("div.row.small", h("span.muted.id", row.id), h("span.grow.cut", { class: row.color === "gray" ? "muted" : "" }, row.title), row.checks && h("span.muted", row.checks), badge(row.status, row.color))))),
+    findingsCard(s),
     s.layers
       ? h("div.card", h("div.row.small.wrap", avatar("evaluator"), h("h2", T("Five-layer validation", "五层验证")), badge(s.layers.kind, s.layers.color), h("span.muted", s.layers.note)),
           h("div.five", s.layers.rows.map((row) => h("div", h("div.strong", row.label), h("div.value", { class: row.color }, row.text), h("div.muted", row.note)))), s.layers.accepted && h("div.muted", s.layers.accepted), failures(s.layers.failed))
@@ -1072,11 +1106,6 @@ function overviewPage() {
       h("div.card", h("h2", T("Cross-check", "交叉检验")), h("div.muted", s.crosscheck)),
       h("div.card", h("h2", T("Thickness of the acceptance list", "验收清单的厚度")), s.thickness.map((text) => h("div.muted", text)))),
     h("div.card", h("div.row.small", avatar("researcher"), h("h2.grow", T("Once the port agrees: for the researcher to decide", "一致之后：由研究者决定")), pill(T("Decide", "去决定"), () => go("decide"))), s.after.map((text) => h("div.muted", text))),
-    h("div.half",
-      h("div.card", h("h2", s.milestonesTitle), !s.milestones.length && h("div.muted", T("None defined yet. They appear here once the contract is drafted.", "尚未定义。契约起草完成后会出现在这里。")),
-        s.milestones.map((row) => h("div.row.small", badge(row.status, row.color), h("span.gray", row.id), h("span.grow", row.title)))),
-      h("div.card", h("h2", T("Findings", "发现记录")), s.findings.map((group) => [h("div.row.small", h("span.strong", group.label), badge(group.count, group.color)),
-        group.rows.map((row) => h("div.row.small", h("span.gray", row.id), badge(row.severity, "gray"), h("span.grow", row.title), h("span.muted", row.impact), row.bad && badge(T("record not compliant", "记录不合规"), "red")))]))),
     h("div.muted", s.integrity)];
 }
 

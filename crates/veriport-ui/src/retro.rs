@@ -71,7 +71,7 @@ impl Dashboard {
 
     fn review_button(&self, id: String, label: &'static str, run: &Run, cx: &mut Context<Self>) -> Stateful<Div> {
         let run = run.clone();
-        pill(SharedString::from(id), label, false).on_click(cx.listener(move |this, _, _, cx| this.write_review(&run, cx)))
+        quiet(SharedString::from(id), label).on_click(cx.listener(move |this, _, _, cx| this.write_review(&run, cx)))
     }
 
     /// 任务行上的按钮；有了总结之后，按钮在总结下面。
@@ -85,7 +85,7 @@ impl Dashboard {
             buttons.push(self.review_button(format!("review-{}", run.id), t!("Review", "总结"), run, cx));
         }
         let next = run.clone();
-        buttons.push(pill(SharedString::from(format!("next-{}", run.id)), t!("Next round", "下一轮"), false).on_click(cx.listener(move |this, _, _, cx| this.next_round(&next, cx))));
+        buttons.push(quiet(SharedString::from(format!("next-{}", run.id)), t!("Next round", "下一轮")).on_click(cx.listener(move |this, _, _, cx| this.next_round(&next, cx))));
         buttons
     }
 
@@ -103,30 +103,59 @@ impl Dashboard {
         let list = |name: &'static str, items: &[String]| {
             (!items.is_empty()).then(|| div().flex().flex_col().gap(px(2.)).child(strong(name.to_string())).children(items.iter().map(|item| div().flex().gap_2().child(div().flex_none().child("·")).child(div().flex_1().min_w_0().child(item.clone())))))
         };
+        let key = format!("review-{}", run.id);
+        let open = self.opened.contains(&key);
+        // 已经接着做了下一轮的，这份总结用过了，按钮不再抢眼。
+        let followed = self.runs.iter().map(|(run, ..)| run).find(|later| later.config.after == run.id).map(|later| self.reviews.round(&later.id));
         let (next, prompt) = (run.clone(), retro.prompt.clone());
+        let head = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(strong(t!("Review", "总结").to_string()))
+            .child(badge(tf!("Next round: {}", "下一轮：{}", retro.direction.label()), GRAY))
+            .children(followed.map(|round| badge(tf!("Continued in round {round}", "已接着做第 {round} 轮"), BLUE)))
+            .child(div().flex_1())
+            .child(quiet(SharedString::from(key.clone()), if open { t!("Show less", "收起") } else { t!("Read it all", "看全文") }).on_click(cx.listener(move |this, _, _, cx| {
+                if !this.opened.remove(&key) {
+                    this.opened.insert(key.clone());
+                }
+                cx.notify();
+            })));
+        let block = div().mt_1().px_3().py_2().flex().flex_col().gap_1().rounded(px(8.)).bg(rgb(BG)).child(head);
+        let use_it = pill(SharedString::from(format!("use-{}", run.id)), t!("Use this request for the next round", "用这个任务做下一轮"), followed.is_none())
+            .on_click(cx.listener(move |this, _, _, cx| this.next_round(&next, cx)));
+        if !open {
+            return Some(
+                block
+                    .child(clamped(div(), 2).mr_3().text_color(rgb(GRAY)).child(retro.summary.clone()))
+                    .children(failed)
+                    .children(followed.is_none().then(|| div().flex().pt_1().pb_1().child(use_it))),
+            );
+        }
         let buttons = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_3()
-            .child(pill(SharedString::from(format!("use-{}", run.id)), t!("Use this request for the next round", "用这个任务做下一轮"), true).on_click(cx.listener(move |this, _, _, cx| this.next_round(&next, cx))))
-            .child(pill(SharedString::from(format!("copy-{}", run.id)), t!("Copy", "复制"), false).on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt.clone())))))
+            .gap_2()
+            .child(use_it)
+            .child(quiet(SharedString::from(format!("copy-{}", run.id)), t!("Copy the request", "复制任务")).on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt.clone())))))
             .children(core::problem(run).is_empty().then(|| self.review_button(format!("again-{}", run.id), t!("Write it again", "重新总结"), run, cx)));
         Some(
-            div()
-                .mt_1()
-                .p_3()
-                .flex()
-                .flex_col()
+            block
                 .gap_3()
-                .rounded(px(8.))
-                .bg(rgb(BG))
-                .border_1()
-                .border_color(rgb(BORDER))
+                .pb_3()
                 .child(div().child(retro.summary.clone()))
                 .children(list(t!("Learned", "经验"), &retro.lessons))
-                .child(div().flex().flex_col().gap(px(2.)).child(strong(tf!("Next round: {}", "下一轮：{}", retro.direction.label()))).child(div().child(retro.why.clone())))
-                .child(div().p_3().rounded(px(6.)).bg(rgb(CARD)).border_1().border_color(rgb(BORDER)).child(retro.prompt.clone()))
+                .child(div().flex().flex_col().gap(px(2.)).child(strong(t!("Why", "为什么这样建议").to_string())).child(div().child(retro.why.clone())))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(strong(t!("Suggested request", "建议的任务").to_string()))
+                        .child(div().p_3().rounded(px(6.)).bg(rgb(CARD)).border_1().border_color(rgb(BORDER)).child(retro.prompt.clone())),
+                )
                 .children(list(t!("Left for later rounds", "留给后面几轮"), &retro.later))
                 .children(failed)
                 .child(buttons)

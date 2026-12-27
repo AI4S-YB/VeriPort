@@ -16,6 +16,7 @@ mod decide;
 mod history;
 mod input;
 mod models;
+mod overview;
 mod retro;
 mod run;
 mod screen;
@@ -136,6 +137,8 @@ struct Dashboard {
     newest_first: bool,
     /// 展开了全部未通过检查的评估事件（按事件序号）。
     expanded: std::collections::HashSet<usize>,
+    /// 点开了的分组和总结（按名字）。
+    opened: std::collections::HashSet<String>,
 }
 
 impl Dashboard {
@@ -232,6 +235,7 @@ impl Dashboard {
             actor: None,
             newest_first: false,
             expanded: Default::default(),
+            opened: Default::default(),
         };
         this.refresh(true);
         this.detect(cx);
@@ -363,6 +367,7 @@ impl Dashboard {
         (self.dir, self.check) = (dir, None);
         self.desk.clear();
         self.expanded.clear();
+        self.opened.clear();
     }
 
     fn show_project(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
@@ -564,239 +569,6 @@ fn eval_body(brief: &EvalBrief, previous: Option<&EvalBrief>) -> Div {
         body = body.child(muted(text));
     }
     body
-}
-
-fn verdict_color(verdict: Verdict) -> u32 {
-    match verdict {
-        Verdict::MeetsContract => GREEN,
-        Verdict::NotMet => AMBER,
-        Verdict::Tampered => RED,
-        Verdict::NotApproved => GRAY,
-        Verdict::NotRecommended => AMBER,
-        Verdict::Declined => GRAY,
-    }
-}
-
-fn status_color(status: &str) -> u32 {
-    match status {
-        "passed" => GREEN,
-        "in_progress" => AMBER,
-        "merged" => BLUE,
-        "blocked" => RED,
-        _ => GRAY,
-    }
-}
-
-fn class_color(class: Class, open: usize) -> u32 {
-    match class {
-        Class::Bug | Class::Untriaged if open > 0 => RED,
-        Class::Optimization | Class::Uncovered if open > 0 => AMBER,
-        _ => GRAY,
-    }
-}
-
-/// 五个关键数字，并排放在一块里；颜色说明有没有达到契约的要求。
-fn tiles(s: &Summary) -> Div {
-    let a = &s.acceptance;
-    let m = &s.metrics;
-    let speed = match (m.time_ratio, m.memory_ratio) {
-        (Some(time), Some(memory)) => Some(time <= a.time_ratio && memory <= a.memory_ratio),
-        _ => None,
-    };
-    let numbers = [
-        (t!("Holdout concordance", "留出数据一致率"), s.concordance_text(), tf!("required ≥ {}", "要求 ≥ {}", percent(a.holdout_concordance)), m.holdout_concordance.map(|v| v >= a.holdout_concordance)),
-        (t!("Open bugs", "未解决的 bug"), s.open_bugs.to_string(), tf!("limit {}, fixed {}", "上限 {}，已修复 {}", a.max_open_bugs, s.fixed_bugs), Some(s.open_bugs <= a.max_open_bugs)),
-        (t!("Untriaged differences", "未分类的差异"), s.untriaged.to_string(), tf!("limit {}", "上限 {}", a.max_untriaged), Some(s.untriaged <= a.max_untriaged)),
-        (t!("Option coverage", "参数覆盖"), s.coverage_text(), t!("of the reference software's", "占参考软件全部参数").to_string(), None),
-        (t!("Time / memory", "用时 / 内存"), format!("{} / {}", s.time_text(), s.memory_text()), tf!("limit {} / {}", "上限 {} / {}", ratio(a.time_ratio), ratio(a.memory_ratio)), speed),
-    ];
-    panel().flex_row().children(numbers.into_iter().enumerate().map(|(index, (name, value, requirement, ok))| {
-        let color = match ok {
-            Some(true) => GREEN,
-            Some(false) => RED,
-            None => TEXT,
-        };
-        div()
-            .flex_1()
-            .min_w_0()
-            .p_4()
-            .when(index > 0, |this| this.border_l_1().border_color(rgb(BORDER)))
-            .child(muted(name))
-            .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(rgb(color)).child(value))
-            .child(muted(requirement))
-    }))
-}
-
-/// 五层验证：每层通过的检查数，以及这次评估是在什么环境里做的。
-fn layers(s: &Summary) -> Div {
-    let Some(evaluation) = &s.evaluation else {
-        return card()
-            .child(heading(t!("Five-layer validation", "五层验证")))
-            .child(muted(t!(
-                "No evaluation results yet. Run veriport eval during development, veriport submit for an independent evaluation.",
-                "还没有评估结果。开发中运行 veriport eval，独立评估运行 veriport submit。"
-            )));
-    };
-    let outcome = &evaluation.outcome;
-    let (kind_color, kind_label) = match (evaluation.stale, evaluation.trust) {
-        (true, _) => (AMBER, t!("Stale: the code changed after the evaluation", "已过期：代码在评估之后有改动")),
-        (false, Trust::Independent) => (GREEN, t!("Independent evaluation, signature valid", "独立评估，签名有效")),
-        (false, Trust::Local) => (GRAY, t!("Local evaluation, not independent", "本地评估，不算独立")),
-    };
-    let mut row = div().flex().gap_3();
-    for layer in Layer::ALL {
-        let (passed, total) = outcome.tally(layer);
-        let color = match (evaluation.stale, total) {
-            (true, _) | (_, 0) => GRAY,
-            _ if passed == total => GREEN,
-            _ => RED,
-        };
-        row = row.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().font_weight(FontWeight::MEDIUM).child(layer.label()))
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(color))
-                        .child(if total == 0 { t!("no checks", "无检查").to_string() } else { format!("{passed} / {total}") }),
-                )
-                .child(muted(layer_note(layer))),
-        );
-    }
-    let mut panel = card()
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(cast::avatar("evaluator", 24.0))
-                .child(heading(t!("Five-layer validation", "五层验证")))
-                .child(badge(kind_label, kind_color))
-                .child(muted(format!("{} · {}", evaluation.kind(), evaluation.evaluated_at))),
-        )
-        .child(row);
-    let accepted = evaluation.judged.accepted.len();
-    if accepted > 0 {
-        panel = panel.child(muted(accepted_text(accepted)));
-    }
-    for result in evaluation.judged.failed.iter().take(8) {
-        let mut line = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(badge(result.layer.label(), RED))
-            .child(div().flex_none().text_color(rgb(MUTED)).child(result.case.clone()))
-            .child(div().child(result.name.clone()));
-        if !result.stage.is_empty() {
-            line = line.child(badge(tf!("first diverging stage: {}", "首个分歧阶段：{}", result.stage), AMBER));
-        }
-        if result.total > 0 {
-            line = line.child(muted(tf!("matched {} / {}", "一致 {} / {}", result.matched, result.total)));
-        }
-        panel = panel.child(line);
-    }
-    panel
-}
-
-fn accepted_text(count: usize) -> String {
-    tf!("{count} checks did not pass but were accepted by the researcher; see the report", "{count} 项检查没有通过，但研究者已接受，见报告")
-}
-
-fn milestones(s: &Summary) -> Div {
-    let mut list = card().flex_1().child(heading(tf!(
-        "Milestones {} / {}",
-        "里程碑 {} / {}",
-        s.milestones_passed,
-        s.milestones.len()
-    )));
-    if s.milestones.is_empty() {
-        return list.child(muted(t!("None defined yet. They appear here once the contract is drafted.", "尚未定义。契约起草完成后会出现在这里。")));
-    }
-    for row in &s.milestones {
-        list = list.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(badge(row.label(), status_color(row.shown())))
-                .child(div().flex_none().text_color(rgb(MUTED)).child(row.milestone.id.clone()))
-                .child(div().flex_1().min_w_0().child(row.milestone.title.clone())),
-        );
-    }
-    list
-}
-
-fn finding_row(finding: &Finding) -> Div {
-    let mut row = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(div().flex_none().text_color(rgb(MUTED)).child(finding.id.clone()))
-        .child(badge(finding.severity.clone(), GRAY))
-        .child(div().flex_1().min_w_0().child(finding.title.clone()))
-        .child(muted(finding.impact()));
-    if !finding.problems.is_empty() {
-        row = row.child(badge(t!("record not compliant", "记录不合规"), RED));
-    }
-    row
-}
-
-fn findings(s: &Summary) -> Div {
-    let mut list = card().flex_1().child(heading(t!("Findings", "发现记录")));
-    for class in Class::ALL {
-        let items = s.in_class(class);
-        let open = s.open_in_class(class);
-        list = list.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .pt_1()
-                .child(div().font_weight(FontWeight::MEDIUM).child(class.label()))
-                .child(badge(
-                    tf!("{} ({} open)", "{} 条，未解决 {}", items.len(), open),
-                    class_color(class, open),
-                )),
-        );
-        for finding in items.into_iter().filter(|f| f.is_open()).take(8) {
-            list = list.child(finding_row(finding));
-        }
-    }
-    list
-}
-
-fn blockers(s: &Summary) -> Option<Div> {
-    if s.blockers.is_empty() {
-        return None;
-    }
-    let mut list = card().child(heading(t!("Reasons the contract is not met", "未达标的原因")));
-    for blocker in &s.blockers {
-        list = list.child(div().child(format!("· {blocker}")));
-    }
-    Some(list)
-}
-
-fn integrity(s: &Summary) -> Div {
-    let approval = match &s.check.approved {
-        Some((by, at)) => tf!("Contract approved by {by} at {at}", "契约由 {by} 于 {at} 批准"),
-        None => t!("Contract not approved yet", "契约尚未批准").to_string(),
-    };
-    muted(tf!(
-        "{approval} · {} acceptance files sealed · {} modified · {} deleted · {} not sealed · iteration {}",
-        "{approval} · 已封存 {} 个验收文件 · 被修改 {} · 被删除 {} · 未封存 {} · 第 {} 轮迭代",
-        s.check.sealed,
-        s.check.modified.len(),
-        s.check.missing.len(),
-        s.check.unsealed.len(),
-        s.iteration
-    ))
 }
 
 impl Dashboard {
@@ -1085,91 +857,19 @@ impl Dashboard {
             this.refresh(true);
             cx.notify();
         }));
-        let verdict = verdict_color(s.verdict);
         let page = page.child(
             div()
                 .flex()
                 .items_start()
                 .justify_between()
                 .gap_4()
-                .child(title(format!("{} → Rust", s.reference), s.request.clone()).flex_1())
+                .child(title(format!("{} → Rust", s.short_reference()), s.request.clone()).flex_1())
                 .child(div().flex_none().flex().items_center().gap_3().child(muted(tf!("Updated {}", "{} 更新", self.refreshed_at))).child(recheck)),
         );
         if self.tab == Tab::Timeline {
             return page.child(self.timeline(cx));
         }
-        // 结论是这一页最重要的一句话。
-        let page = page.child(
-            div()
-                .px_4()
-                .py_3()
-                .rounded(px(10.))
-                .bg(rgb(cast::tint(verdict, 0.12)))
-                .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).text_color(rgb(verdict)).child(s.verdict.label()))
-                .children(s.worth.as_ref().map(|worth| muted(tf!("Value of rewriting: {} ({}); {}", "值不值得重写：{}。{}；{}", worth.value().label(), worth.because(), s.gate.label())))),
-        );
-        page.child(tiles(s))
-            .children(blockers(s))
-            .child(layers(s))
-            .child(
-                div().flex().gap_4()
-                .child(card().flex_1().min_w_0()
-                    .child(heading(t!("Cross-check", "交叉检验")))
-                    .child(muted(tf!("Inputs outside the acceptance list: {}", "清单之外的输入：{}", s.crosscheck_text()))))
-                .child(card().flex_1().min_w_0()
-                    .child(heading(t!("Thickness of the acceptance list", "验收清单的厚度")))
-                    .child(muted(tf!(
-                        "How thick a list was passed: {}; {} of the probes come from the probe library",
-                        "通过的是一份多厚的清单：{}；其中 {} 个探测来自探测库",
-                        s.thickness.brief(),
-                        s.thickness.shared_probes
-                    )))
-                    .child(muted(tf!(
-                        "Differences found only outside the five-layer validation: {}{}",
-                        "五层验证之外才发现的差异：{}{}",
-                        s.thickness.escaped_text(),
-                        match s.thickness.shortfalls(&s.acceptance.thickness).len() {
-                            0 => String::new(),
-                            short => tf!("; {short} below the contract floor", "；低于契约下限 {short} 项"),
-                        }
-                    )))
-                    .child(muted(tf!(
-                        "Awaiting your decision: {} findings, {} pending decisions",
-                        "等你决定：发现 {} 条，待裁决事项 {} 条",
-                        s.awaiting_ruling().len(),
-                        s.pending_decisions
-                    )))),
-            )
-            .child(
-                card()
-                    .child(div().flex().items_center().gap_2().child(cast::avatar("researcher", 24.0)).child(heading(t!("Once the port agrees: for the researcher to decide", "一致之后：由研究者决定"))).child(div().flex_1())
-                        .child(pill("to-decide", t!("Decide", "去决定"), false).on_click(cx.listener(|this, _, _, cx| this.go(Tab::Decide, cx)))))
-                    .child(muted(tf!(
-                        "Issues in the reference software itself (suspected bugs and assumptions reproduced as they are): {}",
-                        "参考软件自身的问题（照原样复现的疑似 bug 和假设）：{}",
-                        s.reference_issues_text()
-                    )))
-                    .child(muted(tf!(
-                        "Advice after reproduction: {} pending decision, {} of them would change results",
-                        "复现之后的建议：{} 条待决定，其中会改变结果的 {} 条",
-                        s.advice.iter().filter(|advice| advice.open()).count(),
-                        s.advice
-                            .iter()
-                            .filter(|advice| advice.open() && advice.effect != veriport_core::advice::Effect::Preserves)
-                            .count()
-                    )))
-                    .child(muted(match &s.bench {
-                        Some(evidence) => tf!(
-                            "Performance evidence: {} benchmarks{}",
-                            "性能证据：{} 条基准{}",
-                            evidence.benches.len(),
-                            if evidence.stale() { t!(", some from older code", "，部分是旧代码的结果") } else { "" }
-                        ),
-                        None => t!("Performance evidence: no benchmark records yet", "性能证据：还没有基准记录").to_string(),
-                    })),
-            )
-            .child(div().flex().items_start().gap_4().child(milestones(s).min_w_0()).child(findings(s).min_w_0()))
-            .child(integrity(s))
+        page.child(self.overview(s, cx))
     }
 }
 

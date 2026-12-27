@@ -163,6 +163,19 @@ impl Summary {
         self.findings.iter().filter(|f| f.class == class && f.is_open()).count()
     }
 
+    /// 采信的那次评估里，一个里程碑的检查通过了几项、一共几项。研究者接受的算通过。
+    pub fn checks_of(&self, milestone: &str) -> Option<(usize, usize)> {
+        let evaluation = self.evaluation.as_ref()?;
+        let total = evaluation.outcome.results.iter().filter(|result| result.milestone == milestone).count();
+        let failed = evaluation.judged.failed.iter().filter(|result| result.milestone == milestone).count();
+        (total > 0).then(|| (total.saturating_sub(failed), total))
+    }
+
+    /// 标题里用的参考软件名，见 [`shorten_commits`]。
+    pub fn short_reference(&self) -> String {
+        shorten_commits(&self.reference)
+    }
+
     pub fn concordance_text(&self) -> String {
         self.metrics.holdout_concordance.map_or(t!("not measured", "未测量").to_string(), percent)
     }
@@ -1658,4 +1671,30 @@ pub fn write_in(project: &Project, lang: crate::lang::Lang) -> Result<Summary> {
     }
     fs::write(&path, text).with_context(|| tf!("cannot write {REPORT}", "无法写入 {REPORT}"))?;
     summarize(project)
+}
+
+/// 文字里的提交编号只留前 8 位，两边的括号和标点不动。
+fn shorten_commits(text: &str) -> String {
+    text.split_inclusive(|c: char| !c.is_ascii_alphanumeric())
+        .map(|part| {
+            let word = part.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+            if word.len() >= 20 && word.bytes().all(|byte| byte.is_ascii_hexdigit()) { format!("{}{}", &word[..8], &part[word.len()..]) } else { part.to_string() }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod title_tests {
+    #[test]
+    fn commits_in_titles_are_shortened() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        for (long, short) in [
+            (format!("tool {commit}"), "tool 01234567"),
+            (format!("tool 1.5-r133 (v1.5, {commit})"), "tool 1.5-r133 (v1.5, 01234567)"),
+            (format!("工具（{commit}）"), "工具（01234567）"),
+            ("fastx_trimmer 0.0.14".into(), "fastx_trimmer 0.0.14"),
+        ] {
+            assert_eq!(super::shorten_commits(&long), short);
+        }
+    }
 }

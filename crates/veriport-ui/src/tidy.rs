@@ -32,7 +32,7 @@ impl Dashboard {
     /// 任务行上的“删除…”：展开或收起面板。
     pub fn remove_button(&self, run: &Run, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = run.id.clone();
-        pill(SharedString::from(format!("remove-{id}")), t!("Delete…", "删除…"), false).on_click(cx.listener(move |this, _, _, cx| {
+        quiet(SharedString::from(format!("remove-{id}")), t!("Delete…", "删除…")).on_click(cx.listener(move |this, _, _, cx| {
             if this.removing() {
                 return;
             }
