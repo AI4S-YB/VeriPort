@@ -228,6 +228,7 @@ pub fn approve(project: &Project, by: &str) -> Result<LockFile> {
     }
     // 依赖写错了，批准之后就改不了了。
     project.needs()?;
+    crate::sources::require_collected(project)?;
     lock.version = 1;
     lock.contract = Some(ContractLock {
         approved_by: by.to_string(),

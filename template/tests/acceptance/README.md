@@ -65,11 +65,26 @@ Add `science` alongside `outputs` in a public case. Derive the expected values i
 science:
   - id: treatment-effect
     output: delta.txt
+    basis:
+      file: references/upstream/README.md
+      quote: "effect: treated minus control"
     source: "Treated minus control, 5 - 2 = 3 and 2 - 9 = -7"
     expected: ["up 3", "down -7"]
     tolerance: 0
     mutations: [negate, offset-one, scale-1000]
+    issues: [R0001]        # recorded issues of the reference that this control exposes
+    leaves_out: []         # recorded issues that no numeric control can show
 ```
+
+`basis` quotes the passage of the original documentation or paper that defines the quantity. The file is under `references/`, and `veriport validate` looks the quote up in it (line breaks do not matter). Program source is refused, its comments included. Without `basis` nobody knows whether the expected values are right: the control is reported as "correctness unknown" and never counts as passed. `source` is the derivation. It must not cite `specs/`, `tests/oracle/` or `decisions/`: they follow the actual behavior of the reference software, errors included.
+
+`validate` and `seal` compare the controls with the issues recorded by `veriport issue new`. When an issue of kind `bug` or `inconsistency` says that results are wrong, a control for that quantity has to fail the reference software. These are conflicts, and nothing is sealed:
+
+- a control that names an issue under `issues` and is passed by the reference;
+- a control that the reference passes while such an issue is neither exposed by any control nor listed under `leaves_out`;
+- an `inconsistency` under `leaves_out` before the researcher has ruled on it (`veriport decide R0001`).
+
+A port that reproduces the reference's error exactly fails the control as well. This does not count as a failed check. It waits for the researcher, who rules once, on the issue: after `keep` or `upstream` the check is listed as accepted and no longer stands in the way, after `fix` the port has to change. A port with any other wrong value fails as usual.
 
 Use small fixtures under `tests/fixtures/`. Each output row contains a unique ID and one or more finite numbers separated by whitespace. Supply all rows, without a header. Row order is irrelevant. The default `check: values` uses an absolute tolerance (default zero). Differential filters and relative tolerances do not affect this check. For `check: handedness`, give four named noncoplanar points with three coordinates each. This checks orientation after matching IDs, allowing rotation and translation. Use `mutations: [negate, swap-columns]` for this case.
 

@@ -44,7 +44,7 @@ The goal of the port is to be byte-for-byte identical to the reference software,
 
 ### 1. Record all the issues in the reference software itself
 
-Review scientific checks even when the differential test passes. Inspect the cited source, units, labels and tolerances for every reference alert. Record a supported reference defect with `veriport issue new`. When a candidate matches the control but disagrees with the reference, retain the differential finding for researcher review. A passing control covers only that fixture.
+Review scientific checks even when the differential test passes. Inspect the cited source, units, labels and tolerances for every reference alert. A control whose expected values follow `specs/` or the source code instead of the original documentation proves nothing: report it to the supervisor even though it passes. A failure marked as reproducing an error of the reference software is not a bug of the port. When the control names a recorded issue, no finding is created and the researcher rules once, on the issue. Otherwise classify the finding as a reference defect and record the issue. Record a supported reference defect with `veriport issue new`. When a candidate matches the control but disagrees with the reference, retain the differential finding for researcher review. A passing control covers only that fixture.
 
 Run `veriport issue list` to see which ones are already recorded, then check three sources, add the missing ones with `veriport issue new`, and finish writing the body in the generated file:
 

@@ -1,5 +1,6 @@
 //! 验收报告。结论只由评估证明、发现记录和锁的状态决定，不采信任何 Agent 的自述。
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 
@@ -10,7 +11,7 @@ use crate::attest::{self, Environment, Trust, Verified};
 use crate::bench;
 use crate::checks;
 use crate::crosscheck;
-use crate::eval::{EvalOutcome, Layer};
+use crate::eval::{CheckResult, EvalOutcome, Layer};
 use crate::findings::{self, Class, Finding};
 use crate::lock::{self, CheckReport};
 use crate::project::{Acceptance, Metrics, Milestone, Project, Rationale, REPORT};
@@ -144,6 +145,8 @@ pub struct Summary {
     pub advice: Vec<Advice>,
     /// 参考软件自身的问题：被照原样搬过来的疑似 bug 和假设。不影响结论，等研究者决定。
     pub reference_issues: Vec<Issue>,
+    /// 上面这些问题里，说参考结果是错的、却没有任何科学检验能发现的（编号）。
+    pub unexposed_issues: Vec<String>,
     /// `decisions/queue.md` 里还没有研究者决定的事项数。
     pub pending_decisions: usize,
     /// 待裁决队列里研究者已经决定的事项。
@@ -160,7 +163,16 @@ impl Summary {
         let results = self.evaluation.as_ref()
             .filter(|e| !e.stale && self.check.intact() && self.check.unsealed.is_empty())
             .map_or(&[][..], |e| e.outcome.results.as_slice());
-        crate::science::summary(results)
+        let mut text = crate::science::summary(results);
+        // 参考软件“通过”了检验，而登记里写着它算错了：不说明的话，这个通过会让人误以为没有问题。
+        if !self.unexposed_issues.is_empty() && results.iter().any(|result| result.science.is_some()) {
+            text.push_str(&tf!(
+                " · not exposed by any check: {}",
+                " · 已登记为影响结果、但没有检验能发现：{}",
+                self.unexposed_issues.join(t!(", ", "、"))
+            ));
+        }
+        text
     }
 
     /// 某一类别下计入报告的发现（已按严重程度排序）。
@@ -367,8 +379,41 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
 
     let crosscheck = crosscheck::current(project, &current, &contract_hash);
     let mut blockers = Vec::new();
+    let reference_issues = refissue::load_all(project).unwrap_or_default();
+    let unexposed = {
+        let measured = evaluation.iter().flat_map(|evaluation| &evaluation.outcome.results).filter_map(|result| {
+            let evidence = result.science.as_ref()?;
+            let case = manifest.cases.iter().find(|case| case.id == result.case)?;
+            let rule = case.science.iter().find(|rule| rule.name() == result.name)?;
+            Some((rule, evidence.reference_passed))
+        });
+        crate::science::unexposed(&reference_issues, &measured.collect::<Vec<_>>())
+    };
+    let unexposed_issues: Vec<String> = unexposed.iter().map(|issue| issue.id.clone()).collect();
+    // 研究者决定过的不再挡：有的问题确实没有办法用数值检验。
+    // 与文档矛盾的不看 require_science：关掉开关不能让它从结论里消失。
+    let undecided: Vec<&str> = unexposed
+        .iter()
+        .filter(|issue| issue.pending() && (acceptance.require_science || crate::science::needs_control(issue)))
+        .map(|issue| issue.id.as_str())
+        .collect();
+    if evaluation.is_some() && !undecided.is_empty() {
+        blockers.push(tf!(
+            "Recorded as wrong results of the reference software, but not exposed by any scientific check: {}",
+            "已登记为参考软件算错了，但没有科学检验能发现：{}",
+            undecided.join(t!(", ", "、"))
+        ));
+    }
     if acceptance.require_science && manifest.cases.iter().all(|case| case.science.is_empty()) {
         blockers.push(t!("The contract requires an independent scientific check", "契约要求至少一项独立科学检验").into());
+    } else if acceptance.require_science && manifest.cases.iter().flat_map(|case| &case.science).all(|rule| rule.basis.is_none()) {
+        blockers.push(
+            t!(
+                "No scientific check quotes an original definition, so correctness is unknown. The contract requires an independent scientific check",
+                "没有一项科学检验引用了原始定义，正确性未知。契约要求至少一项独立科学检验"
+            )
+            .into(),
+        );
     }
     let worth = worth::load(project)?;
     let gate = worth::gate(project)?;
@@ -520,13 +565,14 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
             }
             let failed = evaluation.judged.failed.iter().filter(|r| r.layer != Layer::Science).count();
             let scientific = if acceptance.require_science {
-                outcome.results.iter().filter(|r| r.layer == Layer::Science && !r.passed).count()
+                outcome.results.iter().filter(|r| r.layer == Layer::Science && !r.passed && !r.inherited()).count()
             } else {
-                evaluation.judged.failed.len() - failed
+                evaluation.judged.failed.iter().filter(|r| r.layer == Layer::Science && !r.inherited()).count()
             };
             if scientific > 0 {
                 blockers.push(tf!("Candidate failed {scientific} scientific checks", "移植版有 {scientific} 项科学检验未通过"));
             }
+            blockers.extend(inherited_blockers(&evaluation.judged.failed, &reference_issues));
             if failed > 0 {
                 blockers.push(tf!("Checks failed in the five-layer validation: {failed}", "五层验证有 {failed} 项检查未通过"));
             }
@@ -606,7 +652,6 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     let bench = bench::evidence(project, &current);
     let hints = bench::hints(bench.as_ref(), &contract, metrics.time_ratio);
     let advice = advice::load_all(project).unwrap_or_default();
-    let reference_issues = refissue::load_all(project).unwrap_or_default();
     // 待裁决事项只有研究者用 veriport decide 记下决定才算处理过；写在文件里的不算。
     let decided = rulings::load(project);
     let questions = rulings::questions(project);
@@ -641,6 +686,7 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
         gate,
         advice,
         reference_issues,
+        unexposed_issues,
         pending_decisions,
         decided_questions,
         thickness,
@@ -648,6 +694,43 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
         excluded: contract.scope.excluded,
         iteration: state.iteration,
     })
+}
+
+/// 移植版照原样复现的参考软件错误：没有裁决的等研究者，决定改正而还没改的另外说明。
+fn inherited_blockers(failed: &[CheckResult], issues: &[Issue]) -> Vec<String> {
+    let (mut waiting, mut to_fix) = (BTreeSet::new(), BTreeSet::new());
+    let (mut waits, mut unnamed) = (0, 0);
+    for result in failed.iter().filter(|result| result.inherited()) {
+        let named: Vec<&Issue> = result.science.iter().flat_map(|e| &e.issues).filter_map(|id| issues.iter().find(|issue| issue.id == *id)).collect();
+        to_fix.extend(named.iter().filter(|issue| issue.decision == "fix").map(|issue| issue.id.as_str()));
+        let pending: Vec<&str> = named.iter().filter(|issue| issue.pending()).map(|issue| issue.id.as_str()).collect();
+        waits += usize::from(!pending.is_empty() || named.is_empty());
+        unnamed += usize::from(named.is_empty());
+        waiting.extend(pending);
+    }
+    let list = |ids: BTreeSet<&str>| ids.into_iter().collect::<Vec<_>>().join(t!(", ", "、"));
+    let mut blockers = Vec::new();
+    if waits > 0 {
+        let mut text = tf!(
+            "Awaiting the researcher's ruling: {waits} scientific checks fail because the port reproduces an error of the reference software",
+            "等研究者裁决：{waits} 项科学检验没有通过，因为移植版照原样复现了参考软件的错误"
+        );
+        if !waiting.is_empty() {
+            text.push_str(&tf!(" ({})", "（{}）", list(waiting)));
+        }
+        if unnamed > 0 {
+            text.push_str(&tf!("; {unnamed} of them name no recorded issue, see the findings", "；其中 {unnamed} 项没有写明对应的问题，见发现记录"));
+        }
+        blockers.push(text);
+    }
+    if !to_fix.is_empty() {
+        blockers.push(tf!(
+            "The researcher decided to fix {}, but the port still reproduces the error",
+            "研究者决定改正 {}，但移植版仍在复现这个错误",
+            list(to_fix)
+        ));
+    }
+    blockers
 }
 
 fn cell(text: &str) -> String {
@@ -814,6 +897,10 @@ pub fn render(summary: &Summary) -> String {
                 let source = evidence.source.replace(['\r','\n'], " ");
                 let _ = writeln!(out, "- `{} / {}` · {} · {}\n",r.case,r.name,
                     tf!("reference {reference}, candidate {candidate}", "参考软件{reference}，移植版{candidate}"), source);
+                let _ = writeln!(out, "  {}\n", match &evidence.basis {
+                    Some(basis) => tf!("Definition quoted from {}: \"{}\"", "定义引自 {}：“{}”", basis.file, basis.quote.split_whitespace().collect::<Vec<_>>().join(" ")),
+                    None => t!("No original definition is quoted: check the source yourself", "没有引用原始定义：出处请自行核对").to_string(),
+                });
                 if !r.detail.is_empty() {
                     let _ = writeln!(out, "  {}\n", r.detail);
                 }

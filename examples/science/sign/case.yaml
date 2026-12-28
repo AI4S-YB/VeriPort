@@ -9,6 +9,9 @@ cases:
     science:
       - id: treatment-effect
         output: delta.txt
+        basis:
+          file: references/definition.md
+          quote: "The effect of a row is treated minus control."
         source: "Study definition, treated minus control. 5-2=3, 2-9=-7, 4-4=0."
         expected: ["up 3", "down -7", "flat 0"]
         mutations: [negate, offset-one, scale-1000]

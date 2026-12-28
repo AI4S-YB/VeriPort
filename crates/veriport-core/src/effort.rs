@@ -123,7 +123,7 @@ pub(crate) fn forget(project: &Project) -> Result<()> {
     })
 }
 
-/// 去掉已经归类、确认不是实现的错的，以及研究者接受的，剩下真正没通过的检查。
+/// 去掉已经归类、确认不是实现的错的，照原样复现了参考软件错误的，以及研究者接受的，剩下真正没通过的检查。
 pub(crate) fn unsettled<'a>(project: &Project, failed: &[&'a CheckResult]) -> Result<Vec<&'a CheckResult>> {
     if failed.is_empty() {
         return Ok(Vec::new());
@@ -132,7 +132,7 @@ pub(crate) fn unsettled<'a>(project: &Project, failed: &[&'a CheckResult]) -> Re
     let waivers = accepted::load(project)?;
     Ok(failed
         .iter()
-        .filter(|result| waivers.covers(result).is_none() && (waivers.exceeded(result) || !settled.contains(&format!("eval:{}", result.key()))))
+        .filter(|result| !result.inherited() && waivers.covers(result).is_none() && (waivers.exceeded(result) || !settled.contains(&format!("eval:{}", result.key()))))
         .copied()
         .collect())
 }

@@ -556,6 +556,7 @@ pub fn sync_from_eval(project: &Project, outcome: &EvalOutcome) -> Result<Sync> 
 pub fn sync_due(project: &Project, outcome: &EvalOutcome, later: &std::collections::BTreeSet<String>) -> Result<Sync> {
     let existing = load_all(project)?;
     let waivers = crate::accepted::load(project)?;
+    let issues: std::collections::BTreeSet<String> = crate::refissue::load_all(project)?.into_iter().map(|issue| issue.id).collect();
     let mut sync = Sync::default();
     let quote = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
 
@@ -569,6 +570,10 @@ pub fn sync_due(project: &Project, outcome: &EvalOutcome, later: &std::collectio
             existing.iter().filter(|f| f.source == source && f.status == Status::Open).collect();
         if result.passed {
             sync.now_passing.extend(open.iter().map(|f| f.id.clone()));
+            continue;
+        }
+        // 照原样复现的错误已经登记为参考软件的问题：研究者在那里裁决一次就够了。
+        if result.inherited() && result.science.as_ref().is_some_and(|e| !e.issues.is_empty() && e.issues.iter().all(|id| issues.contains(id))) {
             continue;
         }
         // 有没修好的记录在跟着这项检查，就不再新建：包括标为已接受的。

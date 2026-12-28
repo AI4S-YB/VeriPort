@@ -49,7 +49,11 @@ impl Extent {
 
 /// 检查的标识（[`CheckResult::key`]）→ 对它的接受。
 #[derive(Debug, Clone, Default)]
-pub struct Waivers(BTreeMap<String, Waiver>);
+pub struct Waivers {
+    checks: BTreeMap<String, Waiver>,
+    /// 研究者决定保持原样的参考软件问题（R0001）。照原样复现这些问题的科学检验不再另外裁决。
+    issues: BTreeMap<String, Waiver>,
+}
 
 /// 一项没有通过、但研究者接受了的检查。
 #[derive(Debug, Clone)]
@@ -126,28 +130,43 @@ pub fn load_with(project: &Project, attestations: &[Verified]) -> Result<Waivers
         }
         latest.insert(key.to_string(), Waiver { finding: finding.id.clone(), class, ruling: ruling.clone(), seen: None });
     }
+    let issues = crate::rulings::load(project)
+        .into_iter()
+        .filter(|(id, ruling)| {
+            matches!(crate::rulings::kind(id), Some(crate::rulings::Kind::Issue)) && matches!(ruling.decision.as_str(), "keep" | "upstream")
+        })
+        .map(|(id, ruling)| (id.clone(), Waiver { finding: id, class: Class::ReferenceDefect, ruling, seen: None }))
+        .collect();
     latest.retain(|_, waiver| matches!(waiver.class, Class::Acceptable | Class::ReferenceDefect));
     for (key, waiver) in &mut latest {
         waiver.seen=if waiver.ruling.binding.is_some(){
             waiver.ruling.extent.clone()
         }else{extent(attestations,key,&waiver.ruling)};
     }
-    Ok(Waivers(latest))
+    Ok(Waivers { checks: latest, issues })
 }
 
 impl Waivers {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.checks.is_empty() && self.issues.is_empty()
     }
 
     /// 研究者有没有接受过这项检查，不论现在的程度还在不在接受的范围内。
     pub fn known(&self, result: &CheckResult) -> Option<&Waiver> {
-        self.0.get(&result.key())
+        self.checks.get(&result.key())
     }
 
     /// 这项检查现在的失败是否在接受的范围内。
     pub fn covers(&self, result: &CheckResult) -> Option<&Waiver> {
-        self.known(result).filter(|waiver| waiver.seen.as_ref().is_some_and(|seen| Extent::of(result).within(seen)))
+        self.known(result).filter(|waiver| waiver.seen.as_ref().is_some_and(|seen| Extent::of(result).within(seen))).or_else(|| self.kept(result))
+    }
+
+    /// 移植版与参考软件错得完全一样，并且这项检验写明的问题研究者都决定保持原样。
+    /// 移植版的值一旦不同，就不再是照原样复现，这里也不再覆盖它。
+    fn kept(&self, result: &CheckResult) -> Option<&Waiver> {
+        let evidence = result.science.as_ref().filter(|evidence| evidence.inherited)?;
+        let all = evidence.issues.iter().map(|id| self.issues.get(id)).collect::<Option<Vec<_>>>()?;
+        all.first().copied()
     }
 
     /// 比接受的时候更严重了。

@@ -1,7 +1,7 @@
 //! Run the reference against the rule before sealing the rule. Only public
 //! fixtures and explicitly pinned, site-installed programs can be replayed.
 use super::*;
-use crate::{environment, evidence, inputs, jobs, lock, replay, storage, Project};
+use crate::{environment, evidence, inputs, jobs, lock, replay, science, storage, Project};
 use anyhow::ensure;
 use std::collections::BTreeSet;
 
@@ -110,16 +110,38 @@ pub fn inspect(project: &Project, selected: &[String]) -> Result<Audit> {
     // reproducible, so retain the capture and flag it without refusing to seal.
     let mut passed = vec![];
     let mut alerts = vec![];
+    let mut conflicts = vec![];
+    let mut unverified = vec![];
+    // An issue may already be exposed by a control sealed earlier.
+    let sealed = lock::load(project)?.evidence;
+    let known = checks::load_where(&project.root, |rel| {
+        sealed.contains_key(rel) && !selected.iter().any(|s| s == rel)
+    })?;
+    let mut rules = vec![];
+    for case in cases.iter().chain(&known) {
+        for rule in &case.science {
+            rules.push((rule, reference_discrepancy(project, case, rule)?.is_none()));
+        }
+    }
+    let issues = crate::refissue::load_all(project)?;
+    let unexposed = science::unexposed(&issues, &rules);
     for case in &cases {
         for rule in &case.science {
-            let output = case
-                .outputs
-                .iter()
-                .find(|o| o.path == rule.output)
-                .context("missing science output")?;
-            let lines = compare::read_lines(&storage::check_path(&project.root, &output.oracle)?)?;
             let id = format!("{}/science/{}", case.id, rule.name());
-            if let Some(diff) = rule.discrepancy(&lines) {
+            let diff = reference_discrepancy(project, case, rule)?;
+            conflicts.extend(
+                science::circular(project, rule)
+                    .into_iter()
+                    .chain(science::contradictions(rule, diff.is_none(), &issues, &unexposed))
+                    .map(|problem| format!("{id}: {problem}")),
+            );
+            if rule.basis.is_none() {
+                unverified.push(tf!(
+                    "{id}: no passage quoted under basis, the researcher has to check the source",
+                    "{id}：没有用 basis 引用原文，出处要由研究者核对"
+                ));
+            }
+            if let Some(diff) = diff {
                 alerts.push(format!("{id}: {diff}"));
             } else {
                 passed.push(id);
@@ -129,7 +151,19 @@ pub fn inspect(project: &Project, selected: &[String]) -> Result<Audit> {
     let mut audit = inspect_relations(project, selected, cases)?;
     audit.passed.extend(passed);
     audit.reference_alerts.extend(alerts);
+    audit.conflicts.extend(conflicts);
+    audit.unverified.extend(unverified);
     Ok(audit)
+}
+
+fn reference_discrepancy(project: &Project, case: &Case, rule: &science::Rule) -> Result<Option<String>> {
+    let output = case
+        .outputs
+        .iter()
+        .find(|o| o.path == rule.output)
+        .context("missing science output")?;
+    let lines = compare::read_lines(&storage::check_path(&project.root, &output.oracle)?)?;
+    Ok(rule.discrepancy(&lines))
 }
 
 fn inspect_relations(project: &Project, selected: &[String], cases: Vec<Case>) -> Result<Audit> {

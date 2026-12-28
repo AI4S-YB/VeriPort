@@ -12,6 +12,11 @@ pub fn file_text(rel: &str) -> Option<&'static str> {
     TEMPLATE.get_file(rel)?.contents_utf8()
 }
 
+/// Whether the template has a top-level directory of this name.
+pub(crate) fn has_dir(name: &str) -> bool {
+    TEMPLATE.dirs().any(|dir| dir.path().to_string_lossy() == name)
+}
+
 fn files<'a>(dir: &'a Dir<'a>, out: &mut Vec<&'a include_dir::File<'a>>) {
     out.extend(dir.files());
     for sub in dir.dirs() {

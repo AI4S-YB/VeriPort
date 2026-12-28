@@ -256,6 +256,42 @@ pub fn seal(project: &Project, milestone: &str) -> Result<(Vec<String>, steady::
     publish(project, Some(milestone), true)
 }
 
+/// An independent evaluation receives all public evidence in one archive.
+/// Sealed files cannot be replaced, so the limit has to be checked first.
+fn require_transferable(project: &Project, locked: &LockFile, files: &BTreeMap<String, String>) -> Result<()> {
+    if !project.contract()?.acceptance.require_independent {
+        return Ok(());
+    }
+    // Leave room for the source code and the contract.
+    const ROOM: u64 = 16 * 1024 * 1024;
+    let limit = crate::transport::MAX_BYTES as u64 - ROOM;
+    let public = |rel: &&String| !rel.to_lowercase().starts_with("holdout/");
+    let mut sizes = Vec::new();
+    for rel in locked.evidence.keys().filter(|rel| !files.contains_key(*rel)).chain(files.keys()).filter(public) {
+        // A tar entry has a header and is padded to 512 bytes.
+        let bytes = fs::metadata(storage::check_path(&project.root, rel)?)?.len().div_ceil(512) * 512 + 512;
+        sizes.push((bytes, rel, files.contains_key(rel)));
+    }
+    let total: u64 = sizes.iter().map(|(bytes, ..)| bytes).sum();
+    if total <= limit {
+        return Ok(());
+    }
+    sizes.retain(|(.., new)| *new);
+    sizes.sort_by(|a, b| b.cmp(a));
+    let mib = |bytes: u64| bytes.div_ceil(1024 * 1024);
+    let largest: Vec<String> = sizes.iter().take(5).map(|(bytes, rel, _)| format!("  {} MiB  {rel}", mib(*bytes))).collect();
+    anyhow::bail!(
+        "{}",
+        tf!(
+            "nothing was sealed: with these files the public evidence is {} MiB, and an independent evaluation accepts at most {} MiB in one submission, so veriport submit would refuse it\n{}\nCapture a smaller dataset for the acceptance case (it only has to run long enough to be timed) and measure the large one with veriport bench",
+            "没有封存任何文件：加上这些文件，公开证据共 {} MiB，而独立评估一次最多接收 {} MiB，veriport submit 会拒收\n{}\n验收用例换一份小一些的数据重新采集（够计时即可），大数据用 veriport bench 测",
+            mib(total),
+            mib(limit),
+            largest.join("\n")
+        )
+    )
+}
+
 pub(crate) fn publish(
     project: &Project,
     milestone: Option<&str>,
@@ -284,6 +320,7 @@ pub(crate) fn publish(
         )?,
     };
     let survey = if validate {
+        require_transferable(project, &locked, &files)?;
         let mut survey = steady::survey_where(project, |rel| files.contains_key(rel))?;
         steady::require_stable(&survey)?;
         let selected = files

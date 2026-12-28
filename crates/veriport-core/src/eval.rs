@@ -85,6 +85,12 @@ impl CheckResult {
     pub fn key(&self) -> String {
         format!("{}/{}/{}", self.case, self.layer.key(), stable_name(self.layer, &self.name))
     }
+
+    /// 科学检验没有通过，但结果与参考软件完全相同：照原样复现了参考软件的错误，不是移植写错了。
+    /// 它不挡实现和合并，仍然算没有通过，由研究者决定。
+    pub fn inherited(&self) -> bool {
+        self.science.as_ref().is_some_and(|evidence| evidence.inherited)
+    }
 }
 
 /// “构建”这一项的标识（[`CheckResult::key`]）。只在构建失败时才有这一项。

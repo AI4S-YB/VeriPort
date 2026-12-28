@@ -264,6 +264,8 @@ pub fn set(project: &Project, mut worth: Worth) -> Result<Worth> {
             );
         }
     }
+    // 画像做完时就查：到批准契约才发现，规格已经照着没有核对过的公式写好了。
+    crate::sources::require_collected(project)?;
     worth.alternatives.retain(|item| !item.trim().is_empty());
     worth.at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     let path = project.path(FILE);

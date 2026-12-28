@@ -43,6 +43,13 @@ Output of `veriport worth` (conclusion and gate status):
 | File | Direction | Format | Description |
 |---|---|---|---|
 
+## Definitions: documentation versus code
+
+One row for every computed output column or statistic. Quote the documentation word for word (README, manual, paper, usage text) and name the file, copy the formula from the code, then compare direction and sign, numerator and denominator, divisor (n or n-1), units, scaling, logarithm base and pseudocounts. Work out one row of real output by hand from the documented definition. Every "no" has a record made with `veriport issue new`. Write "not documented" where nothing defines the quantity: its correctness is then unknown, not confirmed.
+
+| Quantity | Documentation says (quote, file) | Code computes (file and line) | By hand from the documentation / actual output | Agree (yes, or no with the issue ID) |
+|---|---|---|---|---|
+
 ## Command-line options
 
 The complete list, as the denominator for coverage. Mark which ones affect results and which only affect performance or logging.

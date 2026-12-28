@@ -77,6 +77,7 @@ pub mod retro;
 pub mod sandbox;
 pub mod science;
 pub mod setup;
+pub mod sources;
 pub mod shadow;
 pub mod shim;
 pub mod stages;

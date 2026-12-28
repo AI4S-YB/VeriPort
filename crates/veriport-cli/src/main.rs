@@ -933,7 +933,14 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
     if !sync.now_passing.is_empty() {
         println!("{}", tf!("Findings whose check now passes, to be closed after verification: {}", "对应的检查已通过、等待核实后关闭的发现：{}", sync.now_passing.join(t!(", ", "、"))));
     }
-    let ok = body.outcome.build_ok && judged.failed.is_empty();
+    let inherited = judged.failed.iter().filter(|result| result.inherited()).count();
+    if inherited > 0 {
+        println!("{}", tf!(
+            "{inherited} scientific checks failed because the port reproduces an error of the reference software. This is not a mistake in the port: do not change the code for it, the researcher decides",
+            "有 {inherited} 项科学检验没有通过，是因为照原样复现了参考软件的错误。这不是移植写错了：不要为它改代码，由研究者决定"
+        ));
+    }
+    let ok = body.outcome.build_ok && judged.failed.len() == inherited;
     Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
@@ -1908,6 +1915,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let gate = print_worth(&project)?;
             if gate.blocks() || matches!(gate, Gate::NotAssessed) {
                 return Ok(ExitCode::from(1));
+            }
+            // 画像交付之后、起草契约之前会运行这个命令：在这里发现漏读的文档还不晚。
+            if !lock::is_locked(&project) {
+                veriport_core::sources::require_collected(&project)?;
             }
         }
         Command::Worth {
