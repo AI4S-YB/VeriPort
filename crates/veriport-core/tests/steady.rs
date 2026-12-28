@@ -168,3 +168,55 @@ fn reference_results_are_never_handed_over_with_the_input() {
     assert!(outcome.cases_run == 2 && outcome.failed().is_empty(), "{:#?}", outcome.failed());
     assert!(p.path("tests/fixtures/c1/sub/oracle/out.txt").is_file(), "证据本身不动");
 }
+
+/// 变形关系要先在参考软件上成立：不成立的、没法试的都不封存。参考软件是脚本也一样。
+#[test]
+fn a_relation_the_reference_does_not_satisfy_is_not_sealed() {
+    let p = project("relations");
+    write(&p.root, "tests/fixtures/plain/in.txt", "alpha\nbeta\ngamma\n");
+    write(&p.root, "references/upstream/tool.sh", "grep -q alpha \"$1\" || exit 2\nsort \"$1\"\n");
+    let command = "sh references/upstream/tool.sh {input}/in.txt | cat > {out}/out.txt; sh references/upstream/tool.sh {input}/in.txt > /dev/null";
+    let capture = |out: &str, command: &str| eval::capture(&p.root, "tests/fixtures/plain", out, command, 0, false).unwrap();
+    capture("tests/oracle/plain", command);
+    let path = "tests/acceptance/cases/plain.yaml";
+    let declare = |oracle: &str, run: &str, transform: &str| {
+        write(
+            &p.root,
+            path,
+            &format!("cases:\n  - id: plain\n    milestone: M1\n    input: tests/fixtures/plain\n    run: \"sh {{bin}} {{input}} {{out}}\"\n    outputs: [{{ path: out.txt, oracle: {oracle}/out.txt }}]\n{run}    metamorphic: [{{ transform: {transform}, file: in.txt }}]\n"),
+        );
+        eval::validation::inspect(&p, &[path.to_string()]).unwrap()
+    };
+    let run = |oracle: &str| format!("    reference_run: {oracle}/RUN.json\n");
+
+    // 参考软件不读 gzip，移植版也不该被要求读。
+    let audit = declare("tests/oracle/plain", &run("tests/oracle/plain"), "gzip-multimember");
+    assert!(audit.conflicts.len() == 1 && audit.conflicts[0].contains("plain/metamorphic/"), "{audit:?}");
+    assert!(steady::seal(&p).is_err());
+    assert_eq!(lock::check(&p).unwrap().sealed, 0);
+
+    // 没法试的：没有 reference_run；命令不读输入；另一台机器上采集的。
+    assert_eq!(declare("tests/oracle/plain", "", "shuffle-lines").conflicts.len(), 1);
+    capture("tests/oracle/fixed", "sort tests/fixtures/plain/in.txt > {out}/out.txt");
+    assert!(declare("tests/oracle/fixed", &run("tests/oracle/fixed"), "shuffle-lines").conflicts[0].contains("{input}"));
+    capture("tests/oracle/away", command);
+    let record = fs::read_to_string(p.path("tests/oracle/away/RUN.json")).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&record).unwrap();
+    value["host"] = "elsewhere".into();
+    write(&p.root, "tests/oracle/away/RUN.json", &value.to_string());
+    assert_eq!(declare("tests/oracle/away", &run("tests/oracle/away"), "shuffle-lines").conflicts.len(), 1);
+    fs::remove_dir_all(p.path("tests/oracle/away")).unwrap();
+    fs::remove_dir_all(p.path("tests/oracle/fixed")).unwrap();
+
+    // 阶段计数来自另一次采集（插桩的副本）时，不要求这一次也写出来。
+    write(&p.root, "tests/oracle/stages/stages.json", "{\"stages\": []}");
+    let staged = format!("{}    stages: tests/oracle/stages/stages.json\n", run("tests/oracle/plain"));
+    assert!(declare("tests/oracle/plain", &staged, "shuffle-lines").conflicts.is_empty());
+    fs::remove_dir_all(p.path("tests/oracle/stages")).unwrap();
+
+    // 成立的照常封存。
+    let audit = declare("tests/oracle/plain", &run("tests/oracle/plain"), "shuffle-lines");
+    assert!(audit.conflicts.is_empty() && audit.unverified.is_empty() && audit.passed.len() == 1, "{audit:?}");
+    steady::seal(&p).unwrap();
+    assert!(lock::load(&p).unwrap().evidence.contains_key(path));
+}

@@ -42,6 +42,7 @@ cases:
 
 Available transforms: `shuffle-fastq` (shuffles the FASTQ records), `shuffle-lines` (shuffles the data lines, keeping the leading `#`/`@` comment lines; the file must end with a newline, otherwise the last line gets glued to the next one),
 `gzip-multimember` (content unchanged, split into several gzip members), `duplicate` (the content repeated once more).
+The reference software has to satisfy every relation itself. Before sealing, VeriPort repeats the command in `reference_run` on the transformed input and refuses a relation that fails or cannot be tried. `gzip-multimember` is for software that reads gzip: on a plain text file it hands over a compressed one.
 Relations: `same` (identical under each output's compare mode), `scaled` (the values on the lines listed in `keys` are multiplied by `factor`, the other lines unchanged).
 
 `run` is executed through `sh -c`, so redirection and pipes can be used. The evaluator saves the implementation's standard output, standard error and exit code as
