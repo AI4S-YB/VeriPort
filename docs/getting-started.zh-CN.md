@@ -203,7 +203,7 @@ veriport doctor
 ```
 ✓ pi           1.4.0  /opt/homebrew/bin/pi
 ✓ Claude Code  2.1.353 (Claude Code)  ~/.local/bin/claude
-✓ veriport     veriport 0.4.2  ~/.cargo/bin/veriport
+✓ veriport     veriport 0.5.0  ~/.cargo/bin/veriport
 ✓ plugin dir   ~/src/VeriPort
 ✓ gateway      http://127.0.0.1:3425, 70 models
     deepseek/deepseek-flash
