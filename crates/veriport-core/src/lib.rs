@@ -75,6 +75,7 @@ pub mod regress;
 pub mod report;
 pub mod retro;
 pub mod sandbox;
+pub mod science;
 pub mod setup;
 pub mod shadow;
 pub mod shim;

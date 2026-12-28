@@ -63,6 +63,7 @@ fn verdict(s: &Summary) -> Div {
                 .py_3()
                 .bg(rgb(cast::tint(color, 0.12)))
                 .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).text_color(rgb(color)).child(s.verdict.label()))
+                .child(muted(s.science_text()))
                 .children(s.worth.as_ref().map(|worth| muted(tf!("Value of rewriting: {} ({}); {}", "值不值得重写：{}。{}；{}", worth.value().label(), worth.because(), s.gate.label())))),
         )
         .children((!s.blockers.is_empty()).then(|| {
@@ -190,7 +191,7 @@ impl Dashboard {
             (false, Trust::Independent) => (GREEN, t!("Independent evaluation, signature valid", "独立评估，签名有效")),
             (false, Trust::Local) => (GRAY, t!("Local evaluation, not independent", "本地评估，不算独立")),
         };
-        let row = div().flex().gap_4().children(Layer::ALL.map(|layer| {
+        let row = div().flex().gap_4().children(Layer::REQUIRED.map(|layer| {
             let (passed, total) = outcome.tally(layer);
             let color = match (evaluation.stale, total) {
                 (true, _) | (_, 0) => GRAY,

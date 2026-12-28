@@ -1,0 +1,4 @@
+gene A1 A2 A3 B1 B2 B3 wA1 wA2 wA3 wB1 wB2 wB3
+zero 0 0 0 0 0 0 1 0.1 0.1 1 0.1 0.1
+target 40 40 40 80 80 80 1 1 1 1 1 1
+other 60 60 60 30 30 30 1 1 1 1 1 1

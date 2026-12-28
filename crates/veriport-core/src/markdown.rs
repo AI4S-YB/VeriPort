@@ -222,6 +222,7 @@ fn label(key: &str) -> String {
         "memory_ratio" => "内存上限（参考软件的倍数）",
         "require_independent" => "必须独立评估",
         "require_crosscheck" => "必须交叉检验",
+        "require_science" => "必须进行独立科学检验",
         "thickness" => "验收清单的厚度下限",
         "min_cases" => "用例数",
         "min_error_cases" => "出错用例数",

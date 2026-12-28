@@ -27,11 +27,14 @@ pub enum Layer {
     Property,
     Metamorphic,
     Holdout,
+    Science,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 5] =
+    pub const REQUIRED: [Layer; 5] =
         [Layer::Unit, Layer::Differential, Layer::Property, Layer::Metamorphic, Layer::Holdout];
+    pub const ALL: [Layer; 6] =
+        [Layer::Unit, Layer::Differential, Layer::Property, Layer::Metamorphic, Layer::Holdout, Layer::Science];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -40,6 +43,7 @@ impl Layer {
             Layer::Property => t!("property", "属性"),
             Layer::Metamorphic => t!("metamorphic", "变形"),
             Layer::Holdout => t!("holdout", "留出数据"),
+            Layer::Science => t!("scientific", "科学检验"),
         }
     }
 
@@ -50,6 +54,7 @@ impl Layer {
             Layer::Property => "property",
             Layer::Metamorphic => "metamorphic",
             Layer::Holdout => "holdout",
+            Layer::Science => "science",
         }
     }
 }
@@ -68,6 +73,8 @@ pub struct CheckResult {
     pub stage: String,
     /// 给实现 Agent 看的说明。留出数据上的检查不带任何数据内容。
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub science: Option<crate::science::Evidence>,
 }
 
 impl CheckResult {
@@ -131,7 +138,7 @@ fn stable_name(layer: Layer, name: &str) -> String {
         Layer::Unit => &[names::build, names::unit_tests],
         Layer::Differential => &[names::stage_counts],
         Layer::Property => &[names::conserved, names::deterministic],
-        Layer::Metamorphic => &[],
+        Layer::Metamorphic | Layer::Science => &[],
         Layer::Holdout => {
             for inner in [Layer::Differential, Layer::Property, Layer::Metamorphic] {
                 let zh = with(Lang::Zh, || inner.label());
@@ -802,6 +809,20 @@ pub(crate) fn veriport_trace_env() -> &'static str {
 /// 评估一个用例，把结果追加到 `results`，把一致率和性能数据记入 `tally`。
 fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, tally: &mut Tally) -> Result<()> {
     let holdout = case.is_holdout();
+    let input = runner.work.join(&case.id).join("input");
+    let withheld = checks::withheld(&runner.evidence, &runner.checks.cases, case);
+    stage_tree(&runner.evidence.join(&case.input), &input, &withheld)?;
+    let base = runner.run_case(case, "base", &input, case.threads)?;
+    // Read the full public outputs, independently of differential filters and tolerances.
+    for rule in &case.science {
+        let spec = case.outputs.iter().find(|o| o.path == rule.output).context("missing science output")?;
+        let reference = compare::read_lines(&crate::storage::check_path(&runner.evidence, &spec.oracle)?)?;
+        let actual = base.run.ok.then(|| {
+            let path = crate::storage::check_path(&base.out, &rule.output).ok()?;
+            compare::read_lines(&path).ok()
+        }).flatten();
+        results.push(rule.result(case, &reference, actual.as_deref()));
+    }
     let mut push = |layer: Layer, name: String, passed: bool, matched: u64, total: u64, stage: String, detail: String| {
         let (layer, name) = if holdout {
             // 留出层：按数据归类，名字里保留检查的种类；不带任何数据内容。
@@ -821,14 +842,9 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
             total,
             stage,
             detail,
+            science: None,
         });
     };
-
-    let input = runner.work.join(&case.id).join("input");
-    // 输入目录里可能夹着参考结果（以前封存的留出用例有这样放的），不能一起交出去。
-    let withheld = checks::withheld(&runner.evidence, &runner.checks.cases, case);
-    stage_tree(&runner.evidence.join(&case.input), &input, &withheld)?;
-    let base = runner.run_case(case, "base", &input, case.threads)?;
 
     // 差分：每个输出与参考结果比较。
     for (index, spec) in case.outputs.iter().enumerate() {
@@ -1123,6 +1139,7 @@ fn evaluate(runner: &Runner, options: &EvalOptions) -> Result<EvalOutcome> {
         case: String::new(),
         milestone: String::new(),
         layer: Layer::Unit,
+        science: None,
         name: name.to_string(),
         passed,
         matched: 0,
@@ -1185,6 +1202,7 @@ mod tests {
             case: "c1".to_string(),
             milestone: String::new(),
             layer: if holdout { Layer::Holdout } else { layer },
+            science: None,
             name: if holdout { names::holdout(layer, &name()) } else { name() },
             passed: false,
             matched: 0,

@@ -349,7 +349,7 @@ fn summary(s: &Summary) -> Value {
             (false, Trust::Independent) => ("green", t!("Independent evaluation, signature valid", "独立评估，签名有效")),
             (false, Trust::Local) => ("gray", t!("Local evaluation, not independent", "本地评估，不算独立")),
         };
-        let rows: Vec<Value> = Layer::ALL
+        let rows: Vec<Value> = Layer::REQUIRED
             .into_iter()
             .map(|layer| {
                 let (passed, total) = evaluation.outcome.tally(layer);
@@ -446,9 +446,10 @@ fn summary(s: &Summary) -> Value {
         None => t!("Contract not approved yet", "契约尚未批准").to_string(),
     };
     json!({
-        "title": format!("{} → Rust", s.short_reference()),
+        "title": format!("{} → {}", s.short_reference(), s.target),
         "request": s.request,
         "verdict": s.verdict.label(),
+        "science": s.science_text(),
         "color": verdict,
         "worth": s.worth.as_ref().map(|worth| tf!("Value of rewriting: {} ({}); {}", "值不值得重写：{}。{}；{}", worth.value().label(), worth.because(), s.gate.label())),
         "tiles": tiles,
@@ -522,7 +523,7 @@ fn event(index: usize, event: &Event, previous: Option<&EvalBrief>) -> Value {
     let eval = event.eval.as_ref().map(|brief| {
         let layers: Vec<Value> = Layer::ALL
             .into_iter()
-            .zip(&brief.layers)
+            .zip(brief.layers.iter().chain(std::iter::repeat(&(0, 0))))
             .map(|(layer, (passed, total))| {
                 let text = if *total == 0 { tf!("{}: no checks", "{} 无检查", layer.label()) } else { format!("{} {passed} / {total}", layer.label()) };
                 json!({"text": text, "color": tally(*passed, *total)})

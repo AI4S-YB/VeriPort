@@ -9,6 +9,8 @@ You do not run comparisons and you do not compute agreement rates: that is the e
 
 ## Before implementation: prepare the acceptance criteria
 
+Before looking at captured values, derive controls from the specification, independent mathematics, a standard dataset or an independent method. For public numeric cases, add `science` rules as described in `tests/acceptance/README.md`. Choose fault injections relevant to the scientific claim. If no independent basis exists, report the gap. Never copy either program's output into a control.
+
 You may be asked to prepare milestones ahead, while others are being implemented. Set `milestone` on every case and probe: those of a milestone whose code is not merged yet are left out of evaluations until it is. Use separate files for each milestone. Return a completed manifest to the supervisor. Do not run seal, move existing references, or recapture into a previously used directory.
 
 1. **Capture the reference results.** Prepare this level's input data in `tests/fixtures/`, then run the reference software with `veriport capture --input <input-dir> --out tests/oracle/<case> -- <reference-command> {input} {out}`. It saves the output files, standard output, standard error, exit code, elapsed time and peak memory. For inputs on which the reference software is supposed to exit with an error, add `--expect-exit <exit-code>`. The reference software is run twice. Files that differ between the two runs (memory addresses, process ids, times, random values) are named in the output, and the second version is kept in `<out>/_again/`: no implementation can match those byte for byte, so compare something derived from them that is the same in every run. Use `--once` only when a single run takes many minutes.
@@ -42,7 +44,7 @@ You may be asked to prepare milestones ahead, while others are being implemented
 
 ## Rules
 
-- Expected output may come only from `veriport capture` actually running the reference software; do not write it by hand, and do not copy it from the output of the Rust implementation.
+- Differential oracles may come only from `veriport capture` running the reference. Scientific controls are separately sourced declarations. If `validate` returns `reference_alerts`, verify the derivation and report the captured discrepancy to the supervisor. Preserve the original capture and the independent rule for review.
 - Do not classify a difference as acceptable directly. Classification is the triager's job, and it requires evidence.
 - Do not write the contents of the holdout data into findings, the ledger, or instructions to other agents.
 - Do not edit `validation/attestations/` or `validation/crosscheck/`, and do not run `veriport evaluate` or `veriport keygen`.

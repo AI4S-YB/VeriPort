@@ -1,0 +1,14 @@
+cases:
+  - id: weighted-contrast
+    milestone: M1
+    input: tests/fixtures/contrast
+    run: "Rscript --vanilla {bin} 1.52.0 {input} {out}"
+    outputs:
+      - { path: se.txt, oracle: tests/oracle/contrast/se.txt, compare: numeric, tolerance: 0.00001 }
+    science:
+      - id: wald-se
+        output: se.txt
+        source: "Negative binomial GLM, two independent groups. sqrt(((1/40 + 0.1) + (1/80 + 0.1))/3)/ln(2). Removing an unrelated zero row preserves this SE."
+        expected: ["with_zero 0.40592492449911305", "without_zero 0.40592492449911305"]
+        tolerance: 0.00001
+        mutations: [negate, offset-one, scale-1000]

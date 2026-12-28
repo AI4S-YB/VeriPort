@@ -113,6 +113,7 @@ impl Evaluation {
 pub struct Summary {
     pub request: String,
     pub reference: String,
+    pub target: String,
     pub verdict: Verdict,
     /// 阻碍“满足契约”的全部原因。
     pub blockers: Vec<String>,
@@ -155,6 +156,13 @@ pub struct Summary {
 }
 
 impl Summary {
+    pub fn science_text(&self) -> String {
+        let results = self.evaluation.as_ref()
+            .filter(|e| !e.stale && self.check.intact() && self.check.unsealed.is_empty())
+            .map_or(&[][..], |e| e.outcome.results.as_slice());
+        crate::science::summary(results)
+    }
+
     /// 某一类别下计入报告的发现（已按严重程度排序）。
     pub fn in_class(&self, class: Class) -> Vec<&Finding> {
         self.findings.iter().filter(|f| f.class == class).collect()
@@ -359,6 +367,9 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
 
     let crosscheck = crosscheck::current(project, &current, &contract_hash);
     let mut blockers = Vec::new();
+    if acceptance.require_science && manifest.cases.iter().all(|case| case.science.is_empty()) {
+        blockers.push(t!("The contract requires an independent scientific check", "契约要求至少一项独立科学检验").into());
+    }
     let worth = worth::load(project)?;
     let gate = worth::gate(project)?;
     match (&gate, &worth) {
@@ -498,12 +509,29 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
             if !outcome.build_ok {
                 blockers.push(t!("The build failed", "构建失败").to_string());
             }
-            let failed = evaluation.judged.failed.len();
+            let declared = manifest.cases.iter().flat_map(|case| {
+                case.science.iter().map(move |rule| (case.id.as_str(), rule.name()))
+            }).collect::<std::collections::BTreeSet<_>>();
+            let measured = outcome.results.iter()
+                .filter(|r| r.layer == Layer::Science && r.science.is_some())
+                .map(|r| (r.case.as_str(), r.name.clone())).collect::<std::collections::BTreeSet<_>>();
+            if declared != measured {
+                blockers.push(t!("Scientific evidence missing. Evaluate again", "科学检验证据不完整，请重新评估").into());
+            }
+            let failed = evaluation.judged.failed.iter().filter(|r| r.layer != Layer::Science).count();
+            let scientific = if acceptance.require_science {
+                outcome.results.iter().filter(|r| r.layer == Layer::Science && !r.passed).count()
+            } else {
+                evaluation.judged.failed.len() - failed
+            };
+            if scientific > 0 {
+                blockers.push(tf!("Candidate failed {scientific} scientific checks", "移植版有 {scientific} 项科学检验未通过"));
+            }
             if failed > 0 {
                 blockers.push(tf!("Checks failed in the five-layer validation: {failed}", "五层验证有 {failed} 项检查未通过"));
             }
             if outcome.build_ok {
-                let empty: Vec<&str> = Layer::ALL
+                let empty: Vec<&str> = Layer::REQUIRED
                     .into_iter()
                     .filter(|layer| outcome.tally(*layer).1 == 0)
                     .map(Layer::label)
@@ -588,6 +616,10 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     Ok(Summary {
         request: contract.request,
         reference,
+        target: match contract.target_label {
+            s if s.is_empty() || s.eq_ignore_ascii_case("rust") => "Rust".into(),
+            other => other,
+        },
         verdict,
         blockers,
         check,
@@ -649,6 +681,7 @@ pub fn layer_note(layer: Layer) -> &'static str {
             "输入做特定变换后，输出是否按预期变化"
         ),
         Layer::Holdout => t!("Does it generalize to data not seen during development?", "能否泛化到开发过程中没见过的数据"),
+        Layer::Science => t!("Does it match independently specified controls?", "是否符合独立标准"),
     }
 }
 
@@ -692,7 +725,7 @@ pub fn render(summary: &Summary) -> String {
     let mut out = String::new();
     let s = summary;
     // 向 String 写入不会失败，统一忽略返回值。
-    let _ = writeln!(out, "{}", tf!("# Acceptance report: {} → Rust\n", "# 验收报告：{} → Rust\n", s.reference));
+    let _ = writeln!(out, "{}", tf!("# Acceptance report: {} → {}\n", "# 验收报告：{} → {}\n", s.reference, s.target));
     if !s.request.is_empty() {
         let _ = writeln!(out, "> {}\n", s.request);
     if let Some(worth) = &s.worth {
@@ -769,12 +802,30 @@ pub fn render(summary: &Summary) -> String {
     }
     }
     let _ = writeln!(out, "{}", tf!("**Verdict: {}**\n", "**结论：{}**\n", s.verdict.label()));
+    let _ = writeln!(out, "**{}**\n", s.science_text());
+    if let Some(evaluation) = s.evaluation.as_ref().filter(|e| !e.stale && s.check.intact() && s.check.unsealed.is_empty()) {
+        let (matched, total) = evaluation.outcome.tally(Layer::Differential);
+        let _ = writeln!(out, "{}\n", tf!("Development differential checks passed {matched}/{total}", "开发集差分检查通过 {matched}/{total}"));
+        for r in &evaluation.outcome.results {
+            if let Some(evidence) = &r.science {
+                let status = |ok| if ok { t!("pass", "通过") } else { t!("fail", "未通过") };
+                let reference = status(evidence.reference_passed);
+                let candidate = status(r.passed);
+                let source = evidence.source.replace(['\r','\n'], " ");
+                let _ = writeln!(out, "- `{} / {}` · {} · {}\n",r.case,r.name,
+                    tf!("reference {reference}, candidate {candidate}", "参考软件{reference}，移植版{candidate}"), source);
+                if !r.detail.is_empty() {
+                    let _ = writeln!(out, "  {}\n", r.detail);
+                }
+            }
+        }
+    }
     let _ = writeln!(
         out,
         "{}",
         tf!(
-            "This verdict answers one question only: whether the Rust implementation agrees with the reference software. Whether the reference software itself is right, and whether anything should be changed next, is covered by the sections \"Issues in the reference software itself\" and \"Advice after reproduction\" below, and is for the researcher to decide. {}\n",
-            "这个结论只回答一件事：Rust 实现是否与参考软件一致。参考软件自身对不对、下一步改不改，见后面的“参考软件自身的问题”和“复现之后的建议”两节，由研究者决定。{}\n",
+            "Agreement with the reference measures fidelity. Scientific checks cover only the declared controls. Review any reference failures and the cited sources before accepting a correction. {}\n",
+            "差分检查衡量移植一致性。科学检验仅覆盖已声明的对照。参考软件未通过时，请核实独立依据并由研究者裁决是否修正。{}\n",
             match s.reference_issues_pending() {
                 0 => String::new(),
                 pending => tf!(
@@ -1003,7 +1054,7 @@ pub fn render(summary: &Summary) -> String {
                 "{}",
                 t!("| Layer | Passed / checks | Question answered |\n|---|---|---|", "| 层次 | 通过 / 检查项 | 回答的问题 |\n|---|---|---|")
             );
-            for layer in Layer::ALL {
+            for layer in Layer::REQUIRED {
                 let (passed, total) = outcome.tally(layer);
                 let _ = writeln!(out, "| {} | {passed} / {total} | {} |", layer.label(), layer_note(layer));
             }

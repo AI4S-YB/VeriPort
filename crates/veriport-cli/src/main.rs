@@ -739,8 +739,9 @@ fn print_worth(project: &Project) -> Result<Gate> {
 }
 
 fn print_summary(summary: &Summary) {
-    println!("{} → Rust", summary.reference);
+    println!("{} → {}", summary.reference, summary.target);
     println!("{}", tf!("Verdict: {}", "结论：{}", summary.verdict.label()));
+    println!("{}",summary.science_text());
     println!();
     if let Some(worth) = &summary.worth {
         println!("{}", tf!("Value of rewriting                {}: {}; {}", "重写的价值      {}：{}；{}", worth.value().label(), worth.because(), summary.gate.label()));
@@ -787,7 +788,7 @@ fn print_summary(summary: &Summary) {
         None => println!("{}", t!("Five-layer validation  no evaluation results yet", "五层验证  还没有评估结果")),
         Some(evaluation) => {
             println!("{}", tf!("Five-layer validation  {}{}", "五层验证  {}{}", evaluation.kind(), if evaluation.stale { t!(" (stale)", "（已过期）") } else { "" }));
-            for layer in Layer::ALL {
+            for layer in Layer::REQUIRED {
                 let (passed, total) = evaluation.outcome.tally(layer);
                 println!("{}", tf!("  {:<13} {passed} / {total}", "  {:<10} {passed} / {total}", layer.label()));
             }
@@ -828,7 +829,15 @@ fn print_judged(project: &Project, outcome: &EvalOutcome) -> Result<()> {
 }
 
 fn print_outcome(outcome: &EvalOutcome, judged: &Judged) {
-    for layer in Layer::ALL {
+    println!("{}",veriport_core::science::summary(&outcome.results));
+    for result in &outcome.results {
+        if let Some(e) = &result.science {
+            if !e.reference_passed || !result.passed {
+                println!("  {} · {} · {} · {}",result.case,result.name,result.detail,e.source);
+            }
+        }
+    }
+    for layer in Layer::REQUIRED {
         let (passed, total) = outcome.tally(layer);
         println!("{}", tf!("  {:<13} {passed} / {total}", "  {:<10} {passed} / {total}", layer.label()));
     }
@@ -1819,7 +1828,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let selected=validation::declarations(&project,milestone.as_deref())?;
             let audit=validation::inspect(&project,&selected)?;
             println!("{}",serde_json::to_string_pretty(&audit)?);
-            return Ok(if audit.conflicts.is_empty(){ExitCode::SUCCESS}else{ExitCode::FAILURE});
+            return Ok(if audit.conflicts.is_empty() && audit.reference_alerts.is_empty(){ExitCode::SUCCESS}else{ExitCode::FAILURE});
         }
         Command::Prepare { milestone, files } => {
             let n = veriport_core::evidence::prepare(&project, &milestone, &files)?;
@@ -1840,6 +1849,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("  {rel}");
             }
             for msg in &survey.relations.unverified {println!("{}",tf!("Reference not verified: {msg}","参考关系未验证：{msg}"));}
+            for msg in &survey.relations.reference_alerts {println!("{}",tf!("Reference failed scientific check: {msg}","参考软件未通过科学检验：{msg}"));}
             if !survey.once.is_empty() {
                 println!("{}", tf!(
                     "note: the reference software ran only once for these cases, so it is not known whether it reproduces its own output: {}",
@@ -1881,6 +1891,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             events::record(&project, "report", tf!("Report: {}", "报告：{}", summary.verdict.label()), summary.blockers.join(t!("; ", "；")));
             println!("{}", t!("Wrote validation/REPORT.md", "已生成 validation/REPORT.md"));
             println!("{}", tf!("Verdict: {}", "结论：{}", summary.verdict.label()));
+            println!("{}",summary.science_text());
             for blocker in &summary.blockers {
                 println!("  - {blocker}");
             }

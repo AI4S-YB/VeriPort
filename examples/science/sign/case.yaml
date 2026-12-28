@@ -1,0 +1,14 @@
+cases:
+  - id: direction
+    milestone: M1
+    input: tests/fixtures/direction
+    run: "{bin} {input} {out}"
+    outputs:
+      - { path: delta.txt, oracle: tests/oracle/direction/delta.txt }
+    properties: [deterministic]
+    science:
+      - id: treatment-effect
+        output: delta.txt
+        source: "Study definition, treated minus control. 5-2=3, 2-9=-7, 4-4=0."
+        expected: ["up 3", "down -7", "flat 0"]
+        mutations: [negate, offset-one, scale-1000]

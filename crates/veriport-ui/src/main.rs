@@ -550,8 +550,9 @@ fn trend(evals: &[&Event]) -> Div {
     for event in shown {
         let Some(brief) = &event.eval else { continue };
         let mut column = div().flex_none().flex().flex_col().items_center().gap_1();
-        for (passed, total) in &brief.layers {
-            column = column.child(cell().bg(rgb(layer_color(*passed, *total))));
+        for index in 0..Layer::ALL.len() {
+            let (passed, total) = brief.layers.get(index).copied().unwrap_or_default();
+            column = column.child(cell().bg(rgb(layer_color(passed, total))));
         }
         let (mark, color) = if brief.independent { (t!("I", "独"), GREEN) } else { (t!("L", "本"), MUTED) };
         columns = columns.child(column.child(div().h(px(18.)).text_xs().text_color(rgb(color)).child(mark)));
@@ -884,7 +885,7 @@ impl Dashboard {
                 .items_start()
                 .justify_between()
                 .gap_4()
-                .child(title(format!("{} → Rust", s.short_reference()), s.request.clone()).flex_1())
+                .child(title(format!("{} → {}", s.short_reference(), s.target), s.request.clone()).flex_1())
                 .child(div().flex_none().flex().items_center().gap_3().child(muted(tf!("Updated {}", "{} 更新", self.refreshed_at))).child(recheck)),
         );
         if self.tab == Tab::Timeline {
