@@ -20,7 +20,7 @@ use veriport_core::report::{self, status_label, Summary, Verdict};
 use veriport_core::worth::{self, Gate};
 use veriport_core::lang::Lang;
 use veriport_core::{t, tf};
-use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, effort, launch, lock, owners, refissue, retro, shadow, steady, template, tidy, Project};
+use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, effort, inquiry, launch, lock, owners, refissue, retro, shadow, steady, template, tidy, Project};
 
 #[derive(Parser)]
 #[command(name = "veriport", version, about = "Verifiably rewrite existing scientific software in Rust")]
@@ -278,6 +278,13 @@ enum Command {
         by: String,
         #[arg(long, default_value = "")]
         note: String,
+    },
+    /// Ask about a decision before making it: a read-only agent looks into the files and answers. Without a question, show what was asked. Only the researcher may run this
+    Ask {
+        /// Id, e.g. F0001, Q5, R0001, A0002, W
+        id: String,
+        /// The question, in your own words
+        question: Option<String>,
     },
     /// Issues in the reference software itself: suspected bugs reproduced as they are, hard-coded assumptions (recorded only; the decision is left to the researcher)
     Issue {
@@ -1139,9 +1146,13 @@ fn guard_hook() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     // 输入无法解析时无从判断是否在 veriport 项目内，放行，由哈希锁兜底。
-    let Ok(input) = serde_json::from_str::<HookInput>(&raw) else {
+    let Ok(mut input) = serde_json::from_str::<HookInput>(&raw) else {
         return ExitCode::SUCCESS;
     };
+    // 回答追问的会话整个就是一个只读角色。Claude Code 的 hook 不说主会话是谁，从环境里认。
+    if std::env::var("VERIPORT_ROLE").is_ok_and(|role| role == guard::INQUIRER) {
+        input.agent_type = Some(guard::INQUIRER.to_string());
+    }
     let mut report = guard::inspect_hook(&input);
     let project = report.root.clone().map(|root| Project { root });
     let arg = |key: &str| input.tool_input.get(key).and_then(|v| v.as_str()).unwrap_or("");
@@ -1531,6 +1542,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Decide { id, decision, by, note } => {
             let (title, ruling) = decide::record(&project, &events::current_actor(&project), &id, &decision, &by, &note)?;
             println!("{}", tf!("Recorded: {id} ({title}) → {}, decided by {}", "已记录：{id}（{title}）→ {}，决定人 {}", ruling.decision, ruling.by));
+        }
+        Command::Ask { id, question } => {
+            if let Some(question) = question {
+                let root = project.root.canonicalize().unwrap_or_else(|_| project.root.clone());
+                // 从哪个工作目录启动过运行，就用那里的模型设置。
+                let workdir = root.ancestors().skip(1).find(|dir| dir.join(launch::RUNS_DIR).is_dir()).or(root.parent()).unwrap_or(&root).to_path_buf();
+                let config = launch::load_config(&workdir);
+                eprintln!("{}", tf!("Asking {}; this can take a few minutes…", "正在问 {}，可能要几分钟…", if config.model.is_empty() { launch::agent_label(&config.agent) } else { &config.model }));
+                let turn = inquiry::ask(&project, &workdir, &config, &launch::detect(&config.gateway), &id, &question)?;
+                println!("{}", turn.answer);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let asked = inquiry::of(&project, &id);
+            if asked.turns.is_empty() {
+                println!("{}", tf!("Nothing was asked about {id} yet: veriport ask {id} \"<question>\"", "还没有追问过 {id}：veriport ask {id} \"<问题>\""));
+            }
+            for turn in &asked.turns {
+                let answer = [&turn.answer, &turn.problem].into_iter().find(|text| !text.is_empty()).map_or(t!("(still looking)", "（还在查）"), String::as_str);
+                println!("{} · {}\n{answer}\n", turn.question, turn.at);
+            }
         }
         Command::Issue { command } => match command {
             IssueCommand::New { title, kind, evidence, impact, affects_results, handling, related } => {

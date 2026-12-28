@@ -39,6 +39,7 @@ fn private(rel: &str) -> bool {
         || rel.starts_with(".git/")
         || rel.starts_with("validation/attestations/")
         || rel.starts_with("validation/crosscheck/")
+        || rel.starts_with(crate::inquiry::DIR)
         || (rel.starts_with("validation/findings/") && name.starts_with('F'))
         || rel.starts_with("tests/regression/xc-")
         || matches!(rel, "validation/REPORT.md" | "veriport/events.jsonl" | "veriport/.actor" | crate::branches::FILE | crate::effort::FILE | MARK)

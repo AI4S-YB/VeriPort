@@ -37,7 +37,7 @@ Download the macOS archive, unpack it and double-click `VeriPort.app`. The first
 
    ![Terminal](terminal.png)
 
-5. **Decisions** shows items that need your attention. Enter your name, choose an option and click **Record**. If you chose to approve the contract yourself, it appears here too. Before approving, click **Read and edit** to read the contract and the specs on the **Documents** page and change them as you like. Open **Live terminal** and tell Claude Code to continue. If the run ended, click **Continue the port** to prepare the next run.
+5. **Decisions** shows items that need your attention. Enter your name, choose an option and click **Record**. If the options are not enough to go on, click **Ask why** first: an agent that can only read looks into the files and answers, and **Have the agents find out** passes on what only running something can settle. If you chose to approve the contract yourself, it appears here too. Before approving, click **Read and edit** to read the contract and the specs on the **Documents** page and change them as you like. Open **Live terminal** and tell Claude Code to continue. If the run ended, click **Continue the port** to prepare the next run.
 
    ![Decisions](decide.png)
 

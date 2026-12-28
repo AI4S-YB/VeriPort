@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use gpui::{list, AnyElement, ClipboardItem, Focusable, FontStyle, HighlightStyle, ListAlignment, ListOffset, ListState, PromptLevel, SharedString, StyledText};
+use gpui::{list, ClipboardItem, Focusable, FontStyle, HighlightStyle, ListAlignment, ListOffset, ListState, PromptLevel, SharedString, StyledText};
 use veriport_core::documents::{self as core, Access, Doc, Page, Saved};
 use veriport_core::markdown::{Block, Span};
 
@@ -155,10 +155,11 @@ fn table(head: &[Vec<Span>], rows: &[Vec<Vec<Span>>]) -> Div {
         .children(rows.iter().enumerate().map(|(index, cells)| row(cells, index == 0 && !header)))
 }
 
-fn block(block: &Block, first: bool) -> AnyElement {
+/// 一块排好版的内容；“决定”页的回答也用它。
+pub fn prose(block: &Block, first: bool) -> Div {
     let indent = |depth: usize| px(depth.saturating_sub(1) as f32 * 20.);
     let body = div().w_full().max_w(px(MEASURE)).text_size(px(13.5)).line_height(gpui::relative(1.7));
-    let body = match block {
+    match block {
         Block::Heading { level, spans } => {
             let size = match level {
                 1 => 20.,
@@ -189,8 +190,7 @@ fn block(block: &Block, first: bool) -> AnyElement {
         }
         Block::Table { head, rows } => body.child(table(head, rows)),
         Block::Rule => body.py_3().child(div().h(px(1.)).bg(rgb(BORDER))),
-    };
-    div().w_full().px(px(20.)).child(body).into_any_element()
+    }
 }
 
 impl Dashboard {
@@ -308,7 +308,7 @@ impl Dashboard {
     }
 
     /// 把一句话放到 Agent 会读到的地方：正在运行的监督者的输入框、Claude Code 的终端，或者新的一次运行。发出去仍由用户点。
-    fn pass(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub fn pass(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some((id, pi)) = self.live_run().map(|run| (run.id.clone(), run.config.agent == "pi")) else {
             self.go_on(text, cx);
             return;
@@ -576,7 +576,7 @@ impl Dashboard {
                     .flex_col()
                     .border_t_1()
                     .border_color(rgb(BORDER))
-                    .child(list(library.list.clone(), move |index, _, _| blocks.get(index).map_or_else(|| div().into_any_element(), |one| block(one, index == 0))).flex_1().w_full().py_2())
+                    .child(list(library.list.clone(), move |index, _, _| blocks.get(index).map_or_else(|| div().into_any_element(), |one| div().w_full().px(px(20.)).child(prose(one, index == 0)).into_any_element())).flex_1().w_full().py_2())
             }
             (None, Some(open)) => div().flex_1().min_h_0().pl(px(20.)).pt_2().border_t_1().border_color(rgb(BORDER)).child(open.source.clone()),
         };

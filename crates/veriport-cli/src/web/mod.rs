@@ -342,6 +342,7 @@ impl Site {
             "/api/clean" => said = json!(shared.clean(text("dir"), text("run"))?),
             "/api/say" => shared.say(text("run"), text("text"))?,
             "/api/decide" => said = json!(shared.record(text("dir"), text("id"), text("decision"), text("by"), text("note"))?),
+            "/api/ask" => shared.ask(text("dir"), text("id"), text("question"))?,
             "/api/document" => {
                 let saved = match shared.save_document(text("dir"), text("rel"), text("version"), text("text"))? {
                     Saved::Done => "done",

@@ -3,8 +3,12 @@
 //! 每个决定分两步：先选，再点“记录”。写哪个名字由研究者自己填，不替他猜。
 //! 这里没有能从命令行触发的入口：Agent 不能借启动界面来做决定。
 
+use std::collections::BTreeMap;
+
 use gpui::SharedString;
 use veriport_core::decide::{self as core, Draft, Item};
+use veriport_core::inquiry::{self, Inquiry};
+use veriport_core::markdown::Block;
 use veriport_core::rulings::Kind;
 
 use crate::*;
@@ -27,6 +31,13 @@ pub struct Desk {
     name: Entity<TextInput>,
     answer: Entity<TextInput>,
     note: Entity<TextInput>,
+    /// 追问过什么（按编号），连同排好版的回答。
+    asked: BTreeMap<String, (Inquiry, Vec<Vec<Block>>)>,
+    /// 正在给哪一件事写问题。
+    asking: Option<String>,
+    question: Entity<TextInput>,
+    /// 问题没能提出去的原因，和是哪一件事。
+    refused: Option<(String, String)>,
     /// 展开了原文的记录，和它的内容。
     reading: Option<(String, SharedString)>,
     /// 上一次点“记录”或“批准”的结果。
@@ -41,12 +52,24 @@ impl Desk {
         for input in [&name, &answer, &note] {
             cx.subscribe(input, |_, _, _, cx| cx.notify()).detach();
         }
-        Self { items: Vec::new(), draft: None, drafting: false, problem: String::new(), pick: None, name, answer, note, reading: None, outcome: None }
+        let question = cx.new(|cx| TextInput::new("", false, || t!("What do you need to know before you can decide?", "要弄清什么，才好决定？"), cx));
+        cx.subscribe(&question, |this, input, event, cx| match event {
+            InputEvent::Submitted => {
+                let text = input.read(cx).text().to_string();
+                if let Some(id) = this.desk.asking.clone() {
+                    this.ask(&id, &text, cx);
+                }
+            }
+            InputEvent::Edited => cx.notify(),
+        })
+        .detach();
+        Self { items: Vec::new(), draft: None, drafting: false, problem: String::new(), pick: None, name, answer, note, asked: BTreeMap::new(), asking: None, question, refused: None, reading: None, outcome: None }
     }
 
     /// 换了项目：没做完的选择不带过去。
     pub fn clear(&mut self) {
         (self.pick, self.reading, self.outcome) = (None, None, None);
+        (self.asking, self.refused) = (None, None);
     }
 
     /// 还有几件事等着决定。
@@ -68,6 +91,16 @@ impl Dashboard {
         match core::items(&project) {
             Ok(items) => self.desk.items = items,
             Err(error) => self.desk.problem = format!("{error:#}"),
+        }
+        let mut before = std::mem::take(&mut self.desk.asked);
+        for item in &self.desk.items {
+            let now = inquiry::of(&project, &item.id);
+            // 回答没有变就不重新排版。
+            let laid_out = match before.remove(&item.id) {
+                Some((old, laid_out)) if old == now => laid_out,
+                _ => now.turns.iter().map(|turn| turn.blocks()).collect(),
+            };
+            self.desk.asked.insert(item.id.clone(), (now, laid_out));
         }
         // 草案写到一半时文件可能暂时读不懂，等它写完。
         self.desk.draft = core::draft(&project).unwrap_or_default();
@@ -118,6 +151,122 @@ impl Dashboard {
         self.desk.pick = Some(Pick { id: id.to_string(), choice: choice.to_string() });
         self.desk.outcome = None;
         cx.notify();
+    }
+
+    fn start_asking(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.desk.asking.as_deref() != Some(id) {
+            self.desk.question.update(cx, |input, cx| input.set_text("", cx));
+            self.desk.asking = Some(id.to_string());
+            self.desk.refused = None;
+        }
+        cx.notify();
+    }
+
+    /// 把问题交给只读的 Agent。要几分钟，放在后台；进展和回答从记录里读。
+    fn ask(&mut self, id: &str, question: &str, cx: &mut Context<Self>) {
+        let problem = inquiry::problem(&self.config, self.detection.as_ref());
+        let busy = self.desk.asked.get(id).is_some_and(|(asked, _)| asked.busy);
+        if question.trim().is_empty() || busy || !problem.is_empty() {
+            return;
+        }
+        let (Ok(project), Some(detection)) = (Project::discover(&self.dir), self.detection.clone()) else { return };
+        self.start_asking(id, cx);
+        self.desk.question.update(cx, |input, cx| input.set_text("", cx));
+        self.desk.refused = None;
+        let before = inquiry::of(&project, id).turns.len();
+        // 还没有写进记录之前先显示出来，不会以为没点上。
+        if let Some((asked, laid_out)) = self.desk.asked.get_mut(id) {
+            asked.turns.push(inquiry::Turn { question: question.trim().to_string(), ..Default::default() });
+            asked.busy = true;
+            laid_out.push(Vec::new());
+        }
+        let (workdir, config, id, question) = (self.workdir.clone(), self.config.clone(), id.to_string(), question.to_string());
+        cx.spawn(async move |this, cx| {
+            let (at, about, root) = (id.clone(), project.clone(), project.root.clone());
+            let done = cx.background_executor().spawn(async move { inquiry::ask(&project, &workdir, &config, &detection, &id, &question) }).await;
+            let _ = this.update(cx, |this, cx| {
+                // 记进问答里的失败会显示在那里；没能记下的在这里说。
+                if let Some(error) = done.err().filter(|_| this.dir == root && inquiry::of(&about, &at).turns.len() == before) {
+                    this.desk.refused = Some((at, format!("{error:#}")));
+                }
+                this.read_decisions();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 一问一答。
+    fn turn(&self, id: &str, index: usize, last: bool, busy: bool, turn: &inquiry::Turn, blocks: &[Block], cx: &mut Context<Self>) -> Div {
+        let looked = (turn.looked > 0).then(|| tf!("looked at {} places", "查了 {} 处", turn.looked)).unwrap_or_default();
+        let about = [turn.model.as_str(), turn.at.as_str(), looked.as_str()].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" · ");
+        let (id, question) = (id.to_string(), turn.question.clone());
+        let foot = if last && busy {
+            let text = if turn.looking.is_empty() { t!("Looking into it; this can take a few minutes…", "正在查，可能要几分钟…").to_string() } else { tf!("Looking into it: {}", "正在查：{}", turn.looking) };
+            one_line(div()).text_color(rgb(MUTED)).text_xs().child(text)
+        } else {
+            div().flex().items_center().gap_3().child(muted(about).flex_1().min_w_0()).children(last.then(|| {
+                pill(SharedString::from(format!("pass-{id}")), t!("Have the agents find out", "让 Agent 去查"), false).on_click(cx.listener(move |this, _, _, cx| this.pass(&inquiry::pass_on(&id, &question), cx)))
+            }))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(index > 0, |this| this.pt_3().border_t_1().border_color(rgb(BORDER)))
+            .child(div().flex().items_start().gap_2().child(cast::avatar("researcher", 22.)).child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(turn.question.clone())))
+            .children((!blocks.is_empty()).then(|| div().flex().flex_col().children(blocks.iter().enumerate().map(|(at, block)| documents::prose(block, at == 0)))))
+            .children((!turn.problem.is_empty()).then(|| note(tf!("Not answered: {}", "没有答成：{}", turn.problem), AMBER)))
+            .child(foot)
+    }
+
+    /// 先问清楚，再选：问答排在选项前面。
+    fn inquiry_area(&self, item: &Item, cx: &mut Context<Self>) -> Option<Div> {
+        let open = self.desk.asking.as_deref() == Some(item.id.as_str());
+        let asked = self.desk.asked.get(&item.id);
+        let count = asked.map_or(0, |(asked, _)| asked.turns.len());
+        if !open && count == 0 {
+            return None;
+        }
+        let busy = asked.is_some_and(|(asked, _)| asked.busy);
+        let turns: Vec<Div> = asked.into_iter().flat_map(|(asked, laid_out)| asked.turns.iter().zip(laid_out).enumerate()).map(|(index, (turn, blocks))| self.turn(&item.id, index, index + 1 == count, busy, turn, blocks, cx)).collect();
+        let problem = inquiry::problem(&self.config, self.detection.as_ref());
+        let write = (!busy).then(|| {
+            if !open {
+                let id = item.id.clone();
+                return div().flex().child(pill(SharedString::from(format!("ask-more-{id}")), t!("Ask further", "接着问"), false).on_click(cx.listener(move |this, _, _, cx| this.start_asking(&id, cx))));
+            }
+            let ready = problem.is_empty() && !self.desk.question.read(cx).text().trim().is_empty();
+            let id = item.id.clone();
+            let suggestions = (count == 0 && problem.is_empty()).then(|| {
+                div().flex().flex_wrap().gap_2().children(inquiry::suggestions(item.kind).into_iter().enumerate().map(|(index, text)| {
+                    let id = item.id.clone();
+                    pill(("suggestion", index), text, false).on_click(cx.listener(move |this, _, _, cx| this.ask(&id, text, cx)))
+                }))
+            });
+            let refused = self.desk.refused.as_ref().filter(|(about, _)| *about == item.id).map(|(_, why)| tf!("Not answered: {why}", "没有答成：{why}"));
+            let hint = match (problem.is_empty(), refused) {
+                (false, _) => note(problem.clone(), AMBER),
+                (_, Some(refused)) => note(refused, AMBER),
+                _ => muted(t!("Answered by an agent that only reads the files. It is a model's view, not a decision.", "由只读文件的 Agent 回答，是模型的看法，不算决定。")),
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(suggestions)
+                .child(
+                    div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(self.desk.question.clone())).child(primary("ask", t!("Ask", "提问"), ready).when(ready, |this| {
+                        this.on_click(cx.listener(move |this, _, _, cx| {
+                            let text = this.desk.question.read(cx).text().to_string();
+                            this.ask(&id, &text, cx);
+                        }))
+                    })),
+                )
+                .child(hint)
+        });
+        Some(div().flex().flex_col().gap_3().p_3().rounded(px(8.)).bg(rgb(BG)).children(turns).children(write))
     }
 
     /// 再启动一次，让它按记下的决定接着做：只把那句话填好（`more` 是还要说的），启动仍由用户点。
@@ -232,10 +381,15 @@ impl Dashboard {
                     .gap_3()
                     .child(badge(item.id.clone(), AMBER).mt(px(2.)))
                     .child(div().flex_1().min_w_0().child(heading(item.title.clone())).child(muted(item.kind_label())))
+                    .children((self.desk.asking.as_ref() != Some(&item.id) && self.desk.asked.get(&item.id).is_none_or(|(asked, _)| asked.turns.is_empty())).then(|| {
+                        let id = item.id.clone();
+                        pill(SharedString::from(format!("ask-{id}")), t!("Ask why", "追问原因"), false).on_click(cx.listener(move |this, _, _, cx| this.start_asking(&id, cx)))
+                    }))
                     .child(self.source_link(&item.id, vec![item.path.clone()], cx)),
             )
             .children((!item.facts.is_empty()).then(|| div().flex().flex_col().gap_1().children(item.facts.iter().map(|(name, text)| Self::fact(name, text.clone())))))
             .children(self.source(&item.id))
+            .children(self.inquiry_area(item, cx))
             .child(div().flex().flex_col().gap(px(6.)).children(options))
             .children(pick.map(|pick| self.confirm(pick, cx)))
     }
@@ -378,5 +532,68 @@ impl Dashboard {
             body = body.child(heading(t!("Decided", "已经决定"))).child(list);
         }
         page.child(div().id("decisions").flex_1().min_h_0().flex().flex_col().overflow_y_scroll().child(body))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// 整个窗口真的画出来：打开追问、写问题按回车、看到回答。
+    #[gpui::test]
+    fn a_question_is_typed_and_its_answer_shown(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("veriport-ui-ask-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("work/port");
+        // 不读使用者自己的设置，也不连真的模型服务。
+        std::env::set_var("VERIPORT_HOME", dir.join("home"));
+        fs::create_dir_all(dir.join("home")).unwrap();
+        fs::create_dir_all(dir.join("pi")).unwrap();
+        fs::write(dir.join("home/connection.json"), r#"{"base_url":"http://127.0.0.1:9","model":"some/model"}"#).unwrap();
+        fs::write(dir.join("pi/veriport.ts"), "").unwrap();
+        veriport_core::template::init(&root, "rewrite tool in Rust").unwrap();
+        fs::write(root.join("validation/findings/F0001.md"), "---\nid: F0001\ntitle: t\nclass: acceptable\nstatus: open\nevidence: e\n---\n").unwrap();
+        let agent = dir.join("agent");
+        fs::write(&agent, "#!/bin/sh\necho '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The **check** is wrong.\"}]}}'\n").unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+        let tool = || launch::Tool { path: Some(agent.clone()), version: "fake".into() };
+        let detection = Detection {
+            pi: tool(),
+            veriport: tool(),
+            git: tool(),
+            plugin: Some(dir.clone()),
+            gateway: launch::Gateway { url: "http://127.0.0.1:9".into(), reachable: true, ..Default::default() },
+            ..Default::default()
+        };
+
+        cx.update(input::bind_keys);
+        let window = cx.add_window(|_, cx| Dashboard::new(dir.join("work"), Some(Tab::Decide), None, cx));
+        cx.run_until_parked();
+        window
+            .update(cx, |this, window, cx| {
+                this.detection = Some(detection);
+                assert_eq!(this.desk.waiting(), 1);
+                assert!(this.inquiry_area(&this.desk.items[0].clone(), cx).is_none());
+                this.start_asking("F0001", cx);
+                window.focus(&gpui::Focusable::focus_handle(this.desk.question.read(cx), cx), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_input(window.into(), "why?");
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        window
+            .update(cx, |this, _, cx| {
+                let (asked, laid_out) = &this.desk.asked["F0001"];
+                assert_eq!((asked.busy, asked.turns.len(), asked.turns[0].question.as_str()), (false, 1, "why?"), "{:?}", this.desk.refused);
+                assert_eq!((asked.turns[0].answer.as_str(), laid_out[0].len()), ("The **check** is wrong.", 1));
+                assert_eq!(this.desk.question.read(cx).text(), "");
+                // 问过不等于决定了。
+                assert_eq!(this.desk.waiting(), 1);
+            })
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

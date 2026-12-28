@@ -16,6 +16,7 @@ use veriport_core::report::{self, Summary};
 use veriport_core::setup::{self, Job};
 use veriport_core::transcript::{Follower, Kind, Line};
 use veriport_core::tty::{Link, Message};
+use veriport_core::inquiry::{self, Inquiry};
 use veriport_core::{history, owners, prefs, retro, t, tf, tidy, Project};
 
 /// “运行”页最多列出几次运行。
@@ -55,6 +56,8 @@ pub struct App {
     pub view: Result<Summary, String>,
     pub events: Vec<Event>,
     pub items: Vec<Item>,
+    /// 对等决定的事追问过什么（按编号）。
+    pub asked: BTreeMap<String, Inquiry>,
     pub draft: Option<Draft>,
     pub drafting: bool,
     /// 规格 Agent 正在干活：文档先不让改，免得互相盖掉。
@@ -139,6 +142,7 @@ impl App {
             view: Err(String::new()),
             events: Vec::new(),
             items: Vec::new(),
+            asked: BTreeMap::new(),
             draft: None,
             drafting: false,
             writing: false,
@@ -182,7 +186,10 @@ impl App {
             self.events = events::load(&project);
             self.docs = documents::list(&project);
             match decide::items(&project) {
-                Ok(items) => self.items = items,
+                Ok(items) => {
+                    self.asked = items.iter().map(|item| (item.id.clone(), inquiry::of(&project, &item.id))).collect();
+                    self.items = items;
+                }
                 Err(error) => self.desk_problem = format!("{error:#}"),
             }
             // 草案写到一半时文件可能暂时读不懂，等它写完。
@@ -639,6 +646,32 @@ impl Shared {
         prefs::remember_researcher(by.trim());
         app.refresh(true);
         Ok(tf!("Recorded your decision on {id}: {title}", "已记下你对 {id} 的决定：{title}"))
+    }
+
+    /// 追问一件等决定的事。要几分钟，放在后台；没有答成的原因记在问答里。
+    pub fn ask(&self, shown: &str, id: &str, question: &str) -> Result<()> {
+        let app = self.app();
+        let project = app.project_shown(shown)?;
+        let problem = inquiry::problem(&app.config, app.detection.as_ref());
+        if !problem.is_empty() {
+            bail!("{problem}");
+        }
+        let (workdir, config, detection) = (app.workdir.clone(), app.config.clone(), app.detection.clone().unwrap_or_default());
+        drop(app);
+        let before = inquiry::of(&project, id).turns.len();
+        let work = std::thread::spawn({
+            let (project, id, question) = (project.clone(), id.to_string(), question.to_string());
+            move || inquiry::ask(&project, &workdir, &config, &detection, &id, &question).map(drop)
+        });
+        // 等问题记下来再回答，网页马上就能显示“正在查”；没有记下来就结束的，把原因说出来。
+        while !work.is_finished() && inquiry::of(&project, id).turns.len() == before {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if inquiry::of(&project, id).turns.len() == before {
+            work.join().unwrap_or(Ok(()))?;
+        }
+        drop(self.refreshed(true));
+        Ok(())
     }
 
     pub fn approve(&self, shown: &str, by: &str) -> Result<String> {

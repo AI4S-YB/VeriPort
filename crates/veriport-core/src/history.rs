@@ -226,6 +226,7 @@ impl Scope {
         let mut kept = owned(&["veriport/**", "decisions/**", "validation/**", "specs/**", "holdout/**", "references/**", "target/**"]);
         kept.extend(rules.lock.contract.iter().chain(&rules.lock.evidence).cloned());
         let mut private = owned(&["holdout/**", "references/**", "target/**", events::ACTOR_MARK, "veriport/.*.busy", branches::MARK, crate::effort::FILE]);
+        private.push(format!("{}/**", crate::inquiry::DIR));
         private.push(format!("{}/**", launch::RUNS_DIR));
         // 评估方的密钥，以及建在项目里面的评估方目录（里面有留出数据），任何角色都不能看。
         private.push(format!("**/{}", guard::KEY_FILE));

@@ -399,7 +399,7 @@ fn check_out(project: &Project, id: &str, base: &str, target: &Path) -> Result<(
 
 /// 主项目自己的记录和构建产物，不带进分支。
 fn private(rel: &str) -> bool {
-    ["target/", ".git/", "validation/attestations/", "validation/crosscheck/", "benchmarks/runs/"].iter().any(|dir| rel.starts_with(dir))
+    ["target/", ".git/", "validation/attestations/", "validation/crosscheck/", "benchmarks/runs/", crate::inquiry::DIR].iter().any(|dir| rel.starts_with(dir))
         || rel.strip_prefix(launch::RUNS_DIR).is_some_and(|rest| rest.starts_with('/'))
         || rel.ends_with(".busy")
         || rel.rsplit('/').next() == Some(crate::guard::KEY_FILE)

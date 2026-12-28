@@ -244,6 +244,15 @@ impl GuardConfig {
                 .to_string(),
             );
         }
+        if runs("ask") {
+            return Decision::Deny(
+                t!(
+                    "veriport: ask is how the researcher looks into a decision before making it, and it spends their model quota; only the researcher may run it. What was asked and answered is in veriport/inquiries/",
+                    "veriport：ask 是研究者做决定之前用来问清楚的，会花研究者的模型额度，只能由研究者本人运行。问过什么、答了什么在 veriport/inquiries/ 里"
+                )
+                .to_string(),
+            );
+        }
         if runs("launch") || runs("runs") {
             return Decision::Deny(
                 t!(
@@ -439,6 +448,16 @@ const RULINGS_FILE: &str = "rulings.json";
 /// 以前建的项目也要能用它。
 const REVIEWER: &str = "reviewer";
 
+/// 回答研究者追问的只读角色，见 [`crate::inquiry`]。它不在流程里，监督者叫不到它。
+/// 和审查 Agent 一样写在这里，以前建的项目也认得它。
+pub const INQUIRER: &str = "inquirer";
+
+/// 只读的角色：什么都不能写，能看的和实现 Agent 一样多。它们说的话都会回到写实现的 Agent 手里，
+/// 所以看不到留出数据。
+fn only_reads(role: &str) -> bool {
+    matches!(role, REVIEWER | INQUIRER)
+}
+
 fn branches_denied() -> Decision {
     Decision::Deny(
         t!(
@@ -624,7 +643,7 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         }
     };
     let locked = lock::is_locked(&project);
-    if !config.known_roles.contains(&report.role) && report.role != REVIEWER {
+    if !config.known_roles.contains(&report.role) && !only_reads(&report.role) {
         report.role = "main".to_string();
     }
     let role = report.role.as_str();
@@ -640,6 +659,9 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
                 .to_string(),
             )
         }
+        ("Bash" | "PowerShell", _, _) if role == INQUIRER => Decision::Deny(
+            t!("veriport: this session only reads files; name the command that would settle the question instead", "veriport：这次会话只读文件；需要运行什么命令才能弄清，写在回答里").to_string(),
+        ),
         ("Bash" | "PowerShell", _, _) => {
             let command = arg("command").unwrap_or("");
             let write = |rel: &str| config.decide(locked, role, Op::Write, rel);
@@ -657,6 +679,10 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         (_, Some(op), Some(path)) => match relative(&project.root, &path) {
             Some(rel) if op == Op::Write && crate::guard_git::decide_edit(&rel) != Decision::Allow => crate::guard_git::decide_edit(&rel),
             Some(rel) if op == Op::Write && (rel == crate::branches::FILE || rel == crate::branches::MARK || rel == crate::effort::FILE) => branches_denied(),
+            Some(rel) if op == Op::Write && (role == INQUIRER || rel.starts_with(crate::inquiry::DIR)) => Decision::Deny(tf!(
+                "veriport: the questions the researcher asked before deciding, and the answers, are recorded by the tool; no agent may write them ({rel})",
+                "veriport：研究者决定之前问过什么、得到什么回答，由工具记录，任何 Agent 都不能写（{rel}）"
+            )),
             Some(rel) if op == Op::Write && role == REVIEWER => Decision::Deny(tf!(
                 "veriport: the reviewer changes nothing; record what is unmet with veriport branch review ({rel})",
                 "veriport：审查 Agent 什么都不改；不满足的需求用 veriport branch review 记录（{rel}）"
@@ -665,11 +691,11 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
                 Decision::Deny(crate::effort::perf_done(&project).unwrap_or_default())
             }
             Some(rel) if op == Op::Write && branch_only_code(&project, &config, &rel) != Decision::Allow => branch_only_code(&project, &config, &rel),
-            Some(rel) => config.decide(locked, if role == REVIEWER { "implementer" } else { role }, op, &rel),
+            Some(rel) => config.decide(locked, if only_reads(role) { "implementer" } else { role }, op, &rel),
             None => Decision::Allow,
         },
         (_, None, Some(dir)) => match relative(&project.root, &dir) {
-            Some(rel) => config.decide_search(locked, if role == REVIEWER { "implementer" } else { role }, &rel),
+            Some(rel) => config.decide_search(locked, if only_reads(role) { "implementer" } else { role }, &rel),
             None => Decision::Allow,
         },
         _ => Decision::Allow,

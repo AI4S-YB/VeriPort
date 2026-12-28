@@ -935,6 +935,11 @@ fn session_home(workdir: &Path, config: &Config) -> PathBuf {
     if config.via_gateway() { workdir.join(RUNS_DIR).join("claude-config").join(slug(&config.model)) } else { claude_home() }
 }
 
+/// 这次用的配置目录。经网关时是工作目录下单独的一份，pi 和 Claude Code 各用各的。
+fn agent_home(workdir: &Path, config: &Config) -> PathBuf {
+    if config.agent == "pi" && config.via_gateway() { workdir.join(RUNS_DIR).join("pi-config").join(slug(&config.model)) } else { session_home(workdir, config) }
+}
+
 /// 继续指定会话。锁只覆盖复查和启动，之后以新运行的进程状态为准。
 pub fn resume(workdir: &Path, previous: &Run, detection: &Detection) -> Result<Run> {
     if previous.config.agent == "pi" {
@@ -1085,7 +1090,7 @@ exit "$status"
         }),
         false => None,
     };
-    let home = if with_pi && config.via_gateway() { runs.join("pi-config").join(slug(&config.model)) } else { home };
+    let home = if with_pi { agent_home(&workdir, config) } else { home };
     let mut arguments = vec![if with_pi && resume.is_none() {
         // 入口技能经 --skill 载入，/skill:port 强制使用它。
         format!("/skill:port {}{from_before}", config.request.trim())
@@ -1171,14 +1176,6 @@ exit "$status"
     }
     command.current_dir(&workdir);
 
-    // hook 要能找到 veriport 和 claude。
-    let mut path: Vec<PathBuf> = [veriport, claude].iter().filter_map(|tool| tool.parent().map(Path::to_path_buf)).collect();
-    path.extend(std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default());
-    // 实现 Agent 要用 cargo；界面从 Finder 启动时它不在 PATH 里。
-    path.extend(detection.cargo.path.as_deref().and_then(Path::parent).map(Path::to_path_buf));
-    #[cfg(unix)]
-    path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    command.env("PATH", std::env::join_paths(path)?);
     // Agent 的提示词引用的是英文输出：不管启动它的人在终端里用什么语言，这次会话里 veriport 都说英文。
     // 报告的语言是项目自己的设置，不受影响。
     command.env(crate::lang::ENV, "en");
@@ -1190,71 +1187,21 @@ exit "$status"
     command.env(crate::branches::PARALLEL_ENV, config.parallel.to_string());
     command.env(crate::effort::ROLE_MINUTES_ENV, config.role_minutes.to_string());
     command.env(APPROVAL_ENV, if config.confirm_contract { "1" } else { "0" });
+    agent_environment(&mut command, config, detection, &plugin, &home)?;
     if with_pi {
-        command.env("VERIPORT_PLUGIN_DIR", &plugin).env("VERIPORT_BIN", veriport);
         command.env("VERIPORT_PI_SESSION_DIR", runs.join("pi-sessions"));
-        command.env("PI_SKIP_VERSION_CHECK", "1").env("PI_TELEMETRY", "0");
-        // 主会话在环境里没有角色；继承来的值会让它被当成某个角色。
-        command.env_remove("VERIPORT_ROLE");
-        let roles: BTreeMap<&str, &str> = ROLES.iter().map(|role| (*role, config.model_of(role))).filter(|(_, model)| !model.is_empty()).collect();
-        command.env("VERIPORT_PI_MODEL", &config.model).env("VERIPORT_PI_ROLE_MODELS", serde_json::to_string(&roles)?);
-        // pi 没有“先问再做”的模式：试运行里由扩展拦下 veriport 以外的命令。
-        command.env("VERIPORT_PI_NO_COMMANDS", if config.permission_mode == "bypassPermissions" { "0" } else { "1" });
-        if config.via_gateway() {
-            // 只对这一个进程生效：独立的配置目录，用户平时的 pi 登录、设置和扩展不会被带进来，也不会被改动。
-            fs::create_dir_all(&home)?;
-            let (key, _) = credentials(&config.gateway);
-            let models: Vec<serde_json::Value> = config.models_used().into_iter().map(|id| detection.gateway.model(id).for_pi(&config.tuning_of(id))).collect();
-            command
-                .env("PI_CODING_AGENT_DIR", &home)
-                .env("VERIPORT_PI_BASE_URL", config.gateway.trim_end_matches('/'))
-                .env("VERIPORT_PI_API_KEY", key)
-                .env("VERIPORT_PI_AUTH", match detection.gateway.auth { Auth::Bearer => "bearer", Auth::ApiKey => "api-key" })
-                .env("VERIPORT_PI_MODELS", serde_json::to_string(&models)?);
-        } else {
-            for name in ["VERIPORT_PI_BASE_URL", "VERIPORT_PI_API_KEY", "VERIPORT_PI_AUTH", "VERIPORT_PI_MODELS"] {
-                command.env_remove(name);
-            }
-        }
     } else if config.via_gateway() {
-        // 只对这一个进程生效：独立的配置目录，用户平时的登录、设置和插件不会被带进来，也不会被改动。
-        fs::create_dir_all(&home)?;
         let state = home.join(".claude.json");
         if session.is_some() && !state.exists() {
             // 这个目录是新的，Claude Code 会先让人选配色。终端页是深色的，直接选好；
             // 是否信任工作目录、是否接受不经确认运行命令，仍由它当面问用户。
             fs::write(&state, "{\"hasCompletedOnboarding\":true,\"theme\":\"dark\"}\n")?;
         }
-        let subagent = if config.subagent_model.is_empty() { &config.model } else { &config.subagent_model };
-        let (key, _) = credentials(&config.gateway);
-        let (used, unused) = match detection.gateway.auth {
-            Auth::Bearer => ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"),
-            Auth::ApiKey => ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
-        };
-        command
-            .env("CLAUDE_CONFIG_DIR", &home)
-            .env("ANTHROPIC_BASE_URL", config.gateway.trim_end_matches('/'))
-            .env(used, key)
-            .env_remove(unused)
-            .env("ANTHROPIC_MODEL", &config.model)
-            .env("ANTHROPIC_DEFAULT_HAIKU_MODEL", &config.model)
-            .env("ANTHROPIC_SMALL_FAST_MODEL", &config.model)
-            // 模型有时按别名指定子 Agent 的模型；别名也落到这个网关有的模型上。
-            .env("ANTHROPIC_DEFAULT_SONNET_MODEL", &config.model)
-            .env("ANTHROPIC_DEFAULT_OPUS_MODEL", &config.model)
-            .env("CLAUDE_CODE_SUBAGENT_MODEL", subagent)
-            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
-    } else if !config.subagent_model.is_empty() {
-        command.env("CLAUDE_CODE_SUBAGENT_MODEL", &config.subagent_model);
     }
     if per_role {
         // 旧版 Claude Code 里这个变量压过角色定义；各个角色都已写明，不再需要它。
         command.env_remove("CLAUDE_CODE_SUBAGENT_MODEL").env_remove("CLAUDE_CODE_SUBAGENT_MODEL_FORCE");
         command.env(ROLE_MODELS_ENV, "1");
-    }
-    if !with_pi && *claude == crate::setup::managed_claude() {
-        // 这一份由 VeriPort 更新，运行中途不自己下载新版本。
-        command.env("DISABLE_AUTOUPDATER", "1");
     }
     fs::File::create(&log)?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(fs::File::create(&errors)?);
@@ -1285,6 +1232,118 @@ exit "$status"
     // 不等它结束：句柄丢掉后进程继续运行，由托管进程写下退出码。
     drop(child);
     Ok(run)
+}
+
+/// 交给 Agent 进程的环境：去哪里找命令、用哪个模型来源。一次运行和一次追问（[`reader`]）共用。
+/// 只对这一个进程生效。
+fn agent_environment(command: &mut std::process::Command, config: &Config, detection: &Detection, plugin: &Path, home: &Path) -> Result<()> {
+    let with_pi = config.agent == "pi";
+    let agent = &detection.agent(&config.agent).path;
+    let (Some(claude), Some(veriport)) = (agent, &detection.veriport.path) else {
+        bail!("{}", t!("the detection result is incomplete", "检测结果不完整"));
+    };
+    // hook 要能找到 veriport 和 claude。
+    let mut path: Vec<PathBuf> = [veriport, claude].iter().filter_map(|tool| tool.parent().map(Path::to_path_buf)).collect();
+    path.extend(std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default());
+    // 实现 Agent 要用 cargo；界面从 Finder 启动时它不在 PATH 里。
+    path.extend(detection.cargo.path.as_deref().and_then(Path::parent).map(Path::to_path_buf));
+    #[cfg(unix)]
+    path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    command.env("PATH", std::env::join_paths(path)?);
+    if with_pi {
+        command.env("VERIPORT_PLUGIN_DIR", plugin).env("VERIPORT_BIN", veriport);
+        command.env("PI_SKIP_VERSION_CHECK", "1").env("PI_TELEMETRY", "0");
+        // 主会话在环境里没有角色；继承来的值会让它被当成某个角色。
+        command.env_remove("VERIPORT_ROLE");
+        let roles: BTreeMap<&str, &str> = ROLES.iter().map(|role| (*role, config.model_of(role))).filter(|(_, model)| !model.is_empty()).collect();
+        command.env("VERIPORT_PI_MODEL", &config.model).env("VERIPORT_PI_ROLE_MODELS", serde_json::to_string(&roles)?);
+        // pi 没有“先问再做”的模式：试运行里由扩展拦下 veriport 以外的命令。
+        command.env("VERIPORT_PI_NO_COMMANDS", if config.permission_mode == "bypassPermissions" { "0" } else { "1" });
+        if config.via_gateway() {
+            // 只对这一个进程生效：独立的配置目录，用户平时的 pi 登录、设置和扩展不会被带进来，也不会被改动。
+            fs::create_dir_all(home)?;
+            let (key, _) = credentials(&config.gateway);
+            let models: Vec<serde_json::Value> = config.models_used().into_iter().map(|id| detection.gateway.model(id).for_pi(&config.tuning_of(id))).collect();
+            command
+                .env("PI_CODING_AGENT_DIR", home)
+                .env("VERIPORT_PI_BASE_URL", config.gateway.trim_end_matches('/'))
+                .env("VERIPORT_PI_API_KEY", key)
+                .env("VERIPORT_PI_AUTH", match detection.gateway.auth { Auth::Bearer => "bearer", Auth::ApiKey => "api-key" })
+                .env("VERIPORT_PI_MODELS", serde_json::to_string(&models)?);
+        } else {
+            for name in ["VERIPORT_PI_BASE_URL", "VERIPORT_PI_API_KEY", "VERIPORT_PI_AUTH", "VERIPORT_PI_MODELS"] {
+                command.env_remove(name);
+            }
+        }
+    } else if config.via_gateway() {
+        // 只对这一个进程生效：独立的配置目录，用户平时的登录、设置和插件不会被带进来，也不会被改动。
+        fs::create_dir_all(home)?;
+        let subagent = if config.subagent_model.is_empty() { &config.model } else { &config.subagent_model };
+        let (key, _) = credentials(&config.gateway);
+        let (used, unused) = match detection.gateway.auth {
+            Auth::Bearer => ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"),
+            Auth::ApiKey => ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+        };
+        command
+            .env("CLAUDE_CONFIG_DIR", home)
+            .env("ANTHROPIC_BASE_URL", config.gateway.trim_end_matches('/'))
+            .env(used, key)
+            .env_remove(unused)
+            .env("ANTHROPIC_MODEL", &config.model)
+            .env("ANTHROPIC_DEFAULT_HAIKU_MODEL", &config.model)
+            .env("ANTHROPIC_SMALL_FAST_MODEL", &config.model)
+            // 模型有时按别名指定子 Agent 的模型；别名也落到这个网关有的模型上。
+            .env("ANTHROPIC_DEFAULT_SONNET_MODEL", &config.model)
+            .env("ANTHROPIC_DEFAULT_OPUS_MODEL", &config.model)
+            .env("CLAUDE_CODE_SUBAGENT_MODEL", subagent)
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+    } else if !config.subagent_model.is_empty() {
+        command.env("CLAUDE_CODE_SUBAGENT_MODEL", &config.subagent_model);
+    }
+    if !with_pi && *claude == crate::setup::managed_claude() {
+        // 这一份由 VeriPort 更新，运行中途不自己下载新版本。
+        command.env("DISABLE_AUTOUPDATER", "1");
+    }
+    Ok(())
+}
+
+/// 启动一个只读的 Agent 要用的命令：只有读文件和搜索的工具，回答完一个问题就退出，逐条 JSON 写到标准输出。
+/// 不留会话。每一次读都经过 `veriport guard`，按 [`crate::guard::INQUIRER`] 这个角色判断。
+pub(crate) fn reader(workdir: &Path, project: &Path, config: &Config, detection: &Detection, system: &str, prompt: &str) -> Result<std::process::Command> {
+    let with_pi = config.agent == "pi";
+    let (Some(agent), Some(plugin)) = (&detection.agent(&config.agent).path, &detection.plugin) else {
+        bail!("{}", t!("the detection result is incomplete", "检测结果不完整"));
+    };
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let mut arguments: Vec<String> = if with_pi {
+        let mut arguments: Vec<String> = ["-p", "--mode", "json", "--no-extensions", "--extension"].map(String::from).into();
+        arguments.push(text(&plugin.join("pi").join("veriport.ts")));
+        arguments.extend(["--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline", "--no-session", "--tools", "read,grep,find,ls"].map(String::from));
+        if config.via_gateway() {
+            arguments.extend(["--provider", "veriport"].map(String::from));
+        }
+        arguments
+    } else {
+        // `--add-dir`、`--tools` 这些能跟多个值，后面必须接着另一个参数，不能直接接问题。
+        let mut arguments: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"].map(String::from).into();
+        arguments.extend(["--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob", "--add-dir"].map(String::from));
+        arguments.extend([text(workdir), "--plugin-dir".to_string(), text(plugin)]);
+        arguments
+    };
+    if !config.model.is_empty() {
+        arguments.extend(["--model".to_string(), config.model.clone()]);
+        if config.tunable() {
+            arguments.extend(["--thinking".to_string(), config.effective(detection, &config.model).thinking]);
+        }
+    }
+    arguments.extend(["--append-system-prompt".to_string(), system.to_string(), prompt.to_string()]);
+    let mut command = crate::shim::command(agent)?;
+    command.args(arguments).current_dir(project);
+    agent_environment(&mut command, config, detection, plugin, &agent_home(workdir, config))?;
+    command.env(crate::lang::ENV, "en").env("VERIPORT_ROLE", crate::guard::INQUIRER).env_remove("VERIPORT_ROLE_CALL");
+    // 从一次运行里继承来的编号会让这里的事件算到那次运行头上。
+    command.env_remove(crate::events::RUN_ENV);
+    Ok(command)
 }
 
 /// 用户自己的 Claude Code 配置目录。

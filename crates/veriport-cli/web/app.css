@@ -161,6 +161,9 @@ input:focus, textarea:focus { outline: 2px solid #2563c955; border-color: var(--
 .choice .strong { flex: none; max-width: 45%; }
 .choice:hover, .choice.on { background: var(--bg); }
 .choice.on { border-color: var(--text); }
+.inquiry { display: flex; flex-direction: column; gap: 16px; padding: 14px 16px; border-radius: 8px; background: var(--bg); }
+.turn { display: flex; flex-direction: column; gap: 8px; }
+.turn + .turn { padding-top: 16px; border-top: 1px solid var(--border); }
 pre.source { margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* documents */

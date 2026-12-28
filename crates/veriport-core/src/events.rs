@@ -119,7 +119,7 @@ pub struct Event {
     /// 本地时间，RFC 3339。
     pub time: String,
     /// init | edit | approve | relock | seal | capture | eval | submit | rejected | milestone |
-    /// finding | tick | report | rollback | branch | review | merge | denied | delegate | returned
+    /// finding | tick | report | rollback | branch | review | merge | ask | denied | delegate | returned
     pub kind: String,
     /// 角色名（main、implementer、validator……），或 terminal（不经 Agent，直接在终端运行）。
     pub actor: String,
@@ -166,6 +166,7 @@ pub fn actor_label(actor: &str) -> String {
         "triager" => t!("triager", "分类 Agent").to_string(),
         "perf" => t!("perf agent", "性能 Agent").to_string(),
         "reviewer" => t!("reviewer", "审查 Agent").to_string(),
+        crate::guard::INQUIRER => t!("agent answering a question", "回答追问的 Agent").to_string(),
         "terminal" | "" => t!("terminal", "终端").to_string(),
         // researcher、evaluator 等没有单独称呼的名字原样返回。
         other => other.to_string(),

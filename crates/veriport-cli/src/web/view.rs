@@ -13,6 +13,7 @@ use veriport_core::launch::{self, Detection, Progress, Run, State, Tool};
 use veriport_core::prefs::{self, short_path};
 use veriport_core::report::{layer_note, percent, ratio, Summary, Verdict};
 use veriport_core::setup::{self, Job};
+use veriport_core::inquiry::{self, Inquiry};
 use veriport_core::{lang, owners, retro, t, tf, tidy};
 
 use super::app::{wsl, App};
@@ -62,7 +63,8 @@ pub fn state(app: &App) -> Value {
         "job": app.job.as_ref().map(|job| self::job(job)),
         "runs": app.runs.iter().map(|one| run(one, app.projects.contains_key(&one.0.id), app.rounds.get(&one.0.id).copied().unwrap_or(1))).collect::<Vec<_>>(),
         "desk": {
-            "items": app.items.iter().map(item).collect::<Vec<_>>(),
+            "items": app.items.iter().map(|one| item(one, app.asked.get(&one.id))).collect::<Vec<_>>(),
+            "askProblem": inquiry::problem(&app.config, app.detection.as_ref()),
             "draft": app.draft.as_ref().map(draft),
             "drafting": app.drafting,
             "problem": app.desk_problem,
@@ -261,8 +263,14 @@ fn facts(facts: &[(&'static str, String)]) -> Vec<Value> {
     facts.iter().map(|(name, text)| json!([name, text])).collect()
 }
 
-fn item(item: &Item) -> Value {
+fn item(item: &Item, asked: Option<&Inquiry>) -> Value {
     json!({
+        "suggestions": inquiry::suggestions(item.kind),
+        "busy": asked.is_some_and(|asked| asked.busy),
+        "turns": asked.map(|asked| asked.turns.iter().map(|turn| json!({
+            "at": turn.at, "question": turn.question, "blocks": turn.blocks(), "model": turn.model, "problem": turn.problem, "looked": turn.looked, "looking": turn.looking,
+            "pass": inquiry::pass_on(&item.id, &turn.question),
+        })).collect::<Vec<_>>()).unwrap_or_default(),
         "id": item.id,
         "kind": item.kind_label(),
         // 只有待裁决事项可以不按选项、自己写答案。

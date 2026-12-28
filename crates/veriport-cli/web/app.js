@@ -102,7 +102,7 @@ const ui = {
   editing: false, viaLogin: null, url: null, key: "", keyTouched: false, picking: null, filter: "", provider: "",
   request: null, mode: "acceptEdits", hours: 3, confirm: false,
   target: null, waiting: false, question: "",
-  name: null, pick: null, answer: "", note: "", reading: null, outcome: null,
+  name: null, pick: null, answer: "", note: "", reading: null, outcome: null, asking: null, question: "",
   group: "", actor: "", newest: false, open: new Set(),
   folders: null,
   back: null, returned: null, remove: null, removed: null,
@@ -156,9 +156,9 @@ function accept(state) {
   if (!before || before.workdir !== S.workdir) {
     ui.request = S.config.request;
     if (!before) Object.assign(ui, { mode: S.config.permission_mode, hours: S.config.max_hours, confirm: S.config.confirm_contract, parallel: S.config.parallel, name: S.desk.researcher });
-    Object.assign(ui, { target: null, pick: null, reading: null, outcome: null, remove: null, after: null });
+    Object.assign(ui, { target: null, pick: null, reading: null, outcome: null, asking: null, question: "", remove: null, after: null });
   } else if (before.dir !== S.dir) {
-    Object.assign(ui, { pick: null, reading: null, outcome: null, open: new Set() });
+    Object.assign(ui, { pick: null, reading: null, outcome: null, asking: null, question: "", open: new Set() });
   }
   if (ui.url === null || (before && before.connection.url !== S.connection.url && !ui.editing)) ui.url = S.connection.url;
   if (ui.tab === null) {
@@ -226,7 +226,7 @@ async function poll() {
         render();
       }
     }
-    const quick = S && (S.job?.running || S.detecting || S.testing);
+    const quick = S && (S.job?.running || S.detecting || S.testing || (ui.tab === "decide" && S.desk.items.some((item) => item.busy)));
     await new Promise((done) => {
       const timer = setTimeout(done, ui.offline ? 1500 : quick ? 500 : 2500);
       wake = () => { clearTimeout(timer); done(); };
@@ -1023,6 +1023,38 @@ const readButton = (id) => pill(ui.reading?.id === id ? T("Hide the file", "收�
 const source = (id) => ui.reading?.id === id && h("pre.source", ui.reading.text);
 const factList = (facts) => facts.length > 0 && h("div.col.tight", facts.map(([name, text]) => h("div.fact", name && h("span", name), h("span.grow", text))));
 
+async function ask(item, question) {
+  if (item.busy || !question.trim()) return;
+  if (await act("ask", { dir: S.dir, id: item.id, question })) set({ question: "" });
+}
+
+/** Questions about a decision, answered by an agent that only reads. They come before the options: first understand, then choose. */
+function inquiry(item) {
+  const open = ui.asking === item.id;
+  if (!open && !item.turns.length) return null;
+  const question = open ? ui.question || "" : "";
+  const ready = !item.busy && !S.desk.askProblem;
+  const turns = item.turns.map((turn, index) => {
+    const last = index === item.turns.length - 1;
+    const facts = [turn.model, turn.at, turn.looked > 0 && T(`looked at ${turn.looked} places`, `查了 ${turn.looked} 处`)].filter(Boolean).join(" · ");
+    return h("div.turn", { "data-key": turn.at + index },
+      h("div.row.top", avatar("researcher"), h("div.grow.strong", turn.question)),
+      turn.blocks.length > 0 && h("div.document", turn.blocks.map(paper)),
+      turn.problem && h("div.note.amber", T(`Not answered: ${turn.problem}`, `没有答成：${turn.problem}`)),
+      last && item.busy ? h("div.muted.cut", turn.looking ? T(`Looking into it: ${turn.looking}`, `正在查：${turn.looking}`) : T("Looking into it; this can take a few minutes…", "正在查，可能要几分钟…"))
+        : h("div.row.wrap", h("span.muted.grow", facts), last && pill(T("Have the agents find out", "让 Agent 去查"), () => pass(turn.pass))));
+  });
+  return h("div.inquiry", turns,
+    !item.busy && h("div.col.close",
+      !item.turns.length && h("div.row.wrap", item.suggestions.map((text) => pill(text, () => ask(item, text), { disabled: !ready }))),
+      h("div.row", h("div.grow", h("input", { type: "text", spellcheck: "false", autocomplete: "off", value: question, "data-key": "ask-" + item.id,
+        placeholder: item.turns.length ? T("Ask further…", "接着问…") : T("What do you need to know before you can decide?", "要弄清什么，才好决定？"),
+        "aria-label": T("Your question", "要问的问题"), oninput: (event) => set({ asking: item.id, question: event.target.value }), onkeydown: onEnter(() => ready && ask(item, question)) })),
+        primary(T("Ask", "提问"), () => ask(item, question), ready && !!question.trim())),
+      S.desk.askProblem ? h("div.note.amber", S.desk.askProblem)
+        : h("div.muted", T("Answered by an agent that only reads the files. It is a model's view, not a decision.", "由只读文件的 Agent 回答，是模型的看法，不算决定。"))));
+}
+
 function itemCard(item) {
   const mine = ui.pick?.id === item.id ? ui.pick : null;
   const option = (key, label, means) => h("button.choice", { class: mine?.choice === key ? "on" : "", "aria-pressed": String(mine?.choice === key), onclick: () => pick(item.id, key) }, h("span.radio"), h("span.strong", label), h("span.grow.gray", means));
@@ -1030,8 +1062,8 @@ function itemCard(item) {
   if (item.open) options.push(option("", options.length ? T("Something else", "都不选，自己写") : T("Write your decision", "写下你的决定"), ""));
   const answered = mine && (mine.choice || ui.answer.trim());
   return h("div.card.wide", { "data-key": item.id },
-    h("div.row.top", badge(item.id, "amber"), h("div.grow", h("h2", item.title), h("div.muted", item.kind)), readButton(item.id)),
-    factList(item.facts), source(item.id), h("div.col.close", options),
+    h("div.row.top", badge(item.id, "amber"), h("div.grow", h("h2", item.title), h("div.muted", item.kind)), ui.asking !== item.id && !item.turns.length && pill(T("Ask why", "追问原因"), () => set({ asking: item.id, question: "" })), readButton(item.id)),
+    factList(item.facts), source(item.id), inquiry(item), h("div.col.close", options),
     mine && h("div.col.close",
       !mine.choice && textInput("answer", T("Write what you decide", "写下你的决定")),
       textInput("note", T("Reason (optional)", "理由（可以不写）")),

@@ -44,6 +44,7 @@ pub mod findings;
 pub mod guard;
 pub mod guard_git;
 pub mod history;
+pub mod inquiry;
 pub mod lang;
 pub mod launch;
 pub mod lock;
