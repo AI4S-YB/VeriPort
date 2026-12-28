@@ -764,6 +764,7 @@ pub struct Record {
     /// 被检验代码的指纹，见 [`attest::candidate_hash`]。代码改动后这份记录不再算数。
     pub candidate: String,
     pub contract: String,
+    pub evidence: String,
     pub peer: Option<Peer>,
     pub sandbox: String,
     /// 项目里的探测是否全部运行了。用 `--probe` 只跑一部分时为 false，不满足契约的要求。
@@ -812,7 +813,14 @@ pub fn load_records(project: &Project) -> Vec<Record> {
 pub fn current(project: &Project, candidate: &str, contract: &str) -> Option<(Record, bool)> {
     let records: Vec<Record> =
         load_records(project).into_iter().filter(|record| record.contract == contract && record.complete).collect();
-    let fresh = records.iter().rev().find(|record| record.candidate == candidate).cloned();
+    let evidence = crate::inputs::evidence_hash(project).ok()?;
+    let fresh = records.iter().rev().find(|record| {
+        record.candidate == candidate && (record.version < 2 || record.evidence == evidence)
+            && record.peer.as_ref().is_none_or(|peer| {
+                let Ok(spec) = checks::candidate(&project.root) else {return false};
+                attest::candidate_hash(Path::new(&peer.path), &spec.sources).is_ok_and(|hash| hash == peer.candidate)
+            })
+    }).cloned();
     match fresh {
         Some(record) => Some((record, false)),
         None => records.into_iter().last().map(|record| (record, true)),
@@ -847,6 +855,15 @@ struct Example {
 
 pub fn run(options: Options) -> Result<Record> {
     let project = Project::discover(&options.root)?;
+    if crate::environment::route(&project.root)?.development()?.is_some() {
+        return crate::jobs::crosscheck(&project, options);
+    }
+    run_here(options, None)
+}
+
+pub(crate) fn run_here(options: Options, due: Option<BTreeSet<String>>) -> Result<Record> {
+    let project = Project::discover(&options.root)?;
+    let evidence_hash = crate::inputs::evidence_hash(&project)?;
     let evidence = project.root.clone();
     let checks = checks::load(&evidence)?;
     if checks.candidate.bin.is_empty() {
@@ -860,7 +877,7 @@ pub fn run(options: Options) -> Result<Record> {
         bail!("{}", tf!("No probe {unknown}", "没有探测 {unknown}"));
     }
     // 还没有合并的里程碑没有代码可比，两边都合并了才比。点名要跑的照跑。
-    let mut later = crate::branches::not_due(&project);
+    let mut later = due.unwrap_or_else(|| crate::branches::not_due(&project));
     if let Some(peer) = options.peer.as_ref().and_then(|path| fs::canonicalize(path).ok()).filter(|path| path.join(crate::project::GUARD).is_file()) {
         later.extend(crate::branches::not_due(&Project { root: peer }));
     }
@@ -930,16 +947,19 @@ pub fn run(options: Options) -> Result<Record> {
         sandbox: sandbox::detect(&options.sandbox)?,
     };
 
+    // Cargo may generate Cargo.lock. Identify the submitted tree before any build.
+    let candidate = attest::candidate_hash(&evidence, &checks.candidate.sources)?;
     let result = (|| -> Result<Record> {
         runner.build(Side::Candidate, &checks.candidate.build)?;
         if runner.peer.is_some() {
             runner.build(Side::Peer, &checks.candidate.build)?;
         }
         let mut record = Record {
-            version: 1,
+            version: 2,
+            evidence: evidence_hash,
             ran_at: attest::now(),
             seed: options.seed,
-            candidate: attest::candidate_hash(&evidence, &checks.candidate.sources)?,
+            candidate,
             contract,
             peer: peer_info,
             sandbox: runner.sandbox.label().to_string(),
@@ -968,6 +988,11 @@ pub fn run(options: Options) -> Result<Record> {
     }
     let record = result?;
 
+    save(&project, &record)?;
+    Ok(record)
+}
+
+pub(crate) fn save(project: &Project, record: &Record) -> Result<()> {
     let dir = project.path(RESULTS_DIR);
     fs::create_dir_all(&dir)?;
     let name = format!(
@@ -975,12 +1000,11 @@ pub fn run(options: Options) -> Result<Record> {
         chrono::Local::now().format("%Y%m%d%H%M%S"),
         record.candidate.chars().take(12).collect::<String>()
     );
-    fs::write(dir.join(name), serde_json::to_string_pretty(&record)? + "\n")?;
-    Ok(record)
+    crate::storage::atomic(&dir.join(name), &serde_json::to_vec_pretty(&record)?)
 }
 
 /// 试跑一个探测的结果：只运行参考软件，不建记录，不写发现。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DryRun {
     pub id: String,
     pub inputs: usize,
@@ -1001,8 +1025,13 @@ pub struct DryRun {
 /// 生成了哪些输出，以及抽样里参考软件超时了几份。
 /// 探测封存后不能修改，参考命令写错会变成永久的误报，所以先在这里看一眼。
 pub fn dry_run(root: &Path, only: &[String], seed: u64, samples: usize) -> Result<Vec<DryRun>> {
-    let project = Project::discover(root)?;
-    let evidence = project.root.clone();
+    if crate::environment::route(root)?.development()?.is_some() {
+        return crate::jobs::dry_run(&Project {root:root.canonicalize()?},only,seed,samples);
+    }
+    dry_run_here(root,only,seed,samples)
+}
+pub(crate) fn dry_run_here(root: &Path, only: &[String], seed: u64, samples: usize) -> Result<Vec<DryRun>> {
+    let evidence = root.canonicalize()?;
     let all = load(&evidence)?;
     if let Some(unknown) = only.iter().find(|id| !all.iter().any(|probe| &probe.id == *id)) {
         bail!("{}", tf!("No probe {unknown}", "没有探测 {unknown}"));

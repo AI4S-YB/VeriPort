@@ -1,5 +1,7 @@
 //! Durable development jobs. SSH is only the request/receipt channel.
 //! The local journal and immutable remote request share a digest.
+#[path = "jobs_extra.rs"]
+mod extra;
 use crate::{
     attest, branches, checks,
     environment::{self, Host},
@@ -10,6 +12,8 @@ use crate::{
     Project,
 };
 use anyhow::{bail, ensure, Context, Result};
+use extra::Issue;
+pub(crate) use extra::{bench, crosscheck, dry_run};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -306,6 +310,12 @@ fn snapshot(
             root: path.canonicalize()?,
         };
         lock::require_intact(&second)?;
+        if second.path(crate::project::GUARD).exists() {
+            ensure!(
+                attest::contract_hash(project)? == attest::contract_hash(&second)?,
+                "peer contract differs from the main project"
+            );
+        }
         let peer_route = environment::route(&second.root)?;
         ensure!(
             peer_route.development()? == Some(host),
@@ -1002,7 +1012,76 @@ fn perform(req: &Request, project: &Project, work: &Path) -> Result<(Value, inpu
             outputs = inputs::archive(&[(&Project { root: output }, &paths, "")])?;
             serde_json::to_value(run)?
         }
-        _ => bail!("incompatible worker operation"),
+        Task::DryRun {
+            only,
+            seed,
+            samples,
+        } => serde_json::to_value(crate::crosscheck::dry_run_here(
+            &project.root,
+            only,
+            *seed,
+            *samples,
+        )?)?,
+        Task::Bench {
+            only,
+            repeat,
+            skip_baselines,
+        } => serde_json::to_value(crate::bench::run_here(crate::bench::Options {
+            root: &project.root,
+            only,
+            repeat: *repeat,
+            skip_baselines: *skip_baselines,
+            keep_work: false,
+            progress: &mut |_| {},
+        })?)?,
+        Task::Crosscheck {
+            seed,
+            count,
+            only,
+            sandbox,
+            minimize,
+        } => {
+            let peer = work.join("peer");
+            let record = crate::crosscheck::run_here(
+                crate::crosscheck::Options {
+                    root: project.root.clone(),
+                    peer: peer.is_dir().then_some(peer),
+                    seed: *seed,
+                    count: *count,
+                    only: only.clone(),
+                    sandbox: sandbox.clone(),
+                    minimize: *minimize,
+                    keep_work: false,
+                    progress: &mut |_| {},
+                },
+                Some(req.skip.clone()),
+            )?;
+            let mut paths = BTreeSet::new();
+            let mut issues = Vec::new();
+            for item in crate::findings::load_all(project)? {
+                if item.source.starts_with("crosscheck:") {
+                    paths.extend(inputs::tree(&project.root, &item.repro)?);
+                    let note = fs::read_to_string(&item.path)?;
+                    let detail = note
+                        .split_once("## Symptom\n")
+                        .or_else(|| note.split_once("## 现象\n"))
+                        .map(|(_, body)| body.split("\n## ").next().unwrap_or_default().to_string())
+                        .unwrap_or_default();
+                    issues.push(Issue {
+                        source: item.source,
+                        title: item.title,
+                        milestone: item.milestone,
+                        affected: item.affected,
+                        total: item.total,
+                        dataset: item.dataset,
+                        repro: item.repro,
+                        detail,
+                    });
+                }
+            }
+            outputs = inputs::archive(&[(project, &paths, "")])?;
+            serde_json::to_value((record, issues))?
+        }
     };
     Ok((result, outputs))
 }

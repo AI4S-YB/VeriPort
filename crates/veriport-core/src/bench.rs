@@ -261,6 +261,7 @@ pub struct Record {
     /// 被测代码的指纹。
     pub candidate: String,
     pub machine: Machine,
+    pub inputs: String,
     pub benches: Vec<BenchResult>,
 }
 
@@ -656,6 +657,30 @@ pub struct Options<'a> {
 /// 构建实现，运行基准，保存记录。
 pub fn run(options: Options) -> Result<Record> {
     let project = Project::discover(options.root)?;
+    if crate::environment::route(&project.root)?.development()?.is_some() {
+        return crate::jobs::bench(&project,options);
+    }
+    run_here(options)
+}
+
+pub(crate) fn fingerprint(project:&Project)->Result<String>{
+    let root=&project.root;
+    let mut names=std::collections::BTreeSet::new();
+    if project.path(BENCH_DIR).exists(){names.extend(crate::inputs::tree(root,BENCH_DIR)?);}
+    if project.path(checks::CANDIDATE_FILE).exists(){names.insert(checks::CANDIDATE_FILE.to_owned());}
+    for bench in load(root)? {
+        names.extend(crate::inputs::tree(root,&bench.input)?);
+        names.extend(bench.expect.into_iter().map(|item|item.oracle).filter(|s|!s.is_empty()));
+    }
+    let mut values=BTreeMap::new();
+    for path in names{
+        values.insert(path.clone(),crate::lock::hash_file(&crate::storage::check_path(root,&path)?)?);
+    }
+    Ok(crate::lock::hash_bytes(&serde_json::to_vec(&values)?))
+}
+
+pub(crate) fn run_here(options: Options) -> Result<Record> {
+    let project = Project::discover(options.root)?;
     let root = project.root.clone();
     let all = load(&root)?;
     if all.is_empty() {
@@ -668,6 +693,8 @@ pub fn run(options: Options) -> Result<Record> {
     if checks.candidate.bin.is_empty() {
         bail!("{}", t!("tests/acceptance/candidate.yaml does not yet say how to build and run the implementation", "tests/acceptance/candidate.yaml 还没有写明怎么构建和运行实现"));
     }
+    let candidate = attest::candidate_hash(&root, &checks.candidate.sources)?;
+    let inputs = fingerprint(&project)?;
     if !checks.candidate.build.is_empty() {
         let status = Command::new("sh")
             .args(["-c", &checks.candidate.build])
@@ -689,9 +716,10 @@ pub fn run(options: Options) -> Result<Record> {
     let session = Session { root: &root, work: fs::canonicalize(&work)?, source: CounterSource::detect(), bin: eval::sh_quote(&bin) };
 
     let mut record = Record {
-        version: 1,
+        version: 2,
+        inputs,
         ran_at: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
-        candidate: attest::candidate_hash(&root, &checks.candidate.sources)?,
+        candidate,
         machine: machine(),
         benches: Vec::new(),
     };
@@ -747,11 +775,15 @@ pub fn run(options: Options) -> Result<Record> {
     }
     outcome?;
 
-    let dir = root.join(RUNS_DIR);
-    fs::create_dir_all(&dir)?;
-    let short: String = record.candidate.chars().take(12).collect();
-    fs::write(dir.join(format!("{stamp}-{short}.json")), serde_json::to_string_pretty(&record)? + "\n")?;
+    save(&project,&record)?;
     Ok(record)
+}
+
+pub(crate) fn save(project:&Project,record:&Record)->Result<()> {
+    let dir=project.path(RUNS_DIR);
+    let stamp=chrono::Local::now().format("%Y%m%d%H%M%S%f");
+    let short:String=record.candidate.chars().take(12).collect();
+    crate::storage::atomic(&dir.join(format!("{stamp}-{short}.json")),&serde_json::to_vec_pretty(&record)?)
 }
 
 /// 全部基准记录，按时间先后。
@@ -790,13 +822,17 @@ pub fn evidence(project: &Project, candidate: &str) -> Option<Evidence> {
     let latest = records.last()?;
     let machine = latest.machine.clone();
     // 只在同一台机器的记录之间比较。
-    let same: Vec<&Record> = records.iter().filter(|record| record.machine.cpu == machine.cpu).collect();
+    let inputs = fingerprint(project).ok();
+    let matches = |record:&Record| record.version<2 || inputs.as_ref()==Some(&record.inputs);
+    let same: Vec<&Record> = records.iter().filter(|record| record.machine.cpu == machine.cpu
+        && record.machine.host == machine.host && record.machine.os == machine.os && record.machine.arch == machine.arch
+        && record.machine.cores == machine.cores && record.machine.features == machine.features).collect();
     let mut newest: BTreeMap<String, (&Record, &BenchResult)> = BTreeMap::new();
     let mut current: BTreeMap<String, (&Record, &BenchResult)> = BTreeMap::new();
     for record in &same {
         for bench in &record.benches {
             newest.insert(bench.id.clone(), (record, bench));
-            if record.candidate == candidate {
+            if record.candidate == candidate && matches(record) {
                 current.insert(bench.id.clone(), (record, bench));
             }
         }
@@ -816,7 +852,7 @@ pub fn evidence(project: &Project, candidate: &str) -> Option<Evidence> {
         let before = same
             .iter()
             .rev()
-            .filter(|record| record.candidate != candidate)
+            .filter(|record| record.candidate != candidate && matches(record))
             .find_map(|record| record.benches.iter().find(|other| &other.id == id && other.candidate.ok()));
         if let Some(before) = before {
             changes.push(Change {

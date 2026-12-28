@@ -729,8 +729,8 @@ pub enum Merge {
 /// 把一个里程碑并回主项目。
 pub fn merge(project: &Project, id: &str, sandbox: &str) -> Result<Merge> {
     main_only(project)?;
-    let _one_at_a_time = project.exclusive("merge")?;
     let _alone = project.exclusive(&format!("branch-{}", slug(id)))?;
+    let merging = project.exclusive("merge")?;
     crate::lock::require_intact(project)?;
     let branch = open_branch(project, id)?;
     if branch.needs_review() && shadow::origin(&project.root).is_none() {
@@ -752,11 +752,23 @@ pub fn merge(project: &Project, id: &str, sandbox: &str) -> Result<Merge> {
         return Ok(Merge::Conflicts(update.conflicts));
     }
 
+    let base_evidence = crate::inputs::evidence_hash(project)?;
+    let base_contract = attest::contract_hash(project)?;
+    drop(merging);
     let attestation = attest::evaluate_local(&own, sandbox, false)?;
     let body = attestation.body()?;
     let brief = EvalBrief::from_attestation(&attestation, Trust::Local)?;
     effort::observe(&own, &body.outcome)?;
     let blocking = blocking(project, id, &body.outcome.failed(), sandbox)?;
+    let _publishing = project.exclusive("merge")?;
+    let _evidence = project.exclusive("lock")?;
+    lock::require_intact(project)?;
+    lock::require_intact(&own)?;
+    anyhow::ensure!(base_evidence == crate::inputs::evidence_hash(project)?
+        && base_contract == attest::contract_hash(project)?
+        && base_contract == body.contract
+        && body.candidate == attest::candidate_hash(&own.root, &checks::candidate(&own.root)?.sources)?,
+        "the code, contract or evidence changed while {id} was being checked, run the merge again");
     if !body.outcome.build_ok || !blocking.is_empty() {
         attest::save(&own, &attestation)?;
         // 有检查的说法不对时，出路是由分类 Agent 归类，所以记成发现。
@@ -781,7 +793,7 @@ pub fn merge(project: &Project, id: &str, sandbox: &str) -> Result<Merge> {
     changes.retain(|change| scope.carried(&change.path));
     // 代码两边一致（刚查过），这里等于整份换成分支里的；设计记录可能在这期间又加了行，两边都留。
     apply(&project.root, &three_way(&git, &scope, &update.base, &now, &ours)?.writes)?;
-    let sources = checks::load(&own.root)?.candidate.sources;
+    let sources = checks::candidate(&own.root)?.sources;
     if attest::candidate_hash(&project.root, &sources)? != body.candidate {
         // 写回去的和评估过的不一样：恢复原样，不留半成品。
         let (after, _) = history::write_tree(&git, &scope)?;
@@ -850,7 +862,7 @@ fn blocking(project: &Project, id: &str, failed: &[&CheckResult], sandbox: &str)
 /// 主项目现在的代码在各项检查上的结果：检查 → 通过没有。
 fn on_main(project: &Project, wanted: &str, sandbox: &str) -> Result<BTreeMap<String, bool>> {
     let results = |outcome: &crate::eval::EvalOutcome| outcome.results.iter().map(|result| (result.key(), result.passed)).collect::<BTreeMap<_, _>>();
-    let sources = checks::load(&project.root)?.candidate.sources;
+    let sources = checks::candidate(&project.root)?.sources;
     let candidate = attest::candidate_hash(&project.root, &sources)?;
     let known = attest::load_all(project)?.0.into_iter().filter(|item| item.body.candidate == candidate).map(|item| results(&item.body.outcome)).find(|known| known.contains_key(wanted));
     if let Some(known) = known {
