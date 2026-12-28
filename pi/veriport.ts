@@ -234,7 +234,7 @@ export default function (pi: ExtensionAPI) {
 				throw new Error(`${cwd} is not a VeriPort project (no veriport/guard.json). Pass the project directory as cwd; create it first with veriport init.`);
 			}
 			// The guard records the delegation in this project's event log; refused means the role may not be called now.
-			const refused = askGuard(hookInput(ROLE_TOOL, params as Record<string, unknown>, cwd, "PreToolUse"));
+			const refused = askGuard({ ...hookInput(ROLE_TOOL, params as Record<string, unknown>, cwd, "PreToolUse"), tool_use_id: _toolCallId });
 			if (refused) throw new Error(refused);
 			const promptDir = fs.mkdtempSync(path.join(os.tmpdir(), "veriport-role-"));
 			const promptFile = path.join(promptDir, `${role}.md`);
@@ -397,7 +397,7 @@ export default function (pi: ExtensionAPI) {
 			} finally {
 				fs.rmSync(promptDir, { recursive: true, force: true });
 				// The guard records the role's return in the project's event log.
-				askGuard(hookInput(ROLE_TOOL, params as Record<string, unknown>, cwd, "PostToolUse"));
+				askGuard({ ...hookInput(ROLE_TOOL, params as Record<string, unknown>, cwd, "PostToolUse"), tool_use_id: _toolCallId });
 			}
 		},
 	});

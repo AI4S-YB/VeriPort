@@ -231,7 +231,7 @@ fn a_task_is_deleted_only_from_the_directory_on_the_page_and_only_with_what_was_
         let file = |kind: &str| runs.join(format!("{name}.{kind}"));
         fs::write(file("exit"), "0\n").unwrap();
         fs::write(file("jsonl"), "").unwrap();
-        let run = json!({"id": name, "config": {"agent": "pi", "request": format!("port {name}")}, "workdir": work, "pid": 1, "started_at": "2026-01-02T03:04:05+00:00", "log": file("jsonl"), "errors": file("err"), "exit": file("exit")});
+        let run = json!({"id": name, "config": {"agent": "pi", "request": format!("port {name}")}, "workdir": work, "pid": 2147483646, "started_at": "2026-01-02T03:04:05+00:00", "log": file("jsonl"), "errors": file("err"), "exit": file("exit")});
         fs::write(file("run.json"), run.to_string()).unwrap();
         let made = Command::new(VERIPORT).arg("-C").arg(work.join(format!("port-{name}"))).args(["init", "--request", "x"]).env("HOME", &page.home).env("VERIPORT_RUN_ID", name).output().unwrap();
         assert!(made.status.success());

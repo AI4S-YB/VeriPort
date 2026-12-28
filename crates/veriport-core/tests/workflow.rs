@@ -72,7 +72,7 @@ fn approval_happens_once_and_tampering_is_detected() {
 
     // 改动已封存的参考结果：seal 不会替它更新哈希，check 必须发现。
     write(&p, "tests/oracle/m1/out.sam", "edited\n");
-    assert!(lock::seal(&p).unwrap().is_empty());
+    assert!(lock::seal(&p).is_err(), "完整性已损坏时禁止继续封存");
     let check = lock::check(&p).unwrap();
     assert_eq!(check.modified, vec!["tests/oracle/m1/out.sam".to_string()]);
     assert_eq!(report::summarize(&p).unwrap().verdict, Verdict::Tampered);

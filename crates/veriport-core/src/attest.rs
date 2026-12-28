@@ -299,7 +299,7 @@ pub fn evaluate_submission(home: &Path, submission: &[u8], key: &Path, sandbox: 
         unpack(submission, &stage)?;
         merge_evidence(&home, &stage.join("evidence"))?;
         let project = Project { root: home.clone() };
-        lock::seal(&project)?;
+        lock::seal(&project).map_err(|err| anyhow::anyhow!(tf!("cannot seal the evaluator's evidence, refusing to evaluate: {err:#}", "评估方证据无法封存，拒绝评估：{err:#}")))?;
         let check = lock::check(&project)?;
         if check.approved.is_none() {
             bail!("{}", t!("the evaluator's contract is not approved yet", "评估方的契约尚未批准"));

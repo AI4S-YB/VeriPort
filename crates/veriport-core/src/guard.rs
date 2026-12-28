@@ -199,6 +199,22 @@ impl GuardConfig {
     pub fn decide_bash(&self, locked: bool, role: &str, command: &str) -> Decision {
         let subcommands = veriport_subcommands(command);
         let runs = |name: &str| subcommands.iter().any(|sub| sub == name);
+        if ["env", "recover", "worker", "hosted"].iter().any(|name| runs(name)) {
+            return Decision::Deny(t!("Environment, transfer and recovery controls are reserved for the researcher", "环境、传输与恢复操作由研究者控制").into());
+        }
+        if runs("prepare") && role != "validator" && role != "main" {
+            return Decision::Deny(t!("Only the validator may prepare evidence", "请由验证角色准备验收清单").into());
+        }
+        if runs("seal") && role != "main" {
+            return Decision::Deny(t!("Return the completed evidence manifest to the supervisor for sealing", "请把完成的验收清单交给主会话封存").into());
+        }
+        let flat = command.replace('\\', "/").to_ascii_lowercase();
+        if flat.contains("veriport/.publisher.busy") || flat.contains("veriport/.validations.busy")
+            || ((flat.contains("tests/oracle") || flat.contains("veriport/lock.json"))
+                && flat.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|term|
+                matches!(term, "rm" | "rmdir" | "del" | "unlink" | "mv" | "remove-item" | "move-item" | "rename-item"))) {
+            return Decision::Deny(t!("Do not remove or move reference results. Capture into a new directory", "不可删除或移动参考结果，请采集到新目录").into());
+        }
         if runs("relock") {
             return Decision::Deny(
                 t!(

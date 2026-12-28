@@ -147,7 +147,7 @@ impl Case {
     }
 
     /// 清单里写到的参考结果文件：输出、阶段计数和采集记录。
-    fn references(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn references(&self) -> impl Iterator<Item = &str> {
         self.outputs.iter().map(|spec| spec.oracle.as_str()).chain([self.stages.as_str(), self.reference_run.as_str()]).filter(|rel| !rel.is_empty())
     }
 
@@ -211,7 +211,7 @@ pub struct Checks {
 
 /// 读取项目中的全部验证清单。还没有清单时返回空清单。
 pub fn load(root: &Path) -> Result<Checks> {
-    let (candidate, files) = read(root)?;
+    let (candidate, files) = read(root, |_| true)?;
     let checks = Checks { candidate, cases: files.into_iter().flat_map(|(_, cases)| cases).collect() };
     validate(&checks)?;
     Ok(checks)
@@ -219,10 +219,10 @@ pub fn load(root: &Path) -> Result<Checks> {
 
 /// 只要某些清单文件里的用例，按文件的相对路径挑。
 pub fn load_where(root: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<Case>> {
-    Ok(read(root)?.1.into_iter().filter(|(rel, _)| keep(rel)).flat_map(|(_, cases)| cases).collect())
+    Ok(read(root, keep)?.1.into_iter().flat_map(|(_, cases)| cases).collect())
 }
 
-fn read(root: &Path) -> Result<(Candidate, Vec<(String, Vec<Case>)>)> {
+fn read(root: &Path, keep: impl Fn(&str) -> bool) -> Result<(Candidate, Vec<(String, Vec<Case>)>)> {
     let candidate_path = root.join(CANDIDATE_FILE);
     let candidate = match fs::read_to_string(&candidate_path) {
         Ok(text) => serde_yaml_ng::from_str(&text).with_context(|| tf!("{CANDIDATE_FILE} is malformed", "{CANDIDATE_FILE} 格式错误"))?,
@@ -244,6 +244,7 @@ fn read(root: &Path) -> Result<(Candidate, Vec<(String, Vec<Case>)>)> {
     let mut listed = Vec::new();
     for path in files {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !keep(&format!("{CASES_DIR}/{name}")) { continue; }
         let text = fs::read_to_string(&path).with_context(|| tf!("Cannot read {CASES_DIR}/{name}", "无法读取 {CASES_DIR}/{name}"))?;
         let file: CaseFile =
             serde_yaml_ng::from_str(&text).with_context(|| tf!("{CASES_DIR}/{name} is malformed", "{CASES_DIR}/{name} 格式错误"))?;
@@ -252,7 +253,7 @@ fn read(root: &Path) -> Result<(Candidate, Vec<(String, Vec<Case>)>)> {
     Ok((candidate, listed))
 }
 
-fn validate(checks: &Checks) -> Result<()> {
+pub(crate) fn validate(checks: &Checks) -> Result<()> {
     let mut seen = BTreeSet::new();
     for case in &checks.cases {
         let id = &case.id;

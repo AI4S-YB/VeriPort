@@ -25,6 +25,8 @@ pub struct LockFile {
     pub version: u32,
     pub contract: Option<ContractLock>,
     pub evidence: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub milestones: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -109,7 +111,7 @@ pub fn walk(root: &Path) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn evidence_files(project: &Project) -> Result<Vec<String>> {
+pub(crate) fn evidence_files(project: &Project) -> Result<Vec<String>> {
     let patterns = glob_set(&project.guard()?.lock.evidence)?;
     Ok(walk(&project.root)?
         .into_iter()
@@ -120,13 +122,20 @@ fn evidence_files(project: &Project) -> Result<Vec<String>> {
 pub fn load(project: &Project) -> Result<LockFile> {
     match fs::read_to_string(project.path(LOCK)) {
         Ok(text) => serde_json::from_str(&text).with_context(|| tf!("{LOCK} is malformed", "{LOCK} 格式错误")),
-        Err(_) => Ok(LockFile::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !project.path("veriport/.locked.busy").try_exists()? => Ok(LockFile::default()),
+        Err(e) => Err(e).with_context(|| tf!("cannot read {LOCK}", "无法读取 {LOCK}")),
     }
 }
 
 pub(crate) fn save(project: &Project, lock: &LockFile) -> Result<()> {
     let text = serde_json::to_string_pretty(lock)? + "\n";
-    fs::write(project.path(LOCK), text).with_context(|| tf!("cannot write {LOCK}", "无法写入 {LOCK}"))
+    crate::storage::claim(project)?;
+    crate::storage::atomic(&project.path(LOCK), text.as_bytes())?;
+    let marker = project.path("veriport/.locked.busy");
+    if !marker.try_exists()? {
+        crate::storage::atomic(&marker, b"1\n")?;
+    }
+    Ok(())
 }
 
 /// 契约是否已批准。锁文件损坏时按已锁定处理，避免借此绕过防护。
@@ -156,6 +165,7 @@ fn now() -> String {
 
 /// 首次批准契约。已批准过则拒绝，修改必须走 relock。
 pub fn approve(project: &Project, by: &str) -> Result<LockFile> {
+    let _alone = project.exclusive("lock")?;
     let mut lock = load(project)?;
     if let Some(existing) = &lock.contract {
         bail!(
@@ -209,12 +219,14 @@ pub fn approve(project: &Project, by: &str) -> Result<LockFile> {
         approved_at: now(),
         files: hash_contract_group(project)?,
     });
+    crate::evidence::preserve(project, &lock)?;
     save(project, &lock)?;
     Ok(lock)
 }
 
 /// 研究者修改契约或验收标准后重新锁定：契约组和全部证据文件都按当前内容重算。
 pub fn relock(project: &Project, by: &str) -> Result<LockFile> {
+    let _gate = crate::storage::capture_gate(project, true)?;
     let _alone = project.exclusive("lock")?;
     let mut evidence = BTreeMap::new();
     for rel in evidence_files(project)? {
@@ -229,32 +241,30 @@ pub fn relock(project: &Project, by: &str) -> Result<LockFile> {
             files: hash_contract_group(project)?,
         }),
         evidence,
+        milestones: load(project)?.milestones,
     };
+    crate::evidence::preserve(project, &lock)?;
     save(project, &lock)?;
     Ok(lock)
 }
 
 /// 封存新增的证据文件，返回本次新封存的路径。已封存的条目不会被更新。
 pub fn seal(project: &Project) -> Result<Vec<String>> {
-    let _alone = project.exclusive("lock")?;
-    let mut lock = load(project)?;
-    let mut added = Vec::new();
-    for rel in evidence_files(project)? {
-        if !lock.evidence.contains_key(&rel) {
-            let hash = hash_file(&project.path(&rel))?;
-            lock.evidence.insert(rel.clone(), hash);
-            added.push(rel);
-        }
-    }
-    if !added.is_empty() {
-        lock.version = 1;
-        save(project, &lock)?;
-    }
-    Ok(added)
+    Ok(crate::evidence::publish(project, None, false)?.0)
 }
 
-pub fn check(project: &Project) -> Result<CheckReport> {
-    let lock = load(project)?;
+/// Used before seal, submit, merge and resume. Avoid walking unsealed inputs.
+pub fn require_intact(project: &Project) -> Result<()> {
+    let report = verify(project, &load(project)?)?;
+    if !report.intact() {
+        let paths = report.modified.iter().chain(&report.missing).cloned().collect::<Vec<_>>().join(", ");
+        bail!("{}", tf!("Locked files changed or missing: {paths}. Run veriport recover --dry-run before continuing",
+            "已锁定文件被修改或缺失：{paths}。请先运行 veriport recover --dry-run 查看恢复方案"));
+    }
+    Ok(())
+}
+
+pub(crate) fn verify(project: &Project, lock: &LockFile) -> Result<CheckReport> {
     let mut report = CheckReport {
         sealed: lock.evidence.len(),
         ..Default::default()
@@ -266,7 +276,7 @@ pub fn check(project: &Project) -> Result<CheckReport> {
         locked.extend(contract.files.iter());
     }
     for (rel, expected) in locked {
-        let path = project.path(rel);
+        let path = crate::storage::check_path(&project.root, rel)?;
         if !path.is_file() {
             report.missing.push(rel.clone());
         } else if &hash_file(&path)? != expected {
@@ -274,6 +284,12 @@ pub fn check(project: &Project) -> Result<CheckReport> {
         }
     }
 
+    Ok(report)
+}
+
+pub fn check(project: &Project) -> Result<CheckReport> {
+    let lock = load(project)?;
+    let mut report = verify(project, &lock)?;
     report.unsealed = evidence_files(project)?
         .into_iter()
         .filter(|rel| !lock.evidence.contains_key(rel))

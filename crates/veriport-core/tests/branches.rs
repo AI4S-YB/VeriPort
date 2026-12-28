@@ -102,11 +102,12 @@ fn what_can_start_follows_the_needs_and_the_users_limit() {
     let plan = branches::plan(&p, 2).unwrap();
     assert_eq!((ids(&plan.ready), plan.free), (vec!["M1"], 2));
     assert_eq!(plan.waiting.iter().map(|waiting| (waiting.milestone.id.as_str(), waiting.on.join(","))).collect::<Vec<_>>(), [("M2", "M1".into()), ("M3", "M1".into()), ("M4", "M2,M3".into()), ("M5", "M4".to_string())]);
-    assert_eq!(plan.prepare, ["M4"], "前面三个已经封存了用例");
+    assert!(plan.prepare.is_empty(), "M4 还有两层依赖，不提前封存");
     assert!(branches::start(&p, "M2", 2).unwrap_err().to_string().contains("M1"));
     assert!(branches::start(&p, "M9", 2).is_err());
 
     let p = with_first("limit");
+    assert_eq!(branches::plan(&p, 2).unwrap().prepare, ["M4"]);
     assert_eq!(ids(&branches::plan(&p, 2).unwrap().ready), ["M2", "M3"]);
     let two = open(&p, "M2");
     assert!(branches::start(&p, "M2", 2).is_err(), "已经开着了");

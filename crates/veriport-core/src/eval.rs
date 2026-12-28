@@ -302,12 +302,50 @@ pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: 
     if !input_dir.is_dir() {
         bail!("{}", tf!("Input directory does not exist: {input}", "输入目录不存在：{input}"));
     }
-    let out_dir = root.join(out);
-    if out_dir.exists() {
-        bail!("{}", tf!("{out} already exists: a reference result cannot be overwritten, use another directory", "{out} 已存在：参考结果不能覆盖，换一个目录"));
-    }
-    fs::create_dir_all(&out_dir)?;
-    let (input_dir, out_dir) = (fs::canonicalize(input_dir)?, fs::canonicalize(out_dir)?);
+    capture_to(root, out, |staging| capture_into(root, &input_dir, staging, command, expect_exit, once))
+}
+
+/// A reference run, including its retry, is never observable as a partially
+/// populated oracle. The destination and lock are checked again at publication.
+pub(crate) fn capture_to<T>(root: &Path, out: &str, run: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    use crate::{lock, storage, Project};
+    let out = storage::relative(out)?;
+    let project = Project { root: root.canonicalize()? };
+    let managed = project.path(crate::project::GUARD).try_exists()? || project.path(crate::project::LOCK).try_exists()?;
+    let _gate = managed.then(|| storage::capture_gate(&project, false)).transpose()?;
+    let check_target = || -> Result<PathBuf> {
+        let target = storage::check_path(&project.root, &out)?;
+        if managed {
+            let locked = lock::load(&project)?;
+            let prefix = out.to_lowercase();
+            let overlaps = |key: &String| {
+                let key = key.to_lowercase();
+                key == prefix || key.starts_with(&format!("{prefix}/")) || prefix.starts_with(&format!("{key}/"))
+                    || key.strip_suffix("/run.json").is_some_and(|dir| prefix.starts_with(&format!("{dir}/")))
+            };
+            if locked.evidence.keys().chain(locked.contract.iter().flat_map(|group| group.files.keys())).any(overlaps) {
+                bail!("{}", tf!("{out} is sealed, choose a new capture directory", "{out} 已封存，请使用新的采集目录"));
+            }
+        }
+        if target.try_exists()? {
+            bail!("{}", tf!("{out} already exists: a reference result cannot be overwritten, use another directory", "{out} 已存在：参考结果不能覆盖，换一个目录"));
+        }
+        Ok(target)
+    };
+    check_target()?;
+    let scratch = storage::Scratch::new(project.root.parent().context("no parent for capture staging")?)?;
+    let staging = scratch.0.join("result");
+    fs::create_dir(&staging)?;
+    let result = run(&staging)?;
+    let _commit = managed.then(|| project.exclusive("lock")).transpose()?;
+    let target = check_target()?;
+    fs::create_dir_all(target.parent().context("missing destination parent")?)?;
+    fs::rename(&staging, target).context("publishing completed reference capture")?;
+    Ok(result)
+}
+
+pub(crate) fn capture_into(root: &Path, input: &Path, staging: &Path, command: &str, expect_exit: i32, once: bool) -> Result<ReferenceRun> {
+    let (input_dir, out_dir) = (fs::canonicalize(input)?, fs::canonicalize(staging)?);
     let script = command.replace("{input}", &sh_quote(&input_dir)).replace("{out}", &sh_quote(&out_dir));
     let captured_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     let (mut seconds, peak_rss) = run_reference(root, &script, &out_dir, expect_exit)?;

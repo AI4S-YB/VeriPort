@@ -74,7 +74,8 @@ veriport corpus status   # probe library: inputs accumulated by other ports on t
 veriport corpus import   # import these inputs and generate new probes (run by the validator, followed by a dry run and sealing)
 veriport corpus export   # store this project's probe inputs and diverging inputs in the probe library
 veriport finding new     # create a new finding
-veriport seal            # seal newly added reference results, input data and acceptance list
+veriport prepare M1 --file tests/acceptance/cases/m1.yaml  # validator, repeat --file as needed
+veriport seal --milestone M1   # supervisor, after the validator returns
 veriport check           # verify that the sealed content has not been altered
 veriport report          # generate validation/REPORT.md
 ```

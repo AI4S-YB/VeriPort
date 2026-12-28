@@ -46,10 +46,14 @@ fn capture_of(oracle: &str) -> impl Iterator<Item = (&str, &str)> {
 
 /// 核对这次要封存的用例。已经封存的不看：它们改不了，出路是研究者裁决。
 pub fn survey(project: &Project) -> Result<Survey> {
+    survey_where(project, |_| true)
+}
+
+pub(crate) fn survey_where(project: &Project, selected: impl Fn(&str) -> bool) -> Result<Survey> {
     let sealed = lock::load(project)?.evidence;
     let mut survey = Survey::default();
     let mut once = BTreeSet::new();
-    for case in checks::load_where(&project.root, |rel| !sealed.contains_key(rel))? {
+    for case in checks::load_where(&project.root, |rel| !sealed.contains_key(rel) && selected(rel))? {
         if case.exposes_answers() {
             survey.exposed.push(case.id.clone());
         }
@@ -102,7 +106,10 @@ pub fn survey(project: &Project) -> Result<Survey> {
 
 /// 核对之后封存。有参考软件自己都复现不了的比较，或者参考结果会随输入交给被测程序时，什么都不封存。
 pub fn seal(project: &Project) -> Result<(Vec<String>, Survey)> {
-    let survey = survey(project)?;
+    crate::evidence::publish(project, None, true)
+}
+
+pub(crate) fn require_stable(survey: &Survey) -> Result<()> {
     if !survey.exposed.is_empty() {
         bail!(
             "{}",
@@ -137,5 +144,5 @@ pub fn seal(project: &Project) -> Result<(Vec<String>, Survey)> {
             )
         );
     }
-    Ok((lock::seal(project)?, survey))
+    Ok(())
 }

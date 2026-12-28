@@ -160,6 +160,10 @@ struct ProbeFile {
 
 /// 读取项目中的全部探测。还没有探测时返回空表。
 pub fn load(root: &Path) -> Result<Vec<Probe>> {
+    load_where(root, |_| true)
+}
+
+pub(crate) fn load_where(root: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<Probe>> {
     let mut files = Vec::new();
     if let Ok(entries) = fs::read_dir(root.join(PROBES_DIR)) {
         for entry in entries.flatten() {
@@ -175,6 +179,7 @@ pub fn load(root: &Path) -> Result<Vec<Probe>> {
     let mut probes = Vec::new();
     for path in files {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !keep(&format!("{PROBES_DIR}/{name}")) { continue; }
         let text = fs::read_to_string(&path).with_context(|| tf!("Cannot read {PROBES_DIR}/{name}", "无法读取 {PROBES_DIR}/{name}"))?;
         let file: ProbeFile =
             serde_yaml_ng::from_str(&text).with_context(|| tf!("{PROBES_DIR}/{name} is malformed", "{PROBES_DIR}/{name} 格式错误"))?;

@@ -498,6 +498,68 @@ pub(crate) fn perf_done(project: &Project) -> Option<String> {
 
 // ───────────────────────── 一次调用的时间 ─────────────────────────
 
+/// A validator lease spans two separate hook processes. The post-hook releases
+/// its own lease only. An expired/aborted run cannot block the next session.
+#[derive(Serialize, Deserialize)]
+struct Validation {
+    id: String,
+    run: String,
+    expires: u64,
+    milestone: String,
+}
+
+const VALIDATIONS: &str = "veriport/.validations.busy";
+
+fn active_validations(project: &Project) -> Result<Vec<Validation>> {
+    let path = project.path(VALIDATIONS);
+    if !path.try_exists()? { return Ok(Vec::new()) }
+    let mut list: Vec<Validation> = serde_json::from_slice(&fs::read(path)?)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    list.retain(|item| {
+        if item.expires <= now { return false }
+        if item.run.is_empty() || !crate::owners::plain(&item.run) { return true }
+        let Some(parent) = project.root.parent() else { return true };
+        !parent.join(crate::launch::RUNS_DIR).join(format!("{}.exit", item.run)).exists()
+    });
+    Ok(list)
+}
+
+pub(crate) fn require_idle_validators(project: &Project, milestone: Option<&str>) -> Result<()> {
+    if active_validations(project)?.iter().any(|v| milestone.is_none_or(|m| v.milestone.is_empty() || v.milestone == m)) {
+        anyhow::bail!("{}", t!("Validators are still working. Wait for their handoff before sealing", "仍有验证任务，等它们交回后再封存"));
+    }
+    Ok(())
+}
+
+pub fn validation_hook(project: &Project, description: &str, call: &str, after: bool) -> Result<()> {
+    let home = branches::home(project);
+    let _gate = home.exclusive("validation-gate")?;
+    let mut list = active_validations(&home)?;
+    let run = std::env::var(events::RUN_ENV).unwrap_or_default();
+    let id = crate::lock::hash_bytes(format!("{run}\n{call}\n{description}").as_bytes());
+    if after {
+        list.retain(|v| v.id != id);
+    } else {
+        let limit = 1;
+        anyhow::ensure!(list.len() < limit, "{}", t!("A validator is active. Wait for it to return", "已有验证任务正在进行，请等它交回"));
+        let words: Vec<_> = description.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-').collect();
+        let named: Vec<_> = home.milestones()?.into_iter().filter(|m| words.contains(&m.id.as_str())).map(|m| m.id).collect();
+        let milestone = if crate::lock::is_locked(&home) {
+            anyhow::ensure!(named.len() == 1, "{}", t!("Name one milestone ID in the validator description", "验证任务描述中须给出一个里程碑编号"));
+            let plan = branches::plan(&home, branches::limit())?;
+            let id = &named[0];
+            anyhow::ensure!(branches::preparation_window(&plan, 1).contains(id) || home.state()?.milestones.get(id).is_some_and(|s| s == "passed"),
+                "{}", tf!("{id} is not ready for validation yet. Follow veriport branch", "{id} 尚未到验证时间，请按 veriport branch 调度"));
+            anyhow::ensure!(!list.iter().any(|item| item.milestone == *id), "{id} already has a validator");
+            id.clone()
+        } else { String::new() };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let expires = now + role_limit().map_or(86400, |limit| limit.as_secs().saturating_add(300));
+        list.push(Validation { id, run, expires, milestone });
+    }
+    crate::storage::atomic(&home.path(VALIDATIONS), &serde_json::to_vec(&list)?)
+}
+
 fn role_limit() -> Option<Duration> {
     let minutes = std::env::var(ROLE_MINUTES_ENV).ok().and_then(|text| text.trim().parse::<f64>().ok()).filter(|minutes| minutes.is_finite() && *minutes >= 0.0).unwrap_or(f64::from(ROLE_MINUTES));
     (minutes > 0.0).then(|| Duration::from_secs_f64(minutes * 60.0))

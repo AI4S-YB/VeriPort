@@ -342,12 +342,13 @@ impl Project {
 
     pub fn save_state(&self, state: &State) -> Result<()> {
         let text = serde_json::to_string_pretty(state)? + "\n";
-        fs::write(self.path(STATE), text).with_context(|| tf!("cannot write {STATE}", "无法写入 {STATE}"))
+        crate::storage::atomic(&self.path(STATE), text.as_bytes())
     }
 
     /// 改动共用文件（状态、锁、分支登记）之前先占住：几个 Agent 会同时运行 veriport 命令，
     /// 各自“读出、改、写回”会丢掉别人刚写的。返回值放手时释放；进程被杀，系统也会释放。
     pub(crate) fn exclusive(&self, what: &str) -> Result<fs::File> {
+        crate::storage::claim(self)?;
         let rel = format!("veriport/.{what}.busy");
         let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.path(&rel)).with_context(|| tf!("cannot write {rel}", "无法写入 {rel}"))?;
         file.lock().with_context(|| rel)?;

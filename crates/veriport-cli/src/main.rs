@@ -67,7 +67,28 @@ enum Command {
         by: String,
     },
     /// Seal newly added reference results and acceptance checks
-    Seal,
+    Seal {
+        #[arg(long)]
+        milestone: Option<String>,
+    },
+    /// Hand off completed case and probe declarations for one milestone
+    Prepare {
+        milestone: String,
+        #[arg(long = "file", required = true)]
+        files: Vec<String>,
+    },
+    /// Preview or restore original bytes while keeping the existing lock
+    Recover {
+        #[arg(long, conflicts_with = "apply")]
+        dry_run: bool,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        milestone: Option<String>,
+        /// Optional backup root with matching relative paths
+        #[arg(long)]
+        from: Option<std::path::PathBuf>,
+    },
     /// Verify that locked files are unchanged; exits with status 1 if any changed
     Check,
     /// Summary of milestones and findings
@@ -1157,8 +1178,19 @@ fn guard_hook() -> ExitCode {
     let project = report.root.clone().map(|root| Project { root });
     let arg = |key: &str| input.tool_input.get(key).and_then(|v| v.as_str()).unwrap_or("");
     let delegation = matches!(input.tool_name.as_str(), "Task" | "Agent");
-    let after = input.hook_event_name.as_deref() == Some("PostToolUse");
+    let after = matches!(input.hook_event_name.as_deref(), Some("PostToolUse" | "PostToolUseFailure"));
 
+    if delegation && report.decision == Decision::Allow && guard::role_from_agent_type(Some(arg("subagent_type"))) == "validator" {
+        let raw: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        let call = raw.get("tool_use_id").and_then(|id| id.as_str()).unwrap_or_default();
+        if let Some(project) = &project {
+            if let Err(reason) = effort::validation_hook(project, arg("description"), call, after) {
+                report.decision = Decision::Deny(format!("veriport: {reason:#}"));
+            }
+        } else if !after {
+            report.decision = Decision::Deny(t!("Specify the project directory in the validator description", "请在验证任务描述里注明项目目录").into());
+        }
+    }
     if let (Some(project), Decision::Allow, false) = (&project, &report.decision, after) {
         let refused = if delegation {
             // 判断不了时放行：这一层只是防止原地打转，不该让流程停下。
@@ -1176,6 +1208,17 @@ fn guard_hook() -> ExitCode {
         }
     }
 
+    if delegation && (after || report.decision == Decision::Allow) && guard::role_from_agent_type(Some(arg("subagent_type"))) == "validator" {
+        let raw: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        let call = raw.get("tool_use_id").and_then(|id| id.as_str()).unwrap_or_default();
+        if let Some(project) = &project {
+            if let Err(reason) = effort::validation_hook(project, arg("description"), call, after) {
+                report.decision = Decision::Deny(format!("veriport: {reason:#}"));
+            }
+        } else if !after {
+            report.decision = Decision::Deny(t!("Specify the project directory in the validator description", "请在验证任务描述里注明项目目录").into());
+        }
+    }
     if let Some(project) = &project {
         if delegation && (after || report.decision == Decision::Allow) {
             // 监督者把工作交给角色 Agent，以及角色 Agent 返回。
@@ -1666,8 +1709,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
             snapshots::record(&project, Moment::Relock, &by, None);
             println!("{}", tf!("Relocked (approved by: {by}, {} evidence files)", "已重新锁定（批准人：{by}，证据文件 {} 个）", lock.evidence.len()));
         }
-        Command::Seal => {
-            let (added, survey) = steady::seal(&project)?;
+        Command::Recover { apply, milestone, from, .. } => {
+            let plan = veriport_core::evidence::recover(&project, milestone.as_deref(), from.as_deref(), apply)?;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+            if apply { lock::require_intact(&project)?; }
+        }
+        Command::Prepare { milestone, files } => {
+            let n = veriport_core::evidence::prepare(&project, &milestone, &files)?;
+            println!("{}", tf!("Prepared {n} files for {milestone}", "已为 {milestone} 准备 {n} 个文件"));
+        }
+        Command::Seal { milestone } => {
+            let (added, survey) = match milestone {
+                Some(id) => veriport_core::evidence::seal(&project, &id)?,
+                None => steady::seal(&project)?,
+            };
             if !added.is_empty() {
                 let shown: Vec<&str> = added.iter().take(6).map(String::as_str).collect();
                 let more = if added.len() > shown.len() { tf!(" and more, {} in total", " 等 {} 个", added.len()) } else { String::new() };

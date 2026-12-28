@@ -123,7 +123,7 @@ fn edit<T>(project: &Project, change: impl FnOnce(&mut Registry) -> Result<T>) -
     let _alone = project.exclusive("branches")?;
     let mut registry = load(project)?;
     let done = change(&mut registry)?;
-    fs::write(project.path(FILE), serde_json::to_string_pretty(&registry)? + "\n").with_context(|| tf!("cannot write {FILE}", "无法写入 {FILE}"))?;
+    crate::storage::atomic(&project.path(FILE), (serde_json::to_string_pretty(&registry)? + "\n").as_bytes())?;
     Ok(done)
 }
 
@@ -256,13 +256,26 @@ pub fn plan(project: &Project, limit: usize) -> Result<Plan> {
         }
     }
     plan.free = limit.saturating_sub(occupied);
-    // 提前量等于并行数：再往前的多半会随着前面的发现改。
+    // 只为可开始的工作和下一层依赖准备验收。并行度不能让这条边界一直向后移动。
     let sealed = sealed_cases(project)?;
-    plan.prepare = plan.ready.iter().chain(plan.waiting.iter().map(|waiting| &waiting.milestone)).take(limit * 2).map(|m| m.id.clone()).filter(|id| !sealed.contains(id)).take(limit).collect();
+    let window = preparation_window(&plan, 1);
+    plan.prepare = plan.ready.iter().chain(plan.waiting.iter().map(|waiting| &waiting.milestone))
+        .map(|m| m.id.clone()).filter(|id| window.contains(id) && !sealed.contains(id)).take(limit).collect();
     Ok(plan)
 }
 
 /// 已经封存了验收用例的里程碑。清单正在编写、暂时读不懂时算作没有。
+pub(crate) fn preparation_window(plan: &Plan, ahead: usize) -> BTreeSet<String> {
+    let mut available: BTreeSet<_> = plan.open.iter().map(|(m, _)| m.id.clone())
+        .chain(plan.ready.iter().chain(&plan.merged).map(|m| m.id.clone())).collect();
+    for _ in 0..ahead {
+        let more: Vec<_> = plan.waiting.iter().filter(|w| w.on.iter().all(|id| available.contains(id)))
+            .map(|w| w.milestone.id.clone()).collect();
+        available.extend(more);
+    }
+    available
+}
+
 fn sealed_cases(project: &Project) -> Result<BTreeSet<String>> {
     let locked = lock::load(project)?;
     let mut ids = BTreeSet::new();
@@ -717,6 +730,7 @@ pub fn merge(project: &Project, id: &str, sandbox: &str) -> Result<Merge> {
     main_only(project)?;
     let _one_at_a_time = project.exclusive("merge")?;
     let _alone = project.exclusive(&format!("branch-{}", slug(id)))?;
+    crate::lock::require_intact(project)?;
     let branch = open_branch(project, id)?;
     if branch.needs_review() && shadow::origin(&project.root).is_none() {
         bail!(

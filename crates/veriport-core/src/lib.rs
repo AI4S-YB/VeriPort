@@ -27,6 +27,7 @@ macro_rules! tf {
 }
 
 pub mod accepted;
+pub mod storage;
 pub mod advice;
 pub mod attest;
 pub mod bench;
@@ -40,6 +41,7 @@ pub mod decide;
 pub mod effort;
 pub mod eval;
 pub mod events;
+pub mod evidence;
 pub mod findings;
 pub mod guard;
 pub mod guard_git;
