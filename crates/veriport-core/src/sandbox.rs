@@ -61,6 +61,13 @@ fn bubblewrap_available() -> bool {
 pub fn detect(preference: &str) -> Result<Sandbox> {
     match preference {
         "none" => Ok(Sandbox::None),
+        "required" => {
+            let selected = detect("auto")?;
+            if selected == Sandbox::None {
+                bail!("{}",t!("A working sandbox is required", "需要可用的沙箱"));
+            }
+            Ok(selected)
+        }
         "sandbox-exec" if seatbelt_available() => Ok(Sandbox::Seatbelt),
         "bwrap" if bubblewrap_available() => Ok(Sandbox::Bubblewrap),
         "sandbox-exec" | "bwrap" => bail!("{}", tf!("Sandbox {preference} is not available on this machine", "沙箱 {preference} 在这台机器上不可用")),

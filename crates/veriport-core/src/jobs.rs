@@ -37,6 +37,8 @@ pub(crate) enum Task {
         command: String,
         expect_exit: i32,
         once: bool,
+        #[serde(default)]
+        replayable: bool,
     },
     Bench {
         only: Vec<String>,
@@ -851,7 +853,14 @@ fn manage(dir: &Path, req: &Request, state: &mut Status) -> Result<()> {
     };
     state.set(Phase::Running, "");
     state.save(dir)?;
-    let mut cmd = server_cmd(&req.id, "execute")?;
+    let mut cmd = match std::env::var("VERIPORT_WORKER_SANDBOX").as_deref() {
+        Ok("required") => {
+            crate::isolation::probe()?;
+            crate::isolation::development(dir, &req.id, &req.language, req.host.cpus)?
+        }
+        Err(_) | Ok("none") => server_cmd(&req.id, "execute")?,
+        Ok(other) => bail!("unknown worker sandbox policy {other}"),
+    };
     let output = File::create(dir.join("worker.log"))?;
     cmd.stdout(output.try_clone()?)
         .stderr(output)
@@ -988,6 +997,7 @@ fn perform(req: &Request, project: &Project, work: &Path) -> Result<(Value, inpu
             command,
             expect_exit,
             once,
+            replayable,
             ..
         } => {
             ensure!(
@@ -1004,6 +1014,7 @@ fn perform(req: &Request, project: &Project, work: &Path) -> Result<(Value, inpu
                 command,
                 *expect_exit,
                 *once,
+                *replayable,
             )?;
             let paths = inputs::tree(work, "capture")?
                 .into_iter()
@@ -1105,8 +1116,15 @@ pub(crate) fn development_eval(project: &Project, sandbox: &str) -> Result<attes
         "candidate fingerprint mismatch"
     );
     let outcome: eval::EvalOutcome = serde_json::from_value(data["outcome"].clone())?;
+    let mut snapshot =
+        crate::proof::snapshot(project, &project.root, &branches::not_due(project), false)?;
+    snapshot.platform = data["platform"]
+        .as_str()
+        .context("missing worker platform")?
+        .into();
     let body = attest::Body {
-        version: 1,
+        version: 2,
+        snapshot,
         candidate,
         contract: attest::contract_hash(project)?,
         evaluated_at: data["evaluated_at"]
@@ -1136,6 +1154,7 @@ pub(crate) fn capture(
     command: &str,
     expect_exit: i32,
     once: bool,
+    replayable: bool,
 ) -> Result<eval::ReferenceRun> {
     ensure!(
         storage::relative(out)?.starts_with("tests/oracle/"),
@@ -1150,6 +1169,7 @@ pub(crate) fn capture(
                 command: command.into(),
                 expect_exit,
                 once,
+                replayable,
             },
             None,
             None,

@@ -457,7 +457,7 @@ fn content(project: &Project, rel: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn executable(path: &Path, declared: bool) -> bool {
+pub(crate) fn executable(path: &Path, declared: bool) -> bool {
     if declared {
         return true;
     }

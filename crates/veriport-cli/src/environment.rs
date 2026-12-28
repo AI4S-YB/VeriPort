@@ -39,6 +39,8 @@ pub enum Env {
         profile: String,
     },
     Show,
+    /// Print the approved public contract fingerprint for evaluator provisioning
+    Identity,
     /// Probe each selected role. No project files are sent
     Check,
     /// Show the exact files, hashes and destination before authorizing them
@@ -86,6 +88,15 @@ pub fn run(dir: &Path, cmd: &Env) -> Result<ExitCode> {
     let mut ok = true;
     let value = match cmd {
         Env::Show => serde_json::to_value(environment::route(&root)?)?,
+        Env::Identity => {
+            let project = Project::discover(&root)?;
+            veriport_core::lock::require_intact(&project)?;
+            let digest = veriport_core::attest::contract_hash(&project)?;
+            if digest.is_empty() {
+                bail!("approve the contract first")
+            }
+            serde_json::json!({"contract":digest,"evidence":inputs::evidence_hash(&project)?})
+        }
         Env::Check => {
             let result = environment::check(&root)?;
             ok = result.iter().all(|c| c.problems.is_empty());

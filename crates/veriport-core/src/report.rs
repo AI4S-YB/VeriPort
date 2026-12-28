@@ -72,6 +72,7 @@ impl MilestoneRow {
 #[derive(Debug, Clone)]
 pub struct Evaluation {
     pub evaluated_at: String,
+    pub snapshot: crate::proof::Snapshot,
     pub trust: Trust,
     pub environment: Environment,
     /// 评估之后代码又有改动，结果已经不代表当前代码。
@@ -280,6 +281,7 @@ fn pick(verified: Vec<Verified>, current: &str, rollback: Option<&crate::history
         })?;
     Some(Evaluation {
         evaluated_at: best.body.evaluated_at,
+        snapshot: best.body.snapshot,
         trust: best.trust,
         environment: best.body.environment,
         stale: !fresh,
@@ -311,7 +313,14 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     }
     let state = project.state()?;
     let rollback = state.rollback.as_ref().filter(|mark| mark.candidate == current);
-    let evaluation = pick(same_contract, &current, rollback, &waivers);
+    let (applicable, outdated): (Vec<_>,Vec<_>) = same_contract.into_iter().partition(|item|
+        item.body.candidate != current || crate::proof::applicable(project,&item.body,item.trust).is_ok());
+    let scope_problem=outdated.last().and_then(|item|crate::proof::applicable(project,&item.body,item.trust).err());
+    let mut evaluation = pick(applicable, &current, rollback, &waivers);
+    if evaluation.as_ref().is_none_or(|e|e.stale) && !outdated.is_empty() {
+        evaluation=pick(outdated,&current,rollback,&waivers);
+        if let Some(e)=&mut evaluation {e.stale=true;}
+    }
     let measured = evaluation.as_ref().filter(|e| !e.stale).map(|e| e.outcome.metrics.clone());
     let metrics = Metrics {
         holdout_concordance: measured.as_ref().and_then(|m| m.holdout_concordance),
@@ -461,6 +470,10 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
             "代码在上一次评估之后有改动：已退回到快照 {}，需要重新评估",
             crate::history::short(&rollback.map(|mark| mark.snapshot.clone()).unwrap_or_default())
         )),
+        Some(evaluation) if evaluation.stale && scope_problem.is_some() => blockers.push(tf!(
+            "The evaluation snapshot no longer applies ({}). Evaluate again",
+            "评估快照不再适用（{}），请重新评估",scope_problem.as_ref().unwrap()
+        )),
         Some(evaluation) if evaluation.stale => blockers.push(
             t!(
                 "The code has changed since the last evaluation, which must be run again",
@@ -470,6 +483,9 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
         ),
         Some(evaluation) => {
             let outcome = &evaluation.outcome;
+            if outcome.not_due>0 || (evaluation.trust==Trust::Independent && outcome.holdout_skipped>0) {
+                blockers.push(t!("Incomplete evaluation scope or missing holdout data","评估范围不完整或缺少留出数据").to_owned());
+            }
             if acceptance.require_independent && evaluation.trust != Trust::Independent {
                 blockers.push(
                     t!(
@@ -955,14 +971,30 @@ pub fn render(summary: &Summary) -> String {
                     evaluation.evidence_sealed,
                     if evaluation.stale {
                         t!(
-                            "**The code has changed since this evaluation; the results below are out of date.**",
-                            "**代码在这次评估之后有改动，以下结果已过期。**"
+                            "**This evaluation is out of date.**",
+                            "**这次评估结果已过期。**"
                         )
                     } else {
                         ""
                     }
                 )
             );
+            let snap=&evaluation.snapshot;
+            if !snap.build_inputs.is_empty(){
+                let _=writeln!(out,"{}",tf!(
+                    "Platform `{}` · {} cases in scope · policy v{} · {}\n\nBuild inputs `{}` · public evidence `{}` · holdout version `{}`\n",
+                    "平台 `{}` · 范围内 {} 个用例 · 策略 v{} · {}\n\n构建输入 `{}` · 公开证据 `{}` · 留出版本 `{}`\n",
+                    snap.platform,snap.checks.len(),snap.policy_version,
+                    if !snap.isolation_tested{t!("no isolation proof","未证明隔离")}else if snap.dedicated_runner{
+                        t!("dedicated runner verified","专用执行服务已验证")
+                    }else{t!("sandbox verified","沙箱实测通过")},
+                    snap.build_inputs,snap.public_evidence,snap.holdout_version
+                ));
+                if snap.restricted_service && outcome.build_ok && outcome.metrics.reference_seconds.is_none(){
+                    let _=writeln!(out,"{}\n",t!("No complete paired performance measurement. Check the portable reference commands and their sealed outputs.",
+                        "缺少完整的同机性能测量。请核对可重放的参考命令、程序版本和封存输出。"));
+                }
+            }
             let _ = writeln!(
                 out,
                 "{}",

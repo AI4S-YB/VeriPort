@@ -10,3 +10,10 @@ ssh: ""
 # Directory where the evaluator keeps the acceptance evidence and the holdout data. {project} is replaced with the project directory name.
 # This directory should be outside the agents' working directory.
 remote: ""
+
+# For a restricted Linux evaluation service, configure an SSH alias and a plain
+# project name as remote. Pin the evaluator's public key before approval.
+# policy_version: 2
+# sandbox: required
+# platform: linux-x86_64
+# holdout_version: blind-v1

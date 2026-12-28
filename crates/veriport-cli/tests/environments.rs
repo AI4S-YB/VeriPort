@@ -140,6 +140,42 @@ fn timeout_and_cancel_are_recorded_by_the_worker() {
         .contains("cancelled"));
 }
 
+#[test]
+fn pi_and_claude_validation_hooks_release_on_return_and_failure() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let lab = Lab::new("lease");
+    let invoke = |tool: &str, call: &str, event: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_veriport"))
+            .arg("guard")
+            .env("VERIPORT_HOME", lab.0.join("user"))
+            .env("VERIPORT_LANG", "en")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let message = serde_json::json!({"tool_name":tool,"tool_use_id":call,"hook_event_name":event,
+            "cwd":lab.root(),"tool_input":{"subagent_type":"veriport:validator","description":"M1 prepare cases"}});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&message).unwrap())
+            .unwrap();
+        child.wait().unwrap().code().unwrap()
+    };
+    for tool in ["Agent", "Task"] {
+        assert_eq!(invoke(tool, "first", "PreToolUse"), 0);
+        assert_eq!(invoke(tool, "second", "PreToolUse"), 2);
+        assert_eq!(invoke(tool, "second", "PostToolUseFailure"), 0);
+        assert_eq!(invoke(tool, "second", "PreToolUse"), 2);
+        assert_eq!(invoke(tool, "first", "PostToolUseFailure"), 0);
+        assert_eq!(invoke(tool, "second", "PreToolUse"), 0);
+        assert_eq!(invoke(tool, "second", "PostToolUse"), 0);
+    }
+}
+
 impl Drop for Lab {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);

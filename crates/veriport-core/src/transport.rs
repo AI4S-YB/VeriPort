@@ -92,7 +92,10 @@ pub fn ssh(alias: &str) -> Result<Command> {
     environment::alias(alias)?;
     let mut command = crate::background_command("ssh");
     if let Some(path) = std::env::var_os("VERIPORT_SSH_CONFIG") {
-        ensure!(std::path::Path::new(&path).is_absolute(), "VERIPORT_SSH_CONFIG must be absolute");
+        ensure!(
+            std::path::Path::new(&path).is_absolute(),
+            "VERIPORT_SSH_CONFIG must be absolute"
+        );
         command.arg("-F").arg(path);
     }
     command.args([
@@ -113,6 +116,11 @@ pub fn ssh(alias: &str) -> Result<Command> {
 pub(crate) fn call(host: &Host, packet: Packet) -> Result<Packet> {
     host.validate()?;
     let alias = &host.ssh;
+    let timeout = if packet.header.action == "evaluate" {
+        host.timeout_secs
+    } else {
+        120
+    };
     let mut command = ssh(alias)?;
     command.args(["-oClearAllForwardings=yes", "--", alias, "veriport worker"]);
     let mut child = command
@@ -136,7 +144,7 @@ pub(crate) fn call(host: &Host, packet: Packet) -> Result<Packet> {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if start.elapsed() > Duration::from_secs(120) {
+        if start.elapsed() > Duration::from_secs(timeout) {
             let _ = child.kill();
             let _ = child.wait();
             anyhow::bail!("SSH to {alias} timed out, status unknown");
@@ -185,6 +193,7 @@ fn handle(request: Packet) -> Result<Packet> {
             let probe: environment::Probe = serde_json::from_value(request.header.data)?;
             Packet::ok(environment::capabilities(&probe)?)
         }
+        "evaluate" => crate::proof::handle(request),
         "enqueue" | "status" | "cancel" => crate::jobs::handle(request),
         _ => anyhow::bail!("unsupported worker operation"),
     }

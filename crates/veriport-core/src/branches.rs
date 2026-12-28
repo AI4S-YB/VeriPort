@@ -864,7 +864,8 @@ fn on_main(project: &Project, wanted: &str, sandbox: &str) -> Result<BTreeMap<St
     let results = |outcome: &crate::eval::EvalOutcome| outcome.results.iter().map(|result| (result.key(), result.passed)).collect::<BTreeMap<_, _>>();
     let sources = checks::candidate(&project.root)?.sources;
     let candidate = attest::candidate_hash(&project.root, &sources)?;
-    let known = attest::load_all(project)?.0.into_iter().filter(|item| item.body.candidate == candidate).map(|item| results(&item.body.outcome)).find(|known| known.contains_key(wanted));
+    let known = attest::load_all(project)?.0.into_iter().filter(|item| item.body.candidate == candidate && item.body.contract == attest::contract_hash(project).unwrap_or_default()
+        && crate::proof::applicable(project, &item.body, item.trust).is_ok()).map(|item| results(&item.body.outcome)).find(|known| known.contains_key(wanted));
     if let Some(known) = known {
         return Ok(known);
     }

@@ -492,6 +492,10 @@ pub struct Capabilities {
     pub shell: bool,
     pub sandbox: String,
     pub evaluator_key: Option<String>,
+    #[serde(default)]
+    pub isolation_tested: bool,
+    #[serde(default)]
+    pub dedicated_runner: bool,
     pub gateway_reachable: Option<bool>,
     pub agents: Vec<String>,
     pub plugin: bool,
@@ -577,6 +581,13 @@ pub(crate) fn capabilities(probe: &Probe) -> Result<Capabilities> {
         } else {
             "n/a".into()
         },
+        isolation_tested: build
+            && (probe.role == "evaluation"
+                || std::env::var("VERIPORT_WORKER_SANDBOX").as_deref() == Ok("required"))
+            && crate::isolation::probe().is_ok(),
+        dedicated_runner: probe.role == "evaluation"
+            && service == "evaluation"
+            && crate::isolation::probe_dedicated().is_ok(),
         evaluator_key: if probe.role == "evaluation" {
             attest::public_key(&attest::default_key_path()).ok()
         } else {
@@ -662,6 +673,16 @@ pub fn check(root: &Path) -> Result<Vec<Check>> {
                     }
                 }
                 if role == "evaluation" {
+                    if c.service != "evaluation" {
+                        problems.push("expected restricted evaluation service".into());
+                    }
+                    if route.profile.evaluation.sandbox == "none" {
+                        if !c.dedicated_runner {
+                            problems.push("dedicated isolation runner unavailable".into());
+                        }
+                    } else if !c.isolation_tested {
+                        problems.push("isolated evaluation unavailable".into());
+                    }
                     if c.evaluator_key.is_none() {
                         problems.push("no evaluator key".into())
                     }
@@ -670,6 +691,17 @@ pub fn check(root: &Path) -> Result<Vec<Check>> {
                     {
                         problems.push("sandbox unavailable".into())
                     }
+                }
+                if host.is_some()
+                    && matches!(role, "execution" | "scheduler")
+                    && c.service
+                        != if role == "execution" {
+                            "development"
+                        } else {
+                            "scheduler"
+                        }
+                {
+                    problems.push(format!("incorrect worker role: {}", c.service));
                 }
                 if role == "scheduler" || role == "authoring" {
                     if !c.git {

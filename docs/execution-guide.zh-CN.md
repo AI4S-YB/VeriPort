@@ -58,3 +58,24 @@ build 与 test 在干净的工作目录运行 candidate.yaml 的 build 和 unit 
 验证角色一次处理一个里程碑，完成后运行 `veriport prepare M1 --file tests/acceptance/cases/m1.yaml`，每份用例或探测清单各用一次 `--file`。主管在角色交回后执行 `veriport seal --milestone M1`。清单需明确属于该里程碑。发布时再次核对哈希。新参考结果只能采集到未使用过的目录。全局 seal 只适用于没有并发准备任务的兼容流程。
 
 `veriport recover --dry-run` 列出损坏路径、当前和预期哈希、可用快照。也可以加 `--from <备份根目录>` 提供原有相对目录结构。研究者确认后使用 `--apply`，可选 `--milestone M1` 只恢复有归属登记的文件。原有损坏字节和恢复日志保存在用户目录的 vault 中。最后执行 `veriport check`。找不到完全匹配的原件时保留阻塞状态，不要用重新封存或重锁替代恢复。
+
+## 独立验收
+
+在批准契约前由研究者填写 `veriport/evaluator.yaml`。以下示例使用与开发执行服务分开的账号，允许两者放在同一台 Linux 服务器上。专用验收电脑同样可用此配置。
+
+```yaml
+public_keys: ["替换为验收服务的公钥"]
+ssh: lab-evaluator
+remote: research-demo
+policy_version: 2
+sandbox: required
+platform: linux-x86_64
+holdout_version: blind-v1
+```
+
+1. 在验收端安装同版 VeriPort、Rust、链接器、bubblewrap 和依赖，单独设置 `VERIPORT_HOME` 和 `VERIPORT_WORKER_ROOT`。用 `umask 077` 创建服务目录。以评估账号运行一次 `veriport keygen`，只向研究者提供公钥。用专属 SSH 密钥和 `restrict,command="/absolute/path/to/evaluator-wrapper"` 限制入口。包装脚本固定 `VERIPORT_SERVICE=evaluation`、目录和 PATH 后执行 `exec /absolute/path/to/veriport worker`。不要向开发账号开放签名账号的终端或密钥目录。开发账号设置 `VERIPORT_SERVICE=development` 和 `VERIPORT_WORKER_SANDBOX=required`，按需单独预装依赖。
+2. 验收方创建 `$VERIPORT_WORKER_ROOT/research-demo`，在此目录下放置自己的 `holdout/` 数据和参考结果。用不含样本信息的版本号写入 `.holdout-version`。批准后在项目运行 `veriport env identity`，研究者核对契约并将输出的 contract 值单独写入验收端的 `.trusted-contract`。信任值不能从提交包自动导入。重新设立基线要用新目录并重新审核。
+3. 严格模式构建离线进行。可用 `VERIPORT_OFFLINE_REGISTRY` 指向只读的专用 Cargo registry 目录。不要把含凭据的 Cargo 主目录挂入沙箱。在使用参考程序的主机上把已审核的独立程序放进 `VERIPORT_REFERENCE_DIR`。使用 `veriport capture --replayable --input tests/fixtures/c1 --out tests/oracle/c1 -- upper {input} {out}` 记录程序哈希。程序名和两个占位符各占一个参数，Windows PowerShell 中给占位符加单引号。旧命令、版本不符或重放结果不同的运行不提供正式性能数据。
+4. 验收前依次执行 `veriport env check`、`veriport env preview --for evaluation`、`veriport env authorize <review> --for evaluation`、`veriport submit` 和 `veriport report`。核对报告中的签名身份、隔离、平台、范围、公开证据、构建输入和留出版本。只采信同一验收端对同一用例配对测得的时间与内存。签名验证成功后还需满足完整契约。
+
+**专用电脑已有受控运行服务时**，可以在 v2 策略和环境预设同时明确选择 `sandbox: none` 与 `--sandbox none`，并在评估服务端指定管理员安装的 `VERIPORT_DEDICATED_RUNNER` 绝对路径。这样由站点的独立运行服务负责隔离，VeriPort 不再启动内置 bubblewrap。未配置该服务或探测失败会拒绝验收。接口依次接收阶段（build、case、reference）、候选目录、工作日志目录、输入目录、命令字符串。无目录时为 `-`。站点启动器必须在独立虚拟机或受限进程内按原绝对路径挂载这些目录，清空凭据，禁网，限时、限额并回收子进程。命令仅在该环境内交给 sh 执行。仅日志目录和构建阶段的候选目录可写，测试夹具只读。参考阶段只提供批准的程序目录 `/opt/reference`，隐藏候选目录。保留 `VERIPORT_TRACE` 并透传退出码。内置探测检查私有哨兵、输入和目录权限。机器归属、账号和启动器的全部安全属性仍需管理员核验，SSH 别名无法证明物理隔离。

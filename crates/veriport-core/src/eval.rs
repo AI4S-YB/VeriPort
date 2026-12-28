@@ -271,6 +271,11 @@ pub struct EvalOptions {
 pub struct ReferenceRun {
     pub command: String,
     pub captured_at: String,
+    /// Nonempty only for explicitly portable captures. Binds future replay to
+    /// the actual installed program rather than the user's original shell.
+    pub program_sha256: String,
+    pub host: String,
+    pub platform: String,
     pub seconds: Option<f64>,
     pub peak_rss_bytes: Option<u64>,
     pub exit_code: Option<i32>,
@@ -298,14 +303,18 @@ pub const EXIT_CODE_FILE: &str = "exit_code.txt";
 /// 除非 `once`，参考软件会运行两次。以第一次为准；第二次里内容不同的文件另存在 `{out}/_again/`，
 /// 封存时据此判断用例比较的东西参考软件自己能不能复现，见 [`crate::steady`]。
 pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: i32, once: bool) -> Result<ReferenceRun> {
+    capture_with_replay(root,input,out,command,expect_exit,once,false)
+}
+
+pub fn capture_with_replay(root: &Path, input: &str, out: &str, command: &str, expect_exit: i32, once: bool, replayable:bool) -> Result<ReferenceRun> {
     if root.join(crate::project::GUARD).is_file() && crate::environment::route(root)?.development()?.is_some() {
-        return crate::jobs::capture(&crate::Project { root:root.canonicalize()? },input,out,command,expect_exit,once);
+        return crate::jobs::capture(&crate::Project { root:root.canonicalize()? },input,out,command,expect_exit,once,replayable);
     }
     let input_dir = root.join(input);
     if !input_dir.is_dir() {
         bail!("{}", tf!("Input directory does not exist: {input}", "输入目录不存在：{input}"));
     }
-    capture_to(root, out, |staging| capture_into(root, &input_dir, staging, command, expect_exit, once))
+    capture_to(root, out, |staging| capture_into(root, &input_dir, staging, command, expect_exit, once, replayable))
 }
 
 /// A reference run, including its retry, is never observable as a partially
@@ -347,9 +356,11 @@ pub(crate) fn capture_to<T>(root: &Path, out: &str, run: impl FnOnce(&Path) -> R
     Ok(result)
 }
 
-pub(crate) fn capture_into(root: &Path, input: &Path, staging: &Path, command: &str, expect_exit: i32, once: bool) -> Result<ReferenceRun> {
+pub(crate) fn capture_into(root: &Path, input: &Path, staging: &Path, command: &str, expect_exit: i32, once: bool, replayable:bool) -> Result<ReferenceRun> {
+    let program_sha256=if replayable {crate::replay::program(command)?}else{String::new()};
     let (input_dir, out_dir) = (fs::canonicalize(input)?, fs::canonicalize(staging)?);
-    let script = command.replace("{input}", &sh_quote(&input_dir)).replace("{out}", &sh_quote(&out_dir));
+    let executable=if replayable {crate::replay::script(command,false)?}else{command.into()};
+    let script = executable.replace("{input}", &sh_quote(&input_dir)).replace("{out}", &sh_quote(&out_dir));
     let captured_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     let (mut seconds, peak_rss) = run_reference(root, &script, &out_dir, expect_exit)?;
     let mut varies = Vec::new();
@@ -384,6 +395,9 @@ pub(crate) fn capture_into(root: &Path, input: &Path, staging: &Path, command: &
     let record = ReferenceRun {
         command: command.to_string(),
         captured_at,
+        program_sha256,
+        host:crate::attest::hostname(),
+        platform:crate::proof::platform(),
         seconds: Some(seconds),
         peak_rss_bytes: (peak_rss > 0).then_some(peak_rss),
         exit_code: Some(expect_exit),
@@ -513,12 +527,15 @@ pub(crate) fn stage_tree(source: &Path, target: &Path, skip: &[PathBuf]) -> Resu
     fn visit(root: &Path, dir: &Path, target: &Path, skip: &[PathBuf]) -> Result<()> {
         fs::create_dir_all(target.join(dir.strip_prefix(root).unwrap_or(Path::new(""))))?;
         for entry in fs::read_dir(dir).with_context(|| tf!("Cannot read {}", "无法读取 {}", dir.display()))? {
-            let path = entry?.path();
+            let entry=entry?;
+            let path = entry.path();
             let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             if skip.contains(&rel) {
                 continue;
             }
-            if path.is_dir() {
+            let kind=entry.file_type()?;
+            anyhow::ensure!(kind.is_dir()||kind.is_file(),"links or special files in a test input are not supported");
+            if kind.is_dir() {
                 visit(root, &path, target, skip)?;
             } else {
                 fs::copy(&path, target.join(&rel)).with_context(|| tf!("Cannot copy {}", "无法复制 {}", path.display()))?;
@@ -551,6 +568,7 @@ struct Runner<'a> {
     candidate: PathBuf,
     work: PathBuf,
     sandbox: Sandbox,
+    strict: bool,
     /// 沙箱启动比直接启动多花的秒数，用到时才量。
     launch: std::cell::OnceCell<f64>,
 }
@@ -561,13 +579,17 @@ impl Runner<'_> {
     }
 
     fn exec(&self, script: &str, network: bool, envs: &[(&str, &OsStr)], logs: &Path) -> Result<Run> {
-        self.exec_in(&self.candidate, script, network, envs, logs)
+        self.exec_in(&self.candidate, script, network, envs, logs, None)
     }
 
-    fn exec_in(&self, dir: &Path, script: &str, network: bool, envs: &[(&str, &OsStr)], logs: &Path) -> Result<Run> {
+    fn exec_in(&self, dir: &Path, script: &str, network: bool, envs: &[(&str, &OsStr)], logs: &Path, input: Option<&Path>) -> Result<Run> {
         fs::create_dir_all(logs)?;
         let stderr_log = logs.join("stderr.log");
-        let mut command = sandbox::command(self.sandbox, &self.policy(network), script);
+        let mut command = if self.strict {
+            crate::isolation::evaluation(&self.candidate, logs, input, script, dir==self.evidence,self.sandbox==Sandbox::None)?
+        } else {
+            sandbox::command(self.sandbox, &self.policy(network), script)
+        };
         command
             .current_dir(dir)
             .stdin(Stdio::null())
@@ -579,6 +601,7 @@ impl Runner<'_> {
         let started = Instant::now();
         let child = command.spawn().with_context(|| tf!("Cannot run: {script}", "无法执行：{script}"))?;
         let (code, peak_rss) = wait_with_usage(child)?;
+        if self.strict { crate::isolation::verify_outputs(logs)?; }
         Ok(Run {
             ok: code == Some(0),
             code,
@@ -599,7 +622,7 @@ impl Runner<'_> {
             .replace("{input}", &sh_quote(input))
             .replace("{out}", &sh_quote(&out))
             .replace("{threads}", &threads.to_string());
-        let mut run = self.exec(&script, false, &[(veriport_trace_env(), trace.as_os_str())], &dir)?;
+        let mut run = self.exec_in(&self.candidate, &script, false, &[(veriport_trace_env(), trace.as_os_str())], &dir, Some(input))?;
         // 与 capture 保存参考软件的方式一致，验证清单可以直接比对这三个文件。
         let _ = fs::copy(dir.join("stdout.log"), out.join(STDOUT_FILE));
         let _ = fs::copy(dir.join("stderr.log"), out.join(STDERR_FILE));
@@ -633,30 +656,35 @@ impl Runner<'_> {
     }
 
     /// 在同一个沙箱里再跑一次参考软件，返回用时。这台机器上没有参考软件，或者结果和封存的不一样时返回空。
-    fn rerun_reference(&self, case: &Case, reference: &ReferenceRun, input: &Path, label: &str) -> Option<f64> {
-        if reference.command.is_empty() {
+    fn rerun_reference(&self, case: &Case, reference: &ReferenceRun, input: &Path, label: &str) -> Option<(f64,u64)> {
+        if !crate::replay::allowed(reference,self.strict) {
             return None;
         }
         let dir = self.work.join(&case.id).join(label);
         let out = dir.join("out");
         fs::create_dir_all(&out).ok()?;
         let trace = dir.join("trace.json");
-        let script = reference.command.replace("{input}", &sh_quote(input)).replace("{out}", &sh_quote(&out));
-        let run = self.exec_in(&self.evidence, &script, false, &[(veriport_trace_env(), trace.as_os_str())], &dir).ok()?;
+        let template=if reference.program_sha256.is_empty(){reference.command.clone()}else{
+            crate::replay::script(&reference.command,self.strict).ok()?
+        };
+        let script = template.replace("{input}", &sh_quote(input)).replace("{out}", &sh_quote(&out));
+        let run = self.exec_in(&self.evidence, &script, false, &[(veriport_trace_env(), trace.as_os_str())], &dir, Some(input)).ok()?;
         fs::copy(dir.join("stdout.log"), out.join(STDOUT_FILE)).ok()?;
         fs::copy(dir.join("stderr.log"), out.join(STDERR_FILE)).ok()?;
         fs::write(out.join(EXIT_CODE_FILE), format!("{}\n", run.code?)).ok()?;
         let captured = Path::new(&case.reference_run).parent()?;
-        let same = run.code == Some(reference.exit_code.unwrap_or(0))
+        let same = run.code == Some(reference.exit_code.unwrap_or(0)) && run.code==Some(case.exit_code)
+            && (!self.strict || case.stages.is_empty() ||
+                stages::first_divergence(&stages::load(&self.evidence.join(&case.stages)).ok()?, &stages::load(&trace).ok()?).is_none())
             && case.outputs.iter().enumerate().all(|(index, spec)| {
-                let Ok(rel) = Path::new(&spec.oracle).strip_prefix(captured) else { return true };
+                let Ok(rel) = Path::new(&spec.oracle).strip_prefix(captured) else { return false };
                 let lines = compare::read_lines(&out.join(rel)).map(|lines| compare::without_prefixes(lines, &spec.ignore_prefixes));
                 match (self.oracle_lines(case, index), lines) {
                     (Ok(sealed), Ok(lines)) => compare::compare(spec.compare, spec.tolerance, &sealed, &lines).passed(),
                     _ => false,
                 }
             });
-        same.then_some(run.seconds)
+        same.then_some((run.seconds,run.peak_rss))
     }
 
     /// 两边在同样条件下的用时：（实现，参考软件）。`times` 是实现已经跑过的几次。
@@ -668,7 +696,7 @@ impl Runner<'_> {
         let mut theirs = recorded + self.launch_cost();
         if recorded < SHORT_SECONDS {
             for round in 0..TIMED_RUNS {
-                let Some(seconds) = self.rerun_reference(case, reference, input, &format!("reference{round}")) else { break };
+                let Some((seconds,_)) = self.rerun_reference(case, reference, input, &format!("reference{round}")) else { break };
                 theirs = theirs.min(seconds);
                 if times.len() < TIMED_RUNS {
                     let ours = self.run_case(case, &format!("timed{round}"), input, case.threads)?.run;
@@ -740,6 +768,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
             (layer, name)
         };
         let detail = if holdout { String::new() } else { detail };
+        let stage = if holdout { String::new() } else { stage };
         results.push(CheckResult {
             case: case.id.clone(),
             milestone: case.milestone.clone(),
@@ -867,12 +896,41 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     }
 
     if let Some(reference) = &reference_run {
-        if let Some(recorded) = reference.seconds.filter(|seconds| *seconds > 0.0) {
+        if runner.strict {
+            // A duration or RSS from the capture host is not an evaluator measurement.
+            let mut reference_times=Vec::new();
+            let mut peak=0;
+            let mut ours=base.run.peak_rss;
+            // Pair the original run and deterministic repeats with as many
+            // reference runs. Discard partial timings if any replay disagrees.
+            let mut repeats=times.len();
+            for round in 0..TIMED_RUNS {
+                let Some((seconds,rss))=runner.rerun_reference(case,reference,&input,&format!("paired{round}")) else {break};
+                if round==0 && seconds<SHORT_SECONDS {repeats=TIMED_RUNS;}
+                if round>=times.len(){
+                    let another=runner.run_case(case,&format!("paired-candidate{round}"),&input,case.threads)?;
+                    if !another.run.ok || !runner.compare_runs(case,&base.out,&another.out,compare::compare).passed(){break}
+                    times.push(another.run.seconds);
+                    ours=ours.max(another.run.peak_rss);
+                }
+                reference_times.push(seconds);
+                peak=peak.max(rss);
+                if reference_times.len()==repeats {break}
+            }
+            if reference_times.len()==repeats && peak>0 && ours>0{
+                tally.seconds.0+=times.into_iter().fold(f64::INFINITY,f64::min);
+                tally.seconds.1+=reference_times.into_iter().fold(f64::INFINITY,f64::min);
+                tally.peak.0=tally.peak.0.max(ours);
+                tally.peak.1=tally.peak.1.max(peak);
+            }else{
+                tally.incomplete=true;
+            }
+        }else if let Some(recorded) = reference.seconds.filter(|seconds| *seconds > 0.0) {
             let (ours, theirs) = runner.paired_seconds(case, &input, times, reference, recorded)?;
             tally.seconds.0 += ours;
             tally.seconds.1 += theirs;
         }
-        tally.memory(base.run.peak_rss, reference);
+        if !runner.strict {tally.memory(base.run.peak_rss, reference);}
     }
 
     // 变形：输入做特定变换后，输出应满足已知的关系。
@@ -922,6 +980,7 @@ fn relation(spec: &Metamorphic, mode: Compare, tolerance: f64, base: &[String], 
 
 #[derive(Default)]
 struct Tally {
+    incomplete: bool,
     dev: (u64, u64),
     holdout: (u64, u64),
     seconds: (f64, f64),
@@ -949,14 +1008,25 @@ impl Tally {
             dev_records: self.dev.1,
             holdout_concordance: ratio(self.holdout),
             holdout_records: self.holdout.1,
-            time_ratio: (self.seconds.1 > 0.0).then(|| self.seconds.0 / self.seconds.1),
-            memory_ratio: (self.peak.1 > 0).then(|| self.peak.0 as f64 / self.peak.1 as f64),
-            reference_seconds: (self.seconds.1 > 0.0).then_some(self.seconds.1),
+            time_ratio: (!self.incomplete && self.seconds.1 > 0.0).then(|| self.seconds.0 / self.seconds.1),
+            memory_ratio: (!self.incomplete && self.peak.1 > 0).then(|| self.peak.0 as f64 / self.peak.1 as f64),
+            reference_seconds: (!self.incomplete && self.seconds.1 > 0.0).then_some(self.seconds.1),
         }
     }
 }
 
 pub fn run(options: &EvalOptions) -> Result<EvalOutcome> {
+    run_with_policy(options, false)
+}
+
+pub(crate) fn run_with_policy(options: &EvalOptions, strict: bool) -> Result<EvalOutcome> {
+    if strict && options.sandbox=="none" {
+        crate::isolation::probe_dedicated()?;
+    }else if strict {
+        anyhow::ensure!(sandbox::detect(&options.sandbox)?==Sandbox::Bubblewrap,
+            "this evaluation policy requires an isolated Linux service");
+        crate::isolation::probe()?;
+    }
     let evidence = fs::canonicalize(&options.evidence)
         .with_context(|| tf!("Evidence directory does not exist: {}", "证据目录不存在：{}", options.evidence.display()))?;
     let candidate = fs::canonicalize(&options.candidate)
@@ -979,6 +1049,7 @@ pub fn run(options: &EvalOptions) -> Result<EvalOutcome> {
         candidate,
         work: work.clone(),
         sandbox: sandbox::detect(&options.sandbox)?,
+        strict,
         launch: Default::default(),
     };
     let result = evaluate(&runner, options);
@@ -1015,6 +1086,7 @@ fn evaluate(runner: &Runner, options: &EvalOptions) -> Result<EvalOutcome> {
         }
     }
     outcome.build_ok = true;
+    if runner.strict { crate::storage::check_path(&runner.candidate, &checks.candidate.bin)?; }
     if !runner.candidate.join(&checks.candidate.bin).is_file() {
         outcome.build_ok = false;
         outcome.results.push(step(names::build(), false, tf!("{} not found after the build", "构建后没有找到 {}", checks.candidate.bin)));
@@ -1038,7 +1110,11 @@ fn evaluate(runner: &Runner, options: &EvalOptions) -> Result<EvalOutcome> {
             outcome.holdout_skipped += 1;
             continue;
         }
-        evaluate_case(runner, case, &mut outcome.results, &mut tally)?;
+        let result=evaluate_case(runner, case, &mut outcome.results, &mut tally);
+        if runner.strict && case.is_holdout() && result.is_err(){
+            bail!("private evaluation could not complete for {}",case.id);
+        }
+        result?;
         outcome.cases_run += 1;
     }
     outcome.metrics = tally.metrics();

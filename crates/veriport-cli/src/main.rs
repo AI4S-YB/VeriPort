@@ -243,6 +243,9 @@ enum Command {
         /// is found before a case is sealed; use this only when one run takes many minutes
         #[arg(long)]
         once: bool,
+        /// Record the installed reference program hash for isolated replay
+        #[arg(long)]
+        replayable: bool,
         /// Command that runs the reference software; {input} and {out} are available. Its stdout, stderr and exit code
         /// are saved as {out}/stdout.txt, stderr.txt and exit_code.txt
         #[arg(last = true, required = true)]
@@ -892,6 +895,12 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
 
 fn submit(project: &Project, ssh: Option<String>, remote: Option<String>) -> Result<ExitCode> {
     let config = attest::evaluator_config(project)?;
+    veriport_core::proof::validate_config(&config)?;
+    let route = veriport_core::environment::route(&project.root)?;
+    let restricted = veriport_core::proof::strict(&config) || route.evaluator.is_some();
+    if restricted && (ssh.as_ref().is_some_and(|s|s!=&config.ssh) || remote.as_ref().is_some_and(|r|r!=&config.remote)) {
+        bail!("the evaluator is bound to the approved contract");
+    }
     let ssh = ssh.unwrap_or(config.ssh.clone());
     let name = project.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let remote = remote.unwrap_or(config.remote.clone()).replace("{project}", &name);
@@ -910,6 +919,12 @@ fn submit(project: &Project, ssh: Option<String>, remote: Option<String>) -> Res
     let sources = checks::load(&project.root)?.candidate.sources;
     let local_hash = attest::candidate_hash(&project.root, &sources)?;
     let submission = attest::pack_submission(project, &sources)?;
+    if restricted {
+        let signed=veriport_core::proof::submit(project,submission)?;
+        if signed.body()?.candidate!=local_hash {bail!("the evaluated code changed during submission");}
+        println!("{}",t!("Verified restricted evaluator, signature and complete snapshot", "已核对受限验收服务、签名和完整快照"));
+        return record(project,&signed,Trust::Independent);
+    }
 
     let mut command = if ssh.trim().is_empty() {
         let mut command = std::process::Command::new(std::env::current_exe()?);
@@ -919,9 +934,9 @@ fn submit(project: &Project, ssh: Option<String>, remote: Option<String>) -> Res
         println!("{}", tf!("Submitting to the independent evaluation directory on this machine {remote} ({} KB)…", "提交给本机的独立评估目录 {remote}（{} KB）…", submission.len() / 1024));
         command
     } else {
-        let mut command = std::process::Command::new("ssh");
+        let mut command = veriport_core::transport::ssh(&ssh)?;
         let quoted = format!("'{}'", remote.replace('\'', "'\\''"));
-        command.args(["-o", "BatchMode=yes", &ssh, "veriport", "evaluate", "--evidence", &quoted]);
+        command.args(["-oClearAllForwardings=yes", "--", &ssh, "veriport", "evaluate", "--evidence", &quoted]);
         println!("{}", tf!("Submitting to the evaluation server {ssh}:{remote} ({} KB)…", "提交给评估服务器 {ssh}:{remote}（{} KB）…", submission.len() / 1024));
         command
     };
@@ -944,7 +959,7 @@ fn submit(project: &Project, ssh: Option<String>, remote: Option<String>) -> Res
         serde_json::from_slice(&output.stdout).context(t!("the evaluator did not return an attestation", "评估方返回的不是评估证明"))?;
     let trust = attestation.trust(&config.public_keys)?;
     let body = attestation.body()?;
-    if body.candidate != local_hash {
+    if body.candidate != local_hash || local_hash != attest::candidate_hash(&project.root,&sources)? {
         bail!("{}", t!("the evaluator evaluated code that differs from the local code (the fingerprints differ); the attestation is void", "评估方评估的代码与本地不一致（指纹不同），证明作废"));
     }
     if body.contract != attest::contract_hash(project)? {
@@ -1130,7 +1145,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             println!("{}", serde_json::to_string(&attestation)?);
             Ok(ExitCode::SUCCESS)
         })(),
-        Command::Capture { input, out, expect_exit, once, command } => (|| {
+        Command::Capture { input, out, expect_exit, once, replayable, command } => (|| {
             // 评估方的目录在第一次提交之前还不是完整的项目，所以这里不要求。
             let root = Project::discover(dir).map(|project| project.root).or_else(|_| std::fs::canonicalize(dir))?;
             // 带空格的参数补上引号，免得拼成一条 shell 命令后被拆开。
@@ -1144,7 +1159,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                     }
                 })
                 .collect();
-            let record = veriport_core::eval::capture(&root, input, out, &words.join(" "), *expect_exit, *once)?;
+            let record = veriport_core::eval::capture_with_replay(&root, input, out, &words.join(" "), *expect_exit, *once, *replayable)?;
             if let Ok(project) = Project::discover(&root) {
                 let cost = tf!(
                     "input {input}; {:.2} s, peak memory {:.1} MB",
@@ -1201,17 +1216,6 @@ fn guard_hook() -> ExitCode {
     let delegation = matches!(input.tool_name.as_str(), "Task" | "Agent");
     let after = matches!(input.hook_event_name.as_deref(), Some("PostToolUse" | "PostToolUseFailure"));
 
-    if delegation && report.decision == Decision::Allow && guard::role_from_agent_type(Some(arg("subagent_type"))) == "validator" {
-        let raw: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-        let call = raw.get("tool_use_id").and_then(|id| id.as_str()).unwrap_or_default();
-        if let Some(project) = &project {
-            if let Err(reason) = effort::validation_hook(project, arg("description"), call, after) {
-                report.decision = Decision::Deny(format!("veriport: {reason:#}"));
-            }
-        } else if !after {
-            report.decision = Decision::Deny(t!("Specify the project directory in the validator description", "请在验证任务描述里注明项目目录").into());
-        }
-    }
     if let (Some(project), Decision::Allow, false) = (&project, &report.decision, after) {
         let refused = if delegation {
             // 判断不了时放行：这一层只是防止原地打转，不该让流程停下。

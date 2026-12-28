@@ -4,7 +4,7 @@
 //! 所以它们无法伪造一份“独立评估通过”的证明。本地评估产生的证明没有签名，报告会如实标注。
 
 use std::fs;
-use std::io::Cursor;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -30,12 +30,17 @@ pub struct EvaluatorConfig {
     pub ssh: String,
     /// 评估方保存验收证据的目录。`{project}` 会替换成项目目录名。
     pub remote: String,
+    pub policy_version: u32,
+    pub sandbox: String,
+    pub platform: String,
+    pub holdout_version: String,
 }
 
 pub fn evaluator_config(project: &Project) -> Result<EvaluatorConfig> {
     match fs::read_to_string(project.path(EVALUATOR)) {
         Ok(text) => serde_yaml_ng::from_str(&text).with_context(|| tf!("{EVALUATOR} is malformed", "{EVALUATOR} 格式错误")),
-        Err(_) => Ok(EvaluatorConfig::default()),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound => Ok(EvaluatorConfig::default()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -54,6 +59,7 @@ pub struct Environment {
 #[serde(default)]
 pub struct Body {
     pub version: u32,
+    pub snapshot: crate::proof::Snapshot,
     /// 被评估代码的指纹，见 [`candidate_hash`]。
     pub candidate: String,
     /// 评估所依据的契约的指纹，见 [`contract_hash`]。
@@ -159,43 +165,20 @@ pub fn pack_submission(project: &Project, sources: &[String]) -> Result<Vec<u8>>
     if files.is_empty() {
         bail!("{}", tf!("no implementation files found ({})", "没有找到任何实现文件（{}）", sources.join(t!(", ", "、"))));
     }
-    let mut builder = tar::Builder::new(Vec::new());
-    for rel in files {
-        builder
-            .append_path_with_name(root.join(&rel), format!("candidate/{rel}"))
-            .with_context(|| tf!("cannot pack {rel}", "无法打包 {rel}"))?;
-    }
-    let lock = lock::load(project)?;
+    lock::require_intact(project)?;
+    let files = files.into_iter().collect::<std::collections::BTreeSet<_>>();
+    for rel in &files { crate::inputs::source(rel)?; }
+    let lock = crate::inputs::public_lock(project)?;
     let contract = lock.contract.context(t!("the contract is not approved yet, so nothing can be submitted for evaluation", "契约尚未批准，不能提交评估"))?;
-    let evidence = contract
-        .files
-        .keys()
-        .chain(lock.evidence.keys())
-        .map(String::as_str)
-        .chain([project::LOCK])
-        .filter(|rel| !rel.starts_with("holdout/"));
-    for rel in evidence {
-        builder
-            .append_path_with_name(root.join(rel), format!("evidence/{rel}"))
-            .with_context(|| tf!("cannot pack {rel}", "无法打包 {rel}"))?;
-    }
-    Ok(builder.into_inner()?)
+    let evidence = contract.files.keys().chain(lock.evidence.keys()).cloned().chain([project::LOCK.into()]).collect();
+    let route=crate::environment::route(root)?;
+    if let Some(host)=&route.evaluator {route.require("evaluation",host,files.iter().chain(&evidence))?;}
+    Ok(crate::inputs::archive(&[(project,&files,"candidate/"),(project,&evidence,"evidence/")])?.bytes)
 }
 
 /// 解开提交来的包。只接受普通文件和目录，拒绝链接和越出目标目录的路径。
 pub fn unpack(bytes: &[u8], dir: &Path) -> Result<()> {
-    fs::create_dir_all(dir)?;
-    let mut archive = tar::Archive::new(Cursor::new(bytes));
-    for entry in archive.entries().context(t!("the submission is not a tar archive", "提交的内容不是 tar 包"))? {
-        let mut entry = entry?;
-        let kind = entry.header().entry_type();
-        if !(kind.is_file() || kind.is_dir()) {
-            bail!("{}", tf!("the submitted archive has an entry of a type that is not allowed: {}", "提交的包里有不允许的条目类型：{}", entry.path()?.display()));
-        }
-        if !entry.unpack_in(dir)? {
-            bail!("{}", tf!("the submitted archive has a path that escapes the directory: {}", "提交的包里有越出目录的路径：{}", entry.path()?.display()));
-        }
-    }
+    crate::inputs::extract(bytes,dir,None)?;
     Ok(())
 }
 
@@ -286,67 +269,84 @@ pub fn merge_evidence(home: &Path, staged: &Path) -> Result<Vec<String>> {
 
 /// 评估方的入口：接收一次提交，合并证据，在沙箱里评估，返回签名的证明。
 pub fn evaluate_submission(home: &Path, submission: &[u8], key: &Path, sandbox: &str) -> Result<Attestation> {
-    if !key.is_file() {
-        bail!(
-            "{}",
-            tf!("signing key {} not found: run veriport keygen on the evaluator first", "没有找到签名密钥 {}：先在评估方运行 veriport keygen", key.display())
-        );
+    evaluate_inner(home,submission,key,sandbox,None)
+}
+
+pub(crate) fn evaluate_restricted(home:&Path,submission:&[u8],key:&Path,pinned:&str,version:&str)->Result<Attestation>{
+    evaluate_inner(home,submission,key,"bwrap",Some((pinned,version)))
+}
+
+fn evaluate_inner(home:&Path,submission:&[u8],key:&Path,preference:&str,service:Option<(&str,&str)>)->Result<Attestation>{
+    use crate::{proof,inputs,storage};
+    use anyhow::ensure;
+    ensure!(key.is_file(),"signing key missing, run veriport keygen on the evaluator");
+    storage::private_dir(home)?;
+    let home=fs::canonicalize(home)?;
+    let stage=storage::Scratch::new(&std::env::temp_dir())?;
+    unpack(submission,&stage.0)?;
+    proof::validate_package(&stage.0)?;
+    let incoming=Project{root:stage.0.join("evidence")};
+    let config=evaluator_config(&incoming)?;
+    let strict=service.is_some()||proof::strict(&config);
+    if strict{
+        let (pinned,_)=service.context("a restricted evaluation service is required for this contract")?;
+        ensure!(pinned==contract_hash(&incoming)?,"unapproved evaluator contract");
+        ensure!(config.platform.is_empty() || config.platform==proof::platform(),"evaluator platform mismatch");
+        ensure!(config.sandbox!="sandbox-exec","sandbox policy mismatch");
+        if config.sandbox=="none" {
+            crate::isolation::probe_dedicated()?;
+        }else{
+            crate::isolation::probe()?;
+        }
     }
-    fs::create_dir_all(home).with_context(|| tf!("cannot create {}", "无法创建 {}", home.display()))?;
-    let home = fs::canonicalize(home)?;
-    let stage = std::env::temp_dir().join(format!("veriport-submission-{}", crate::project::unique()));
-    let result = (|| {
-        unpack(submission, &stage)?;
-        merge_evidence(&home, &stage.join("evidence"))?;
-        let project = Project { root: home.clone() };
-        lock::seal(&project).map_err(|err| anyhow::anyhow!(tf!("cannot seal the evaluator's evidence, refusing to evaluate: {err:#}", "评估方证据无法封存，拒绝评估：{err:#}")))?;
-        let check = lock::check(&project)?;
-        if check.approved.is_none() {
-            bail!("{}", t!("the evaluator's contract is not approved yet", "评估方的契约尚未批准"));
-        }
-        if !check.intact() {
-            let changed: Vec<&str> = check.modified.iter().chain(&check.missing).map(String::as_str).collect();
-            bail!(
-                "{}",
-                tf!(
-                    "the evaluator's acceptance evidence has been modified, refusing to evaluate: {}",
-                    "评估方的验收证据被改动，拒绝评估：{}",
-                    changed.join(t!(", ", "、"))
-                )
-            );
-        }
-        let candidate = stage.join("candidate");
-        let sources = checks::load(&home)?.candidate.sources;
-        // 指纹在构建之前计算，构建产物不计入。
-        let hash = candidate_hash(&candidate, &sources)?;
-        let outcome = eval::run(&EvalOptions {
-            evidence: home.clone(),
-            candidate,
-            include_holdout: true,
-            sandbox: sandbox.to_string(),
-            keep_work: false,
-            // 评估方不看项目这边的进度，全部运行。
-            skip: Default::default(),
-        })?;
-        let body = Body {
-            version: 1,
-            candidate: hash,
-            contract: contract_hash(&project)?,
-            evaluated_at: now(),
-            environment: Environment {
-                host: hostname(),
-                sandbox: outcome.sandbox.clone(),
-                submitted: true,
-                remote: std::env::var_os("SSH_CONNECTION").is_some(),
-            },
-            evidence_intact: true,
-            evidence_sealed: check.sealed,
-            outcome,
-        };
-        sign(&body, Some(key))
-    })();
-    let _ = fs::remove_dir_all(&stage);
-    result
+    let project=Project{root:home.clone()};
+    // Hold the evaluator's own project transaction, never the client's.
+    let serial=fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(home.join(".evaluation.busy"))?;
+    serial.lock()?;
+    if home.join(project::GUARD).is_file(){
+        lock::require_intact(&project).context(t!("damaged evaluator evidence, refusing to evaluate","评估方证据被改动，拒绝评估"))?;
+    }
+    merge_evidence(&home,&incoming.root)?;
+    lock::seal(&project).map_err(|err|anyhow::anyhow!(tf!("cannot seal the evaluator's evidence, refusing to evaluate: {err:#}", "评估方证据无法封存，拒绝评估：{err:#}")))?;
+    let check=lock::check(&project)?;
+    ensure!(check.approved.is_some()&&check.intact(),"the evaluator's contract or evidence is invalid");
+    ensure!(contract_hash(&incoming)?==contract_hash(&project)?&&inputs::evidence_hash(&incoming)?==inputs::evidence_hash(&project)?,
+        "the evaluator has a different public evidence snapshot");
+    let candidate=stage.0.join("candidate");
+    let spec=checks::candidate(&home)?;
+    let hash=candidate_hash(&candidate,&spec.sources)?;
+    let mut snapshot=proof::snapshot(&project,&candidate,&Default::default(),true)?;
+    let version=service.map_or("",|(_,version)|version);
+    if strict{
+        proof::check_holdout(&project,version)?;
+        snapshot.policy_version=2;
+        snapshot.holdout_version=version.into();
+        snapshot.restricted_service=true;
+        snapshot.isolation_tested=true;
+        snapshot.dedicated_runner=config.sandbox=="none";
+    }
+    for rel in inputs::fixtures(&home,&spec)?{
+        let target=storage::check_path(&candidate,&rel)?;
+        ensure!(!target.try_exists()?,"fixture conflicts with source {rel}");
+        storage::atomic(&target,&fs::read(storage::check_path(&home,&rel)?)?)?;
+        let mut mode=fs::metadata(&target)?.permissions();
+        mode.set_readonly(true);
+        fs::set_permissions(target,mode)?;
+    }
+    let outcome=eval::run_with_policy(&EvalOptions{
+        evidence:home.clone(),candidate,include_holdout:true,
+        sandbox:if snapshot.dedicated_runner{"none".into()}else{preference.to_owned()},
+        keep_work:false,skip:Default::default()
+    },strict)?;
+    ensure!(!strict||outcome.holdout_skipped==0,"incomplete holdout coverage");
+    lock::require_intact(&project)?;
+    let body=Body{
+        version:2,snapshot,candidate:hash,contract:contract_hash(&project)?,evaluated_at:now(),
+        environment:Environment{host:hostname(),sandbox:outcome.sandbox.clone(),submitted:true,
+            remote:std::env::var_os("SSH_CONNECTION").is_some()},
+        evidence_intact:true,evidence_sealed:check.sealed,outcome,
+    };
+    sign(&body,Some(key))
 }
 
 /// 就地评估：不打包、不签名。给开发循环用，结果不算独立评估。
@@ -357,16 +357,19 @@ pub fn evaluate_local(project: &Project, sandbox: &str, keep_work: bool) -> Resu
     let check = lock::check(project)?;
     let sources = checks::load(&project.root)?.candidate.sources;
     let hash = candidate_hash(&project.root, &sources)?;
+    let skip = crate::branches::not_due(project);
+    let snapshot=crate::proof::snapshot(project,&project.root,&skip,false)?;
     let outcome = eval::run(&EvalOptions {
         evidence: project.root.clone(),
         candidate: project.root.clone(),
         include_holdout: true,
         sandbox: sandbox.to_string(),
         keep_work,
-        skip: crate::branches::not_due(project),
+        skip,
     })?;
     let body = Body {
-        version: 1,
+        version: 2,
+        snapshot,
         candidate: hash,
         contract: contract_hash(project)?,
         evaluated_at: now(),
@@ -418,12 +421,9 @@ pub fn keygen(path: &Path) -> Result<String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, to_hex(&seed) + "\n")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
+    let mut file = crate::storage::private_new(path)?;
+    writeln!(file,"{}",to_hex(&seed))?;
+    file.sync_all()?;
     Ok(to_hex(key.verifying_key().as_bytes()))
 }
 
@@ -471,7 +471,7 @@ pub fn save(project: &Project, attestation: &Attestation) -> Result<PathBuf> {
     let dir = project.path(ATTESTATIONS_DIR);
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{stamp}-{short}-{kind}.json"));
-    fs::write(&path, serde_json::to_string_pretty(attestation)? + "\n")
+    crate::storage::atomic(&path, (serde_json::to_string_pretty(attestation)? + "\n").as_bytes())
         .with_context(|| tf!("cannot write {}", "无法写入 {}", path.display()))?;
     Ok(path)
 }
