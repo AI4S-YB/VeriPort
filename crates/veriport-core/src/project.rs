@@ -35,11 +35,23 @@ pub struct Contract {
     #[serde(deserialize_with = "loose::string")]
     pub request: String,
     pub reference: Reference,
+    #[serde(rename = "target", deserialize_with = "target_label")]
+    pub target_label: String,
     pub scope: Scope,
     pub acceptance: Acceptance,
     pub performance: Performance,
     pub rationale: Rationale,
     pub budget: Budget,
+}
+
+// Older projects did not constrain the target field. Keep accepting them.
+fn target_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let target = serde_yaml_ng::Value::deserialize(d)?;
+    Ok(["label", "language"].iter()
+        .filter_map(|key| target.get(*key)?.as_str())
+        .map(str::trim)
+        .find(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .unwrap_or_default().to_owned())
 }
 
 /// 花多少为止。0 表示不限。费用没有可靠的来源，工具不判断，所以这里不读 `max_cost_usd`。
@@ -147,6 +159,7 @@ pub struct Acceptance {
     pub require_independent: bool,
     /// 是否必须对当前代码做过交叉检验才算达标。
     pub require_crosscheck: bool,
+    pub require_science: bool,
     /// 验收清单的厚度下限。全为 0 表示不设下限。
     pub thickness: crate::thickness::Floors,
 }
@@ -161,6 +174,7 @@ impl Default for Acceptance {
             memory_ratio: 1.0,
             require_independent: true,
             require_crosscheck: false,
+            require_science: false,
             thickness: Default::default(),
         }
     }

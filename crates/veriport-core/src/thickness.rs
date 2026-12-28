@@ -60,6 +60,7 @@ pub struct Thickness {
     /// 声明的性质和变形关系，各用例之和。
     pub properties: usize,
     pub metamorphic: usize,
+    pub science: usize,
     /// 采信的那次评估运行了多少项检查。还没有评估时为空。
     pub checks: Option<usize>,
     /// 那次评估里逐条比对的记录数（开发数据与留出数据之和）。
@@ -114,6 +115,7 @@ pub fn measure(
         staged_cases: checks.cases.iter().filter(|case| !case.stages.is_empty()).count(),
         properties: checks.cases.iter().map(|case| case.properties.len()).sum(),
         metamorphic: checks.cases.iter().map(|case| case.metamorphic.len()).sum(),
+        science: checks.cases.iter().map(|case| case.science.len()).sum(),
         checks: evaluation.map(|outcome| outcome.results.len()),
         records: evaluation.map(|outcome| outcome.metrics.dev_records + outcome.metrics.holdout_records),
         probes: probes.len(),
@@ -207,9 +209,9 @@ impl Thickness {
             (
                 t!("Declared comparisons", "声明的比对"),
                 tf!(
-                    "{} outputs, {} properties, {} metamorphic relations, {} cases checked stage by stage",
-                    "{} 个输出，{} 条性质，{} 个变形关系，{} 个用例逐阶段核对",
-                    self.outputs, self.properties, self.metamorphic, self.staged_cases
+                    "{} outputs, {} properties, {} metamorphic relations, {} cases checked stage by stage, {} scientific checks",
+                    "{} 个输出，{} 条性质，{} 个变形关系，{} 个用例逐阶段核对，{} 项科学检验",
+                    self.outputs, self.properties, self.metamorphic, self.staged_cases, self.science
                 ),
                 "—".to_string(),
             ),

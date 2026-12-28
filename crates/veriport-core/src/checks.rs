@@ -136,6 +136,7 @@ pub struct Case {
     /// 见 [`PROPERTIES`]。
     pub properties: Vec<String>,
     pub metamorphic: Vec<Metamorphic>,
+    pub science: Vec<crate::science::Rule>,
 }
 
 impl Default for Case {
@@ -152,6 +153,7 @@ impl Default for Case {
             reference_run: String::new(),
             properties: Vec::new(),
             metamorphic: Vec::new(),
+            science: Vec::new(),
         }
     }
 }
@@ -315,6 +317,7 @@ pub(crate) fn validate(checks: &Checks) -> Result<()> {
         if let Some(unknown) = case.properties.iter().find(|p| !PROPERTIES.contains(&p.as_str())) {
             bail!("{}", tf!("Case {id}: unknown property {unknown}, available: {}", "用例 {id}：未知性质 {unknown}，可选：{}", PROPERTIES.join(t!(", ", "、"))));
         }
+        crate::science::validate(case)?;
         let mut rules=BTreeSet::new();
         for m in &case.metamorphic {
             if !TRANSFORMS.contains(&m.transform.as_str()) {

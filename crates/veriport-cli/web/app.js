@@ -1305,7 +1305,7 @@ function overviewPage() {
   const s = S.summary;
   if (!s) return nothingYet(T("Overview", "总览"));
   return [resultsHead(s),
-    h("div.verdict", { class: s.color }, h("b", s.verdict), h("div.muted", s.worth)),
+    h("div.verdict", { class: s.color }, h("b", s.verdict), h("div", s.science), h("div.muted", s.worth)),
     h("div.panel.tiles", s.tiles.map((tile) => h("div", h("div.muted", tile.name), h("div.value", { class: tile.color || "" }, tile.value), h("div.muted", tile.note)))),
     s.blockers.length > 0 && h("div.card", h("h2", T("Reasons the contract is not met", "未达标的原因")), h("div.milestones", s.blockers.filter(brief).map(blocker)), s.blockers.filter((text) => !brief(text)).map(blocker)),
     h("div.card", h("h2", s.milestonesTitle), !s.milestones.length && h("div.muted", T("None defined yet. They appear here once the contract is drafted.", "尚未定义。契约起草完成后会出现在这里。")),

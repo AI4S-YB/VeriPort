@@ -49,7 +49,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           cargo test --locked --release --target "${{ matrix.target }}" -p veriport-cli --test windows_terminal --test approval
-          cargo test --locked --release --target "${{ matrix.target }}" -p veriport-core --lib --test setup --test workflow --test language --test decide
+          cargo test --locked --release --target "${{ matrix.target }}" -p veriport-core --lib --test setup --test workflow --test language --test decide --test science
 
       - name: Build the desktop app
         if: matrix.ui

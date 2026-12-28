@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct Audit {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_alerts: Vec<String>,
     pub passed: Vec<String>,
     pub conflicts: Vec<String>,
     pub unverified: Vec<String>,
@@ -104,6 +106,33 @@ pub fn files(project: &Project, selected: &[String]) -> Result<Vec<String>> {
 
 pub fn inspect(project: &Project, selected: &[String]) -> Result<Audit> {
     let cases = cases(project, selected)?;
+    // Only read public captures here. A scientific discrepancy must stay
+    // reproducible, so retain the capture and flag it without refusing to seal.
+    let mut passed = vec![];
+    let mut alerts = vec![];
+    for case in &cases {
+        for rule in &case.science {
+            let output = case
+                .outputs
+                .iter()
+                .find(|o| o.path == rule.output)
+                .context("missing science output")?;
+            let lines = compare::read_lines(&storage::check_path(&project.root, &output.oracle)?)?;
+            let id = format!("{}/science/{}", case.id, rule.name());
+            if let Some(diff) = rule.discrepancy(&lines) {
+                alerts.push(format!("{id}: {diff}"));
+            } else {
+                passed.push(id);
+            }
+        }
+    }
+    let mut audit = inspect_relations(project, selected, cases)?;
+    audit.passed.extend(passed);
+    audit.reference_alerts.extend(alerts);
+    Ok(audit)
+}
+
+fn inspect_relations(project: &Project, selected: &[String], cases: Vec<Case>) -> Result<Audit> {
     if !cases.iter().any(|case| !case.metamorphic.is_empty()) {
         return Ok(Audit::default());
     }

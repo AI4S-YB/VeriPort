@@ -57,6 +57,26 @@ The comparator processes text line by line. Binary output (BAM etc.) is first co
 The cases of every milestone should cover the three layers differential, property and metamorphic, and include at least one holdout case. The report points out the layers that have no checks at all.
 For holdout cases only the paths are written here: the input is `holdout/<dataset>`, the reference results are under `holdout/oracle/<case>/`, never inside the input directory. The data and the reference results are placed in the independent evaluation environment by the researcher.
 
+## Independent scientific controls
+
+Add `science` alongside `outputs` in a public case. Derive the expected values independently and cite the derivation, dataset or method. Keep reference results under `tests/oracle/` as captured. The following example assumes `delta.txt` is already declared in `outputs`.
+
+```yaml
+science:
+  - id: treatment-effect
+    output: delta.txt
+    source: "Treated minus control, 5 - 2 = 3 and 2 - 9 = -7"
+    expected: ["up 3", "down -7"]
+    tolerance: 0
+    mutations: [negate, offset-one, scale-1000]
+```
+
+Use small fixtures under `tests/fixtures/`. Each output row contains a unique ID and one or more finite numbers separated by whitespace. Supply all rows, without a header. Row order is irrelevant. The default `check: values` uses an absolute tolerance (default zero). Differential filters and relative tolerances do not affect this check. For `check: handedness`, give four named noncoplanar points with three coordinates each. This checks orientation after matching IDs, allowing rotation and translation. Use `mutations: [negate, swap-columns]` for this case.
+
+At least one mutation must be declared. The evaluator checks that the control passes, then separately negates every value, adds one, multiplies by 1000 or swaps the first two numeric columns, as requested. A mutation that escapes detection invalidates the rule. No production output is modified.
+
+Run `veriport validate` before implementation. A reference failure appears under `reference_alerts` and returns a nonzero status. Check the derivation and preserve the discrepancy for review. Sealing retains this evidence. Candidate failures create findings. Setting `acceptance.require_science: true` requires at least one rule and passing candidate results for all declared rules at the final report gate. Always check source independence manually.
+
 ## probes/*.yaml: cross-check probes
 
 The five verification layers can only see the behavior that the cases write down. Probes are for covering inputs outside the cases, and are executed by `veriport crosscheck`.
