@@ -2,7 +2,7 @@
 
 English · [简体中文](getting-started.zh-CN.md)
 
-This guide covers everything a real test needs: setting up Claude Code, setting up VeriPort, launching a port, and the steps during a run that only you can take. These steps were verified on macOS (Apple silicon); the few that were not are listed at the end. Linux has not been tested yet.
+This guide covers local installation, Claude Code, starting a port and researcher decisions. The original walkthrough used macOS on Apple silicon. See [Execution environments](execution-guide.md) for Windows authoring, Linux workers, independent evaluation and server scheduling.
 
 There are five steps. The first four are done once:
 
@@ -17,11 +17,11 @@ There are five steps. The first four are done once:
 ## Windows desktop (experimental)
 
 1. On x64 Windows 10 version 1809 or newer, extract the entire Windows ZIP. Open `bin\veriport-ui.exe`. Keep `veriport.exe` beside it and the plugin files in the parent directory. If your existing archive only has the CLI, download the updated desktop build.
-2. Setup looks for native `claude.exe` and Rust and can install missing tools. Plugin hooks still need Git Bash from [Git for Windows](https://gitforwindows.org/). To build Rust programs, install Visual Studio Build Tools with Desktop development with C++ and the Windows SDK.
+2. Use [Git for Windows](https://gitforwindows.org/) for Git and the plugin's Git Bash hooks. Choose a local agent if needed. A local Rust toolchain, Visual Studio C++ Build Tools and the Windows SDK are needed only for native Rust builds.
 3. Choose a login or gateway on Models. On Tasks, choose a working directory, enter a task and select **Ask me each time** for your first run. Start opens **Agent activity**. Accept the directory prompt only if you trust the folder.
 4. Click an avatar to see the agent’s messages, tool calls and results. Click it again or select **All** to restore the merged log. Open **Live terminal** to type. Paste with Ctrl+V and copy a selection with Ctrl+Shift+C. Ctrl+C interrupts when there is no selection. Closing the window leaves the session running. Reopen the same directory and click **Watch** to reconnect. **Stop** ends the run and its descendants.
 
-Native ConPTY sessions work without WSL. Evaluation and benchmarks still depend on Unix scripts and Windows has no evaluation sandbox. For those stages, use the Linux CLI and Claude Code inside Linux or [WSL 2](https://learn.microsoft.com/windows/wsl/install), with a working directory on the Linux filesystem. The desktop app does not switch to WSL automatically. Verify isolation separately before running untrusted programs.
+Native sessions and Linux builds over SSH work without WSL. For a Linux build host select **Build on Linux** in Setup and review its files. For server scheduling use an empty client directory and select **Server scheduler**. Windows has no built-in evaluation sandbox. Follow the [service setup](execution-guide.md) and verify isolation before running untrusted code.
 
 ## Without the command line: set it up in the app (macOS)
 
@@ -66,7 +66,7 @@ Steps 1 to 3 below are the command-line way; if you have set things up in the ap
 
 ## Linux and Windows (WSL): set it up in the browser
 
-Linux uses the browser interface with its interactive Terminal page. Agent filters and approval cards are desktop features. To use the browser interface on Windows, install the Linux version inside WSL. The page opens in your Windows browser.
+On Linux the browser interface includes an interactive Terminal page. Agent filters and approval cards are desktop features. On Windows use the hosted SSH connection, or install the Linux version inside WSL for local use.
 
 1. Download the Linux archive from the [Releases page](https://github.com/AI4S-YB/VeriPort/releases) (`x86_64` for most computers), then unpack and start it in a Linux or WSL terminal:
 
@@ -119,7 +119,7 @@ Download the archive for your platform from the [Releases page](https://github.c
 | Platform | Platform in the file name | Status |
 |---|---|---|
 | macOS, Apple silicon | `aarch64-apple-darwin` | The whole workflow has run on this platform. There is no archive for Intel Macs |
-| Linux, x86_64 | `x86_64-unknown-linux-musl` | Statically linked, independent of the system glibc. Built in CI and passes a self-check there (it starts, finds the plugin and creates a project); the whole workflow has not run on Linux |
+| Linux, x86_64 | `x86_64-unknown-linux-musl` | Static release target. The local execution preview used `x86_64-unknown-linux-gnu` on Ubuntu |
 | Linux, arm64 | `aarch64-unknown-linux-musl` | Same |
 | Windows, x86_64 | `x86_64-pc-windows-msvc` (`.zip`) | Experimental desktop and CLI. See Windows desktop above |
 
@@ -247,13 +247,13 @@ The two deployments give different guarantees:
 | Deployment | Setting | Good for |
 |---|---|---|
 | Another directory on this machine | `ssh` empty | Trying it out and day-to-day development. The key and the holdout data are on the same machine as the agents, separated by the sandbox and the hook, which cannot stop a deliberately crafted command |
-| Another server | `ssh: "eval@server"`, with `veriport keygen` run on the server | The final evaluation before you rely on a result. The code for this path is written but has not been tested |
+| Another server | `ssh: "eval@server"`, with `veriport keygen` run on the server | For restricted evaluation follow the [v2 guide](execution-guide.md). Separate physical hosts still require validation |
 
 The configuration directory is `~/.config/veriport` by default. The environment variable `VERIPORT_HOME` moves it.
 
 ## 4. Replay the bundled example, without a model
 
-This costs no model usage and takes about a minute. It confirms that the install, the evaluator, the sandbox and signing all work:
+Run this on Linux or macOS with Rust and Bash. It takes a few minutes without a model. The example uses a temporary local evaluator, exercises signing and checks the final `report --gate` exit status. Verify the remote deployment and isolation separately using the [execution guide](execution-guide.md).
 
 ```bash
 examples/readstats/demo.sh /tmp/veriport-demo
@@ -450,7 +450,7 @@ The **History** page of the app and of `veriport web` shows the same list, with 
 ## How far this has been verified
 
 - The whole workflow has run end to end on one 177-line AWK script, with five models over time. Larger tools have not been tried.
-- It has only run on macOS (Apple silicon). The Linux sandbox (`bwrap`) and the evaluator over SSH have not been tested. The web page (`veriport web`) has also only been used on macOS; the Linux build compiles but has not been used on a real Linux or WSL machine, including opening the Windows browser.
+- The execution preview used Windows and an isolated Ubuntu guest on one computer. SSH, Linux bubblewrap, signed verification and Web API reconnection were exercised. See the [acceptance record](execution-acceptance.zh-CN.md) for limits.
 - Steps in this guide that have not been tested:
   - Launching with your own Claude Code login (`--own-login`): every real run so far went through a model gateway.
   - Installing the plugin permanently (`/plugin marketplace add`), and a whole port inside interactive Claude Code (5.4).

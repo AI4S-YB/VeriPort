@@ -44,15 +44,7 @@ pub fn view(dir: &Path) -> Result<View> {
         project,
         &branch,
     ))?);
-    let summary = if server {
-        tf!(
-            "On the scheduling server · {}",
-            "以下位置以调度服务器为准 · {}",
-            route.summary()
-        )
-    } else {
-        route.summary()
-    };
+    let summary = route.summary();
     Ok(View {
         revision,
         route,
@@ -86,6 +78,7 @@ pub enum Action {
         scope: Scope,
         review: String,
     },
+    Audit,
     Recovery,
     Checkout {
         milestone: Option<String>,
@@ -118,6 +111,19 @@ pub struct Row {
     pub active: bool,
 }
 
+fn worker_phase(phase: jobs::Phase) -> &'static str {
+    match phase {
+        jobs::Phase::Sending => t!("Sending", "正在发送"),
+        jobs::Phase::Queued => t!("Queued", "排队中"),
+        jobs::Phase::Running => t!("Running", "运行中"),
+        jobs::Phase::Failed => t!("Failed", "执行失败"),
+        jobs::Phase::Cancelled => t!("Cancelled", "已取消"),
+        jobs::Phase::Completed => t!("Completed", "已完成"),
+        jobs::Phase::Unknown => t!("Unknown", "状态待确认"),
+        jobs::Phase::Stale => t!("Stale", "输入已变化"),
+    }
+}
+
 impl Reply {
     fn message(text: String) -> Self {
         Self {
@@ -141,10 +147,10 @@ impl Reply {
         Row {
             id: s.id.clone(),
             label: format!(
-                "{} · {} · {:?} {} · {} · {}",
+                "{} · {} · {} {} · {} · {}",
                 s.target,
                 s.operation,
-                s.phase,
+                worker_phase(s.phase),
                 outcome,
                 s.request.chars().take(12).collect::<String>(),
                 s.detail
@@ -164,8 +170,14 @@ impl Reply {
                 t!("Failed", "失败")
             };
             reply.text = format!(
-                "{outcome} · {} · {} · {} · {:?}\n{}\n{}\n{}",
-                s.operation, r.platform, r.compiler, s.phase, s.detail, r.stdout, r.stderr
+                "{outcome} · {} · {} · {} · {}\n{}\n{}\n{}",
+                s.operation,
+                r.platform,
+                r.compiler,
+                worker_phase(s.phase),
+                s.detail,
+                r.stdout,
+                r.stderr
             );
         } else if !s.result.is_null() {
             reply.text.push_str(&format!("\n{}", s.result));
@@ -182,22 +194,35 @@ impl Reply {
 }
 
 pub fn server_row(j: &hosted::Job) -> Row {
+    let phase = match j.phase {
+        hosted::Phase::Queued => t!("Queued", "排队中"),
+        hosted::Phase::Waiting => t!("Waiting", "等待决定"),
+        hosted::Phase::Running => t!("Running", "运行中"),
+        hosted::Phase::Failed => t!("Failed", "执行失败"),
+        hosted::Phase::Cancelled => t!("Cancelled", "已取消"),
+        hosted::Phase::Completed => t!("Completed", "已完成"),
+        hosted::Phase::Unknown => t!("Unknown", "状态待确认"),
+        hosted::Phase::Stale => t!("Stale", "输入已变化"),
+    };
+    let mut label = format!(
+        "{} · {} · {}/{} · {} · {}",
+        j.milestone.as_deref().unwrap_or(t!("main", "主分支")),
+        phase,
+        j.completed,
+        j.steps.len(),
+        j.steps
+            .iter()
+            .map(|s| s.name())
+            .collect::<Vec<_>>()
+            .join(" → "),
+        j.base.chars().take(12).collect::<String>()
+    );
+    if !j.detail.is_empty() {
+        label.push_str(&format!(" · {}", j.detail));
+    }
     Row {
         id: j.id.clone(),
-        label: format!(
-            "{} · {:?} · {}/{} · {} · {} · {}",
-            j.milestone.as_deref().unwrap_or("main"),
-            j.phase,
-            j.completed,
-            j.steps.len(),
-            j.steps
-                .iter()
-                .map(|s| s.name())
-                .collect::<Vec<_>>()
-                .join(" → "),
-            j.base.chars().take(12).collect::<String>(),
-            j.detail
-        ),
+        label,
         active: !j.phase.terminal(),
     }
 }
@@ -269,6 +294,13 @@ pub fn execute(dir: &Path, revision: &str, action: Action) -> Result<Reply> {
                         c.problems.join(" · ")
                     };
                     let mut line = format!("{} · {} · {result}", c.role, c.host);
+                    if !c.agent_problems.is_empty() {
+                        line.push_str(&tf!(
+                            "\nAgent requirements · {}",
+                            "\nAgent 运行还需检查 · {}",
+                            c.agent_problems.join(" · ")
+                        ));
+                    }
                     if let Some(d) = c.detected {
                         line.push_str(&format!(
                             "\n{} · {}-{} · VeriPort {} · v{} · {} · {} MiB",
@@ -300,6 +332,13 @@ pub fn execute(dir: &Path, revision: &str, action: Action) -> Result<Reply> {
                                 d.plugin,
                                 d.agents.join(", "),
                                 d.gateway_reachable
+                            ));
+                        }
+                        if c.role == "execution" && current.route.execution.is_some() {
+                            line.push_str(&tf!(
+                                "\nWorker sandbox policy · {}",
+                                "\n构建服务沙箱策略 · {}",
+                                d.worker_sandbox.as_deref().unwrap_or("unknown")
                             ));
                         }
                         if let Some(key) = d.evaluator_key {
@@ -399,6 +438,10 @@ pub fn execute(dir: &Path, revision: &str, action: Action) -> Result<Reply> {
                 approved.host.ssh,
                 approved.pending.len()
             ))
+        }
+        Action::Audit => {
+            ensure!(current.project && !client, "choose a VeriPort project");
+            Reply::message(crate::audit::inspect(&project, None).summary())
         }
         Action::Recovery => {
             project_only()?;

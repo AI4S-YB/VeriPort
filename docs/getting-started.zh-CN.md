@@ -2,7 +2,7 @@
 
 [English](getting-started.md) · 简体中文
 
-这份文档带你走完一次真实测试需要的全部准备：配置 Claude Code，配置 VeriPort，启动一次移植，以及运行中哪几步要你本人来做。这些步骤在 macOS（Apple 芯片）上验证过，没有验证的几处列在文末；Linux 还没有实测。
+本文介绍本机安装、配置 Claude Code、启动移植和研究者需要参与的步骤。原教程在 macOS（Apple 芯片）上验证。Windows 编辑、Linux 远程构建、独立验收和服务器托管详见[环境操作指南](execution-guide.zh-CN.md)。
 
 整个过程分五步，前四步只做一次：
 
@@ -17,11 +17,11 @@
 ## Windows 桌面版（实验性）
 
 1. 使用 Windows 10 1809 或更新版本的 x64 系统，解压完整的 Windows ZIP 包。双击 `bin\veriport-ui.exe`，保留旁边的 `veriport.exe` 和上一级的插件文件。如果旧包里只有命令行程序，请下载新版桌面包。
-2. “环境”页会查找原生 `claude.exe` 和 Rust。缺少时可从这里安装。插件的命令钩子仍需要 [Git for Windows](https://gitforwindows.org/) 提供的 Git Bash。编译 Rust 程序还需 Visual Studio Build Tools 中的“使用 C++ 的桌面开发”和 Windows SDK。
+2. 安装 [Git for Windows](https://gitforwindows.org/) 并保留 Git Bash，供插件钩子使用。在本地运行 Agent 时安装 Pi 或 Claude Code。仅在 Windows 原生构建 Rust 代码时需要本机 Rust、Visual Studio C++ Build Tools 和 Windows SDK。
 3. 在“模型”页选择登录方式或配置网关。在“任务管理”页选择工作目录并填写任务，首次建议选“逐条确认”。启动后进入 **Agent 活动**，只有确认目录可信时才接受信任请求。
 4. 点击角色头像查看它的消息、工具调用和结果。再次点击或选“全部”可恢复合并记录。需要打字时打开“实时终端”，用 Ctrl+V 粘贴，用 Ctrl+Shift+C 复制选区。没有选区时 Ctrl+C 会中断任务。关闭窗口后任务会继续，重新打开同一工作目录，在“任务管理”页点“看进展”即可重连。点“停止”会终止本次运行及其子进程。
 
-启动和终端使用原生 ConPTY，无需 WSL。评估和性能测试仍依赖 Unix 脚本，Windows 没有本地评估沙箱。需要这些功能时，建议在 Linux 或 [WSL 2](https://learn.microsoft.com/zh-cn/windows/wsl/install) 内单独使用 Linux 版 VeriPort 和 Claude Code，工作目录也放在 Linux 文件系统内。桌面版不会自动切换到 WSL。运行不受信任的程序前，需另外确认评估环境具备隔离能力。
+原生 ConPTY 和 SSH 远程构建都不要求安装 WSL。写代码和调度留在 Windows 时，在“环境”页选择“Linux 远程构建”。希望电脑关机后服务器继续派发任务时，另选一个空目录，选择“服务器托管”。Windows 本机没有内置验收沙箱，请按照[服务安装指南](execution-guide.zh-CN.md)核验隔离和密钥保管条件。
 
 ## 不用命令行：在界面里完成（macOS）
 
@@ -66,7 +66,7 @@
 
 ## Linux 和 Windows（WSL）：在浏览器里完成
 
-Linux 上使用网页版。网页版保留“终端”页，按角色筛选和确认卡片仅在桌面版提供。Windows 用户可在 WSL 里装 Linux 版，网页会在 Windows 的浏览器里打开。
+Linux 网页版保留“终端”页，按角色筛选和确认卡片仅在桌面版提供。Windows 用户可以直接连接托管服务器。希望在同一台电脑上运行 Linux 网页服务时也可以使用 WSL。
 
 1. 从 [Releases 页面](https://github.com/AI4S-YB/VeriPort/releases)下载 Linux 的压缩包（一般电脑选 `x86_64`），在 Linux 或 WSL 的终端里解压并启动：
 
@@ -119,7 +119,7 @@ Linux 上使用网页版。网页版保留“终端”页，按角色筛选和�
 | 平台 | 文件名里的平台 | 状态 |
 |---|---|---|
 | macOS，Apple 芯片 | `aarch64-apple-darwin` | 流程在这个平台上完整跑过。不提供 Intel Mac 的包 |
-| Linux，x86_64 | `x86_64-unknown-linux-musl` | 静态链接，不依赖系统的 glibc。CI 里构建并通过自检（能启动、找到插件、建出项目）；完整流程没有在 Linux 上跑过 |
+| Linux，x86_64 | `x86_64-unknown-linux-musl` | 正式打包配置使用静态链接。本次环境功能的本地试用包用 Ubuntu 上的 `x86_64-unknown-linux-gnu` 构建 |
 | Linux，arm64 | `aarch64-unknown-linux-musl` | 同上 |
 | Windows，x86_64 | `x86_64-pc-windows-msvc`（`.zip`） | 实验性，含桌面版和命令行，详见上方 Windows 说明 |
 
@@ -247,13 +247,13 @@ remote: "/Users/you/veriport-evaluator/{project}"  # 评估方的目录，要在
 | 方式 | 配置 | 适合 |
 |---|---|---|
 | 本机的另一个目录 | `ssh` 留空 | 试用和日常开发。密钥和留出数据与 Agent 在同一台机器上，靠沙箱和 hook 隔开，挡不住刻意构造的命令 |
-| 另一台服务器 | `ssh: "eval@server"`，在服务器上运行 `veriport keygen` | 要依赖结果之前的最终评估。这条路径的代码已写好，还没有实测 |
+| 另一台服务器 | `ssh: "eval@server"`，在服务器上运行 `veriport keygen` | 受限验收按 [v2 配置](execution-guide.zh-CN.md#独立验收)操作，真实跨机仍待验证 |
 
 配置目录默认是 `~/.config/veriport`，可以用环境变量 `VERIPORT_HOME` 指到别处。
 
 ## 4. 不用模型，先跑一遍内置示例
 
-这一步不花模型额度，约一分钟，用来确认安装、评估方、沙箱和签名都正常：
+这一步不花模型额度。请在有 Rust 和 Bash 的 Linux 或 macOS 上运行，通常需要一到几分钟。示例用临时本地目录演示评估和签名，并检查最后的 `report --gate` 退出状态。远程配置和隔离请另按[操作指南](execution-guide.zh-CN.md)验证。
 
 ```bash
 examples/readstats/demo.sh /tmp/veriport-demo
@@ -450,7 +450,7 @@ veriport rollback <编号>            # 退回
 ## 目前验证到什么程度
 
 - 完整流程在一个 177 行的 AWK 脚本上跑通过，先后用过五个模型；更大的工具还没有试。
-- 只在 macOS（Apple 芯片）上运行过。Linux 上的沙箱（`bwrap`）和经 SSH 的评估方没有实测。网页（`veriport web`）也只在 macOS 上操作过；Linux 版编译通过，还没有在真实的 Linux 或 WSL 里用过，包括自动打开 Windows 浏览器。
+- 环境功能已在 Windows 与同机隔离 Ubuntu 上验证 SSH、bubblewrap、签名验收和 Web 接口重连。验证范围见[验收记录](execution-acceptance.zh-CN.md)。
 - 这份文档里没有实测的步骤：
   - 用自己的 Claude Code 登录启动（`--own-login`）：历次真实运行都经模型网关。
   - 把插件装成常驻插件（`/plugin marketplace add`），以及在交互式的 Claude Code 里走完整个流程（5.4）。

@@ -1,5 +1,13 @@
 # 开发与验收环境操作指南
 
+本指南对应含八阶段改动的源码和本地试用包。用 `veriport env --help`、`veriport hosted --help` 和 `veriport audit --help` 核对安装，客户端和各服务器使用配套构建。仅凭版本号无法确认命令是否齐全。[English](execution-guide.md) · [验收结果及跨机清单](execution-acceptance.zh-CN.md)
+
+## 安装与首次试用
+
+- Windows x64 解压完整 ZIP，双击 `bin\veriport-ui.exe`。命令行用户在解压目录打开 PowerShell，运行 `$env:Path = "$PWD\bin;$env:Path"`。安装系统 OpenSSH 客户端和 Git for Windows。使用代码 Agent 时再安装 Pi 或 Claude Code。构建交给 Linux 后，Windows 无需安装 WSL、Rust 和 Visual Studio Build Tools。
+- Linux x86-64 解压配套的 tar.gz，保留 `bin` 和旁边的插件目录。可在解压目录运行 `export PATH="$PWD/bin:$PATH"`。本次 Linux 试用包使用 GNU 目标，需兼容的 glibc。也可在源码根目录用仓库指定的 Rust 运行 `cargo build --release --locked -p veriport-cli`。服务启动脚本要设置固定的程序路径和目录。
+- 已有项目先在原调度机运行 `veriport --lang zh audit`，只读列出问题。点“环境”页的“体检与迁移预览”也可以看摘要。首次试用建议使用合成副本。连接之前先核对主机身份，切换环境不会自动上传代码。
+
 ## 选择环境
 
 以下命令在项目根目录运行。也可以把 `-C <项目路径>` 放在子命令前。同一台 Windows 电脑可以同时管理使用不同执行机的项目。客户端需要系统 OpenSSH、Git 以及所选 Agent 和插件。只负责编辑和调度时，无需安装 WSL、Rust 和本地链接器。
@@ -16,6 +24,27 @@ veriport env check
 
 在对应机器上安装同一协议的 VeriPort。先通过系统 OpenSSH 配置并核验服务器主机指纹，确认 SSH 别名支持免交互认证。远端执行入口固定为 `veriport worker`。SSH 配置负责端口、账号和密钥。VeriPort 开启严格主机校验，禁用代理转发。服务器默认工作根为 `$VERIPORT_HOME/worker`。需要自定义时，在服务器上设置绝对路径 `VERIPORT_WORKER_ROOT`，客户端 `--workdir`、`--scheduler-dir` 或 `--evaluator-dir` 必须匹配相应服务。使用 default 时以服务端设置为准。
 
+### Linux 构建入口示例
+
+管理员创建独立构建用户、权限为 0700 的工作目录，在该用户配置只读参考程序和离线依赖。把示例保存到受保护的绝对路径 `/opt/veriport/build-wrapper` 并设为可执行。在专用公钥前加 `restrict,command="/opt/veriport/build-wrapper"`。先测试当前主机能否创建 bubblewrap 所需命名空间，保留 `required` 时隔离不可用会拒绝运行。
+
+```sh
+#!/bin/sh
+set -eu
+umask 077
+export PATH="/opt/veriport/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+export VERIPORT_SERVICE=development
+export VERIPORT_HOME="$HOME/.config/veriport"
+export VERIPORT_WORKER_ROOT="$HOME/private/build"
+export VERIPORT_WORKER_SANDBOX=required
+export VERIPORT_REFERENCE_DIR=/opt/approved-reference
+unset SSH_AUTH_SOCK
+cd "$VERIPORT_WORKER_ROOT"
+exec /opt/veriport/bin/veriport worker
+```
+
+使用 Linux 系统包安装 Git、OpenSSH、sh、bubblewrap、链接器和所需工具链。服务端 stdout 只传协议数据，避免登录脚本打印欢迎语。配置服务器启动器时，先验证 SSH 会话断开后后台进程不会被系统回收。
+
 ## 审核发送范围
 
 ```powershell
@@ -25,7 +54,7 @@ veriport env preview --for capture --input tests/fixtures/demo
 veriport env authorize <本次review值> --for capture --input tests/fixtures/demo
 ```
 
-预览只读，授权也不会发起上传。默认范围涵盖源文件和已封存的开发证据。只允许编译时加 `--for build`。还可以选择 `test`、`eval`、`crosscheck`、`dry-run`、`bench`、`evaluation`、`hosted`。按项目、目标角色和目的主机分开授权。授权时内容必须与刚才的预览一致，此后编辑已批准的同路径文件可继续测试。新增路径需重新审核。不要把令牌写入源码，工具只能过滤常见凭证路径。每个包最多 50,000 个文件和 256 MiB。
+预览只读，授权也不会发起上传。默认范围涵盖源文件和已封存的开发证据。只允许编译时加 `--for build`。还可以选择 `test`、`eval`、`crosscheck`、`dry-run`、`bench`、`evaluation`、`hosted`。操作类型用来选择文件。按项目、目标角色和目的主机分开授权，同一目标角色和主机上，不同操作涉及的相同路径共用授权。授权时内容必须与刚才的预览一致，此后编辑已批准的同路径文件可继续测试。新增路径需重新审核。不要把令牌写入源码，工具只能过滤常见凭证路径。每个包最多 50,000 个文件和 256 MiB。
 
 在 `tests/acceptance/candidate.yaml` 除现有 sources、build、unit 和 bin 外可声明以下字段。封存前通过预览核实文件，已锁定项目先在副本上审查差异。
 
@@ -37,7 +66,7 @@ executable: ["src/tools/run.sh"]
 
 ## 运行和重连
 
-校验 SSH 主机身份后，先运行 `veriport env check`，再预览并授权项目路径。必要时可设置绝对路径 `VERIPORT_SSH_CONFIG` 让系统 OpenSSH 使用一份专用的配置。
+校验 SSH 主机身份后，先运行 `veriport env check`，再预览并授权项目路径。按角色查看 `problems` 和 `agent_problems`。后者只影响模型任务，纯构建和测试无需模型。执行端的 `worker_sandbox` 为 `required` 且 `isolation_tested` 为真时，才表示开发作业强制使用且已实测隔离。只安装 bubblewrap 还不够。必要时可设置绝对路径 `VERIPORT_SSH_CONFIG` 让系统 OpenSSH 使用一份专用的配置。
 
 ```powershell
 veriport build
@@ -59,6 +88,20 @@ build 与 test 在干净的工作目录运行 candidate.yaml 的 build 和 unit 
 
 `veriport recover --dry-run` 列出损坏路径、当前和预期哈希、可用快照。也可以加 `--from <备份根目录>` 提供原有相对目录结构。研究者确认后使用 `--apply`，可选 `--milestone M1` 只恢复有归属登记的文件。原有损坏字节和恢复日志保存在用户目录的 vault 中。最后执行 `veriport check`。找不到完全匹配的原件时保留阻塞状态，不要用重新封存或重锁替代恢复。
 
+### 旧项目的只读体检与备份
+
+```powershell
+veriport --lang zh audit
+veriport audit --json
+veriport backup-evidence --to ../public-backup
+veriport audit --from ../public-backup --json
+veriport recover --dry-run --from ../public-backup
+```
+
+体检不会启动模型、连接 SSH、执行旧采集命令、写入报告或修改身份标记。`blockers` 非空时退出码为 1。`evaluation_only` 列出只影响独立验收的条件，`review` 列出需要核对的项目。旧命令路径匹配与测试夹具扫描属于静态提示，代码的动态依赖还要在空目录里实测。未登记归属的锁定文件不能靠文件名分配。
+
+`backup-evidence` 需要项目外的全新目录，父目录须已存在。命令按原锁核对并去重保存公开契约和证据，生成 `veriport-evidence.json` 和 `objects/`。公开文件已损坏时停止导出。原锁、Git 引用、工作树、密钥、私有数据、历史证明和任务队列要在各自受控环境另行备份。使用 `--from` 时也支持原有相对路径的普通备份目录。恢复只认项目原锁的哈希。先在副本中演练，确认后执行 `veriport recover --apply --from ../public-backup` 和 `veriport check`，未修复项会继续阻塞。详见[迁移与回退](execution-acceptance.zh-CN.md#旧项目迁移与回退)。
+
 ## 独立验收
 
 在批准契约前由研究者填写 `veriport/evaluator.yaml`。以下示例使用与开发执行服务分开的账号，允许两者放在同一台 Linux 服务器上。专用验收电脑同样可用此配置。
@@ -76,7 +119,7 @@ holdout_version: blind-v1
 1. 在验收端安装同版 VeriPort、Rust、链接器、bubblewrap 和依赖，单独设置 `VERIPORT_HOME` 和 `VERIPORT_WORKER_ROOT`。用 `umask 077` 创建服务目录。以评估账号运行一次 `veriport keygen`，只向研究者提供公钥。用专属 SSH 密钥和 `restrict,command="/absolute/path/to/evaluator-wrapper"` 限制入口。包装脚本固定 `VERIPORT_SERVICE=evaluation`、目录和 PATH 后执行 `exec /absolute/path/to/veriport worker`。不要向开发账号开放签名账号的终端或密钥目录。开发账号设置 `VERIPORT_SERVICE=development` 和 `VERIPORT_WORKER_SANDBOX=required`，按需单独预装依赖。
 2. 验收方创建 `$VERIPORT_WORKER_ROOT/research-demo`，在此目录下放置自己的 `holdout/` 数据和参考结果。用不含样本信息的版本号写入 `.holdout-version`。批准后在项目运行 `veriport env identity`，研究者核对契约并将输出的 contract 值单独写入验收端的 `.trusted-contract`。信任值不能从提交包自动导入。重新设立基线要用新目录并重新审核。
 3. 严格模式构建离线进行。可用 `VERIPORT_OFFLINE_REGISTRY` 指向只读的专用 Cargo registry 目录。不要把含凭据的 Cargo 主目录挂入沙箱。在使用参考程序的主机上把已审核的独立程序放进 `VERIPORT_REFERENCE_DIR`。使用 `veriport capture --replayable --input tests/fixtures/c1 --out tests/oracle/c1 -- upper {input} {out}` 记录程序哈希。程序名和两个占位符各占一个参数，Windows PowerShell 中给占位符加单引号。旧命令、版本不符或重放结果不同的运行不提供正式性能数据。
-4. 验收前依次执行 `veriport env check`、`veriport env preview --for evaluation`、`veriport env authorize <review> --for evaluation`、`veriport submit` 和 `veriport report`。核对报告中的签名身份、隔离、平台、范围、公开证据、构建输入和留出版本。只采信同一验收端对同一用例配对测得的时间与内存。签名验证成功后还需满足完整契约。
+4. 验收前依次执行 `veriport env check`、`veriport env preview --for evaluation`、`veriport env authorize <review> --for evaluation`、`veriport submit` 和 `veriport report`。核对报告中的签名身份、隔离、平台、范围、公开证据、构建输入和留出版本。可重放的参考程序在本机试用和受限验收时均与候选程序配对计时。已知来自其他主机或平台的历史计时不能直接用于计算比值。旧版无主机信息的记录保留兼容行为，正式验收建议升级到 v2。签名验证成功后还需满足完整契约。
 
 **专用电脑已有受控运行服务时**，可以在 v2 策略和环境预设同时明确选择 `sandbox: none` 与 `--sandbox none`，并在评估服务端指定管理员安装的 `VERIPORT_DEDICATED_RUNNER` 绝对路径。这样由站点的独立运行服务负责隔离，VeriPort 不再启动内置 bubblewrap。未配置该服务或探测失败会拒绝验收。接口依次接收阶段（build、case、reference）、候选目录、工作日志目录、输入目录、命令字符串。无目录时为 `-`。站点启动器必须在独立虚拟机或受限进程内按原绝对路径挂载这些目录，清空凭据，禁网，限时、限额并回收子进程。命令仅在该环境内交给 sh 执行。仅日志目录和构建阶段的候选目录可写，测试夹具只读。参考阶段只提供批准的程序目录 `/opt/reference`，隐藏候选目录。保留 `VERIPORT_TRACE` 并透传退出码。内置探测检查私有哨兵、输入和目录权限。机器归属、账号和启动器的全部安全属性仍需管理员核验，SSH 别名无法证明物理隔离。
 

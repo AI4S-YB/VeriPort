@@ -120,11 +120,26 @@ pub(crate) fn evidence_files(project: &Project) -> Result<Vec<String>> {
 }
 
 pub fn load(project: &Project) -> Result<LockFile> {
-    match fs::read_to_string(project.path(LOCK)) {
-        Ok(text) => serde_json::from_str(&text).with_context(|| tf!("{LOCK} is malformed", "{LOCK} 格式错误")),
+    match fs::read(crate::storage::check_path(&project.root, LOCK)?) {
+        Ok(bytes) => decode(&bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !project.path("veriport/.locked.busy").try_exists()? => Ok(LockFile::default()),
         Err(e) => Err(e).with_context(|| tf!("cannot read {LOCK}", "无法读取 {LOCK}")),
     }
+}
+
+/// Missing fields deserialize to defaults for old records. Never mistake an
+/// empty JSON object or a newer lock format for an unapproved project.
+pub(crate) fn decode(bytes: &[u8]) -> Result<LockFile> {
+    let lock: LockFile = serde_json::from_slice(bytes).with_context(|| tf!("{LOCK} is malformed", "{LOCK} 格式错误"))?;
+    anyhow::ensure!(lock.version == 1 && (lock.contract.is_some() || !lock.evidence.is_empty()),
+        "{}", tf!("{LOCK} is empty or unsupported", "{LOCK} 内容为空或版本不支持"));
+    if let Some(contract) = &lock.contract {
+        anyhow::ensure!(!contract.files.is_empty(), "empty contract in {LOCK}");
+    }
+    for (path, hash) in lock.evidence.iter().chain(lock.contract.iter().flat_map(|c| &c.files)) {
+        anyhow::ensure!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "bad hash for {path} in {LOCK}");
+    }
+    Ok(lock)
 }
 
 pub(crate) fn save(project: &Project, lock: &LockFile) -> Result<()> {

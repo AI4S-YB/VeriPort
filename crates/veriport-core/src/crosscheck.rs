@@ -154,8 +154,8 @@ impl Probe {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct ProbeFile {
-    probes: Vec<Probe>,
+pub(crate) struct ProbeFile {
+    pub probes: Vec<Probe>,
 }
 
 /// 读取项目中的全部探测。还没有探测时返回空表。
@@ -186,8 +186,13 @@ pub(crate) fn load_where(root: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec
         probes.extend(file.probes);
     }
 
+    validate(&probes)?;
+    Ok(probes)
+}
+
+pub(crate) fn validate(probes: &[Probe]) -> Result<()> {
     let mut seen = BTreeSet::new();
-    for probe in &probes {
+    for probe in probes {
         let id = &probe.id;
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             bail!(
@@ -244,7 +249,7 @@ pub(crate) fn load_where(root: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec
             None => {}
         }
     }
-    Ok(probes)
+    Ok(())
 }
 
 // ---------------------------------------------------------------- 变异

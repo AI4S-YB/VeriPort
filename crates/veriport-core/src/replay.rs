@@ -4,7 +4,7 @@ use crate::{eval::ReferenceRun, lock};
 use anyhow::{ensure, Context, Result};
 use std::path::PathBuf;
 
-fn resolve(command: &str) -> Result<PathBuf> {
+pub(crate) fn portable_name(command: &str) -> Result<&str> {
     ensure!(
         !command.chars().any(char::is_control),
         "control character in reference command"
@@ -47,6 +47,11 @@ fn resolve(command: &str) -> Result<PathBuf> {
                     && !s.contains(".."))),
         "reference replay requires separate {{input}} and {{out}} arguments and literal options"
     );
+    Ok(name)
+}
+
+fn resolve(command: &str) -> Result<PathBuf> {
+    let name = portable_name(command)?;
     let path = match std::env::var_os("VERIPORT_REFERENCE_DIR") {
         Some(root) => PathBuf::from(root).join(name),
         None => crate::launch::which(name).context("reference program is unavailable")?,

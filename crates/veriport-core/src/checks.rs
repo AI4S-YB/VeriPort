@@ -223,8 +223,8 @@ pub fn withheld(root: &Path, cases: &[Case], case: &Case) -> Vec<PathBuf> {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct CaseFile {
-    cases: Vec<Case>,
+pub(crate) struct CaseFile {
+    pub cases: Vec<Case>,
 }
 
 #[derive(Debug, Clone, Default)]

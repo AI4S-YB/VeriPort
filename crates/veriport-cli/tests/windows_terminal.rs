@@ -154,7 +154,13 @@ fn pi_installed_by_npm_is_detected_and_gets_the_task_unchanged() {
     let shim = dir.join("pi.cmd");
     fs::write(&shim, "@ECHO off\r\nSETLOCAL\r\n\"%_prog%\"  \"%dp0%\\node_modules\\pi\\cli.js\" %*\r\n").unwrap();
 
-    // 只有 pi.cmd 时找到它；`.exe` 排在后面的目录里也仍然优先。
+    // A real pi.exe can also be installed in a user-level search directory.
+    // Exercise the actual npm shim independently, then check doctor precedence.
+    let program = veriport_core::shim::command_line(&shim).unwrap();
+    assert_eq!(program[1], script);
+    let version = Command::new(&program[0]).args(&program[1..]).arg("--version").output().unwrap();
+    assert!(version.status.success());
+    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "9.8.7");
     let later = dir.join("later");
     fs::create_dir_all(&later).unwrap();
     let doctor = || {
@@ -170,7 +176,11 @@ fn pi_installed_by_npm_is_detected_and_gets_the_task_unchanged() {
         text.lines().find(|line| line.contains(" pi ")).unwrap_or_else(|| panic!("{text}")).to_string()
     };
     let line = doctor();
-    assert!(line.contains("9.8.7") && line.ends_with(&shim.display().to_string()), "{line}");
+    if let Some(installed) = launch::which("pi") {
+        assert!(line.ends_with(&installed.display().to_string()), "{line}");
+    } else {
+        assert!(line.contains("9.8.7") && line.ends_with(&shim.display().to_string()), "{line}");
+    }
     fs::copy(fixture(), later.join("pi.exe")).unwrap();
     let line = doctor();
     assert!(line.ends_with(&later.join("pi.exe").display().to_string()), "{line}");

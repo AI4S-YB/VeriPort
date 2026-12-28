@@ -168,7 +168,7 @@ fn veriport_calls(command: &str) -> Vec<(String, Vec<String>)> {
 
 // These commands also control transfers from uninitialized directories.
 fn researcher_controls(commands: &[String]) -> Option<Decision> {
-    commands.iter().any(|s| matches!(s.as_str(), "env" | "recover" | "worker" | "worker-process" | "hosted"))
+    commands.iter().any(|s| matches!(s.as_str(), "env" | "audit" | "backup-evidence" | "recover" | "worker" | "worker-process" | "hosted"))
         .then(|| Decision::Deny(t!("Environment, transfer and recovery controls are reserved for the researcher", "环境、传输与恢复操作由研究者控制").into()))
 }
 

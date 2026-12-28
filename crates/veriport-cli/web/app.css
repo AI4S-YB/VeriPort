@@ -301,4 +301,14 @@ pre.whole { margin: 0; font: 12.5px/1.6 var(--mono); white-space: pre-wrap; over
 .route-fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); }
 .route-fields input { min-width: 0; }
 .route-count { width: 66px; }
+.route-heading h2, .route-job .grow { overflow-wrap: anywhere; }
+@media (max-width: 860px) {
+  .routing .field > .grow { width: 100%; }
+}
+@media (max-width: 600px) {
+  .routing.card.big { padding: 14px; }
+  .route-heading h2, .route-job .grow { flex: 1 0 100%; }
+  .route-job { gap: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .routing .pill, .routing .primary { white-space: normal; max-width: 100%; }
+}
 .route-output { font: 12px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; padding: 14px; background: var(--field); border-radius: 7px; margin: 0; }

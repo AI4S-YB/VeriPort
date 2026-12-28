@@ -142,7 +142,7 @@ Each of those ends in a decision for the researcher: `veriport decide R0001 --de
 
 ## Quick start
 
-**Windows desktop preview** runs native Claude Code via ConPTY. Extract the entire ZIP and open `bin\veriport-ui.exe`. For evaluation and benchmarks use Linux or WSL 2. See [Windows setup](docs/getting-started.md#windows-desktop-experimental).
+**Windows desktop preview** supports editing on Windows and running builds, tests and verification on Linux over SSH. Extract the ZIP and open `bin\veriport-ui.exe`. In Setup choose local scheduling or a [Linux scheduler](docs/execution-guide.md). WSL is optional. [Windows setup](docs/getting-started.md#windows-desktop-experimental) · [Migration and acceptance](docs/execution-acceptance.zh-CN.md)
 
 Setting up for a first real run, step by step: **[Getting started](docs/getting-started.md)**. On macOS, download the archive from [Releases](https://github.com/AI4S-YB/VeriPort/releases), open `VeriPort.app` and follow its Setup tab: the command line is only needed to prepare the holdout data. On Linux, and on Windows with WSL, download the Linux archive and run `start-web.sh` in it: the same pages open in your browser. The command-line version, in short:
 
@@ -201,11 +201,11 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 ## The desktop app
 
-Built with [GPUI](https://www.gpui.rs). Nine pages over the same data and the same logic as the command line: **Setup** (install Claude Code and Rust from the fastest source for you, set up the evaluator), **Models** (connect a service by base URL and API key, then give each agent its own model), **Tasks** (start, watch, stop, resume and delete tasks, clean up their folders, and review a round that fell short to start the next one from it), **Agent activity** (filter by role, expand calls and results, manage tool approvals or open the live terminal), **Decisions** (what only you can decide, and approving the contract), **Documents** (read the contract, specs, reasons and report; change the specs at any time and the contract until it is approved), **Overview** (verdict, milestones, five layers, findings), **Timeline** (every evaluation, every blocked action, every hand-off between roles) and **History** (the saved versions of the project, what changed in each, and going back to one).
+Built with [GPUI](https://www.gpui.rs). Nine pages over the same data and the same logic as the command line: **Setup** (choose a scheduler, build host and evaluator, then install the tools needed on this machine), **Models** (connect a service by base URL and API key, then give each agent its own model), **Tasks** (start, watch, stop, resume and delete tasks, clean up their folders, and review a round that fell short to start the next one from it), **Agent activity** (filter by role, expand calls and results, manage tool approvals or open the live terminal), **Decisions** (what only you can decide, and approving the contract), **Documents** (read the contract, specs, reasons and report; change the specs at any time and the contract until it is approved), **Overview** (verdict, milestones, five layers, findings), **Timeline** (every evaluation, every blocked action, every hand-off between roles) and **History** (the saved versions of the project, what changed in each, and going back to one).
 
 ![Claude Code directing the role agents in the Terminal page](docs/terminal.png)
 
-**In the browser:** `veriport web` retains the interactive Terminal page, for Linux and for Windows with WSL; it works on macOS too. It is open to this computer only, through a one-time link shown in the terminal.
+**Browser access** is available through `veriport hosted connect` from Windows, Linux or macOS. This opens an SSH tunnel to the Linux scheduler and prints a one-time link. On Linux, macOS or WSL you can also run `veriport web` directly for a local session.
 
 | Run | Overview |
 |---|---|
@@ -277,8 +277,8 @@ Early, and honest about it.
 
 - **Validated end to end on one small target**: a 177-line bash + awk script (Aiden Lab's Hi-C map resolution calculator, last changed upstream in 2019), ported by several models. Larger unmaintained tools are the next targets and not yet the evidence.
 - **One sentence is not yet fully unattended.** Holdout data has to be prepared by a person on the evaluator, by design.
-- **macOS is what has been exercised.** The SSH evaluator path and the Linux `bwrap` sandbox are written but have not run in a real environment. The Linux build of `veriport web` compiles but has not been used on a real Linux or WSL machine either.
-- **Guards are hooks, not a security boundary.** They stop an agent that follows its tools; only the separate evaluator server makes the result independent of the agent's behavior.
+- **Execution environments are in preview.** A Windows client used OpenSSH to reach isolated Linux services on the same computer. A synthetic example passed the signed evaluation. Separate computers, service accounts, power loss and real-model runs remain untested for this change.
+- **Guard hooks cover cooperative agent tools.** Enforce isolation with restricted service accounts, an independently controlled evaluator and a verified sandbox or site runner. Keep signing keys and private cases inaccessible to the development account.
 
 The full list of known limitations, and every mechanism in detail, is in the guide: [docs/guide.zh-CN.md](docs/guide.zh-CN.md) (Chinese).
 

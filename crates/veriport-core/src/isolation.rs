@@ -179,6 +179,9 @@ pub(crate) fn probe_dedicated() -> Result<()> {
         std::fs::create_dir(p)?;
     }
     std::fs::write(input.join("item"), b"item")?;
+    let fixture = candidate.join("tests/fixtures");
+    std::fs::create_dir_all(&fixture)?;
+    std::fs::write(fixture.join("item"), b"fixture")?;
     for (src, reference) in [
         (None, false),
         (Some(input.as_path()), false),
@@ -186,11 +189,16 @@ pub(crate) fn probe_dedicated() -> Result<()> {
     ] {
         let quote = crate::eval::sh_quote;
         let mut script = format!(
-            "set -eu; test ! -e {} && test -z \"$SSH_AUTH_SOCK\" || exit 1; ",
+            "set -eu; test ! -e {}; test -z \"${{SSH_AUTH_SOCK-}}\"; test -z \"${{VERIPORT_HOME-}}\"; ",
             quote(&private)
         );
         if src.is_some() {
             script.push_str(&format!("test -r {0}/item; test ! -w {0}; ", quote(&input)));
+        } else {
+            script.push_str(&format!(
+                "test -r {0}/item; test ! -w {0}; ",
+                quote(&fixture)
+            ));
         }
         script.push_str(&format!(
             "test {} {}; echo ok > {}/probe",

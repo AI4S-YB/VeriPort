@@ -142,7 +142,7 @@ flowchart LR
 
 ## 快速开始
 
-**Windows 实验版**支持原生 Claude Code 和 ConPTY。解压完整 ZIP 后双击 `bin\veriport-ui.exe`。评估和性能测试建议在 Linux 或 WSL 2 中运行。详见[Windows 上手说明](docs/getting-started.zh-CN.md#windows-桌面版实验性)。
+**Windows 实验版**支持在 Windows 写代码，通过 SSH 把构建、测试和验收交给 Linux，也能让服务器持续调度。解压完整 ZIP 后打开 `bin\veriport-ui.exe`，在“环境”页选预设。Windows 端无需安装 WSL。[Windows 上手说明](docs/getting-started.zh-CN.md#windows-桌面版实验性) · [环境操作指南](docs/execution-guide.zh-CN.md) · [验收记录与跨机清单](docs/execution-acceptance.zh-CN.md)
 
 第一次真实运行的完整准备步骤见 **[上手文档](docs/getting-started.zh-CN.md)**。macOS 上从 [Releases](https://github.com/AI4S-YB/VeriPort/releases) 下载压缩包，打开 `VeriPort.app`，按“环境”页做就行，只有准备留出数据时要用终端。Linux 和 Windows 的 WSL 上下载 Linux 的压缩包，运行里面的 `start-web.sh`，同样的界面会在浏览器里打开。命令行的简要版：
 
@@ -201,11 +201,11 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 ## 桌面界面
 
-基于 [GPUI](https://www.gpui.rs)。九页，和命令行读同一份数据、用同一套判定逻辑：**环境**（从你这里最快的源安装 Claude Code 和 Rust，配置评估方）、**模型**（用 Base URL 和 API Key 连接服务，再给每个角色选各自的模型）、**任务管理**（新建、查看、停止、继续和删除任务，清理它们的文件夹；一轮没做完时看总结，带着交接做下一轮）、**Agent 活动**（按角色查看工具调用和结果，设置同意规则或打开实时终端）、**决定**（只能由你做的决定，和契约的批准）、**文档**（看契约、规格、理由和报告；规格随时能改，契约批准之前能改）、**总览**（结论、里程碑、五层验证、发现）、**时间线**（每一次评估、每一次被拦下的动作、角色之间的每一次交接）、**历史**（项目存下的各个版本、每一版改了什么，以及退回到其中一版）。
+基于 [GPUI](https://www.gpui.rs)。九页，和命令行读同一份数据、用同一套判定逻辑：**环境**（选择调度、构建和验收主机，按本机需要安装工具）、**模型**（用 Base URL 和 API Key 连接服务，再给每个角色选各自的模型）、**任务管理**（新建、查看、停止、继续和删除任务，清理它们的文件夹；一轮没做完时看总结，带着交接做下一轮）、**Agent 活动**（按角色查看工具调用和结果，设置同意规则或打开实时终端）、**决定**（只能由你做的决定，和契约的批准）、**文档**（看契约、规格、理由和报告；规格随时能改，契约批准之前能改）、**总览**（结论、里程碑、五层验证、发现）、**时间线**（每一次评估、每一次被拦下的动作、角色之间的每一次交接）、**历史**（项目存下的各个版本、每一版改了什么，以及退回到其中一版）。
 
 ![Claude Code 在“终端”页里分派各个角色](docs/zh/terminal.png)
 
-**在浏览器里用：** `veriport web` 保留原有的交互式“终端”页，给 Linux 和 Windows 的 WSL 用，macOS 上也可以。它只对本机开放，要用终端里显示的一次性链接打开。
+**在浏览器里用**　Windows、Linux 和 macOS 都可运行 `veriport hosted connect`，通过 SSH 隧道和一次性链接打开 Linux 调度服务器的界面。Linux、macOS 或 WSL 也可直接用 `veriport web` 启动本机会话。
 
 | 运行 | 总览 |
 |---|---|
@@ -275,8 +275,8 @@ cargo build && VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/ve
 
 - **只在一个小目标上完整验证过**：一个 177 行的 bash + awk 脚本（Aiden Lab 计算 Hi-C 图谱分辨率的脚本），由几个不同的模型各移植了一遍。脚本在上游最后一次改动是 2019 年。更大的无人维护的工具是接下来的目标，还不是证据。
 - **一句话还做不到完全无人值守。** 留出数据要由人在评估方准备，这是设计使然。
-- **实测过的是 macOS。** 经 SSH 的评估方和 Linux 上的 `bwrap` 沙箱已经写好，但没有在真实环境里运行过；`veriport web` 的 Linux 版编译通过，也还没有在真实的 Linux 或 WSL 里用过。
-- **防护是 hook，不是安全边界。** 它挡得住按工具规则行事的 Agent；只有独立的评估服务器，才让结果不依赖 Agent 守规矩。
+- **环境功能处于试用阶段。** Windows 客户端已通过 OpenSSH 连接本机隔离 Linux，合成示例通过签名验收。两台物理电脑、独立系统账号、断电恢复和真实模型任务仍待验证。
+- **hook 约束配合工具规则的 Agent。** 请用受限服务账号、独立管理的验收端及经过实测的沙箱或站点运行器隔离签名密钥与私有用例。
 
 全部已知限制和每个机制的细节见[详细说明](docs/guide.zh-CN.md)。
 

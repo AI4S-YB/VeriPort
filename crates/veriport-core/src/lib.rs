@@ -30,6 +30,8 @@ pub mod accepted;
 pub mod storage;
 pub mod advice;
 pub mod attest;
+pub mod audit;
+pub mod backup;
 pub mod bench;
 pub mod branches;
 pub mod cast;

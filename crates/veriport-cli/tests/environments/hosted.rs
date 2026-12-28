@@ -243,6 +243,15 @@ fn changed_question_or_source_cannot_release_an_old_job() {
     )
     .unwrap();
     phase(&lab, &dir, "question-01", "stale");
+    let repeat = |id: &str| {
+        let out = lab.at(
+            &dir,
+            &["hosted", "schedule", "--id", id, "--after-question", "Q1"],
+            false,
+        );
+        assert!(out.contains("different inputs"), "{out}");
+    };
+    repeat("question-01");
     lab.at(
         &dir,
         &[
@@ -262,6 +271,7 @@ fn changed_question_or_source_cannot_release_an_old_job() {
         true,
     );
     phase(&lab, &dir, "changed-01", "stale");
+    repeat("changed-01");
     assert!(!lab.0.join("calls").exists());
 }
 

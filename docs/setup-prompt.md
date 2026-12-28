@@ -44,7 +44,7 @@ cargo --version
 claude --version
 ```
 
-- macOS on Apple silicon is the tested platform. On Linux, tell the user the setup is untested there and that the sandbox needs `bwrap` (check with `command -v bwrap`), then continue.
+- These source installation steps cover local Unix setups. For Windows authoring or server execution follow [the environment guide](execution-guide.md). A packaged Windows client does not need local Rust or WSL to build on Linux. Verify Linux isolation with the actual `veriport env check` probe under the service account.
 - `cargo` missing: Rust comes from https://rustup.rs. Stop and tell the user.
 - The version `cargo --version` prints here does not matter. The repository pins its own toolchain in `rust-toolchain.toml`, and rustup downloads it on the first build. If `rustup --version` fails (Rust was installed some other way), tell the user the pinned toolchain cannot be selected automatically, and continue only if they say so.
 - `claude` missing: Claude Code is not installed. Stop and tell the user.
@@ -160,7 +160,7 @@ The last line of the output should be `1`: a new project picked up the evaluator
 
 ### 7. Replay the bundled example
 
-This uses no model and takes about a minute. It builds a small Rust program, so it needs the network the first time.
+Run this local example on Linux or macOS with Rust and Bash. It uses no model, takes a few minutes and requires network access for uncached Rust dependencies. The final exit status checks the report gate. Test remote execution separately with the execution guide.
 
 ```bash
 demo=$(mktemp -d)/veriport-demo

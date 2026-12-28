@@ -190,20 +190,20 @@ pub(crate) fn selection(project: &Project, id: &str, locked: &LockFile) -> Resul
 
 /// Versioned private store. The host keeps its own vault, outside every
 /// checkout, submission, shadow, and git snapshot.
-fn vault(project: &Project) -> PathBuf {
+pub(crate) fn vault(project: &Project) -> PathBuf {
     let scope = lock::hash_bytes(project.root.to_string_lossy().as_bytes());
     attest::config_dir().join("vault").join(scope)
 }
 
-fn object(home: &Path, hash: &str) -> Result<PathBuf> {
+pub(crate) fn object(home: &Path, hash: &str) -> Result<PathBuf> {
     ensure!(
         hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid evidence hash"
     );
-    Ok(home.join("objects").join(&hash[..2]).join(hash))
+    storage::check_path(home, &format!("objects/{}/{hash}", &hash[..2]))
 }
 
-fn put(home: &Path, source: &Path, expected: &str) -> Result<()> {
+pub(crate) fn put(home: &Path, source: &Path, expected: &str) -> Result<()> {
     let target = object(home, expected)?;
     if target.is_file() {
         ensure!(
@@ -391,6 +391,7 @@ pub fn recover(
         })
         .transpose()?;
     let home = vault(project);
+    let backup = from.map(crate::backup::Source::open).transpose()?;
     let mut plan = Vec::new();
     for (rel, expected) in locked
         .evidence
@@ -409,8 +410,8 @@ pub fn recover(
             continue;
         }
         let mut paths = vec![object(&home, expected)?];
-        if let Some(from) = from {
-            paths.push(storage::check_path(from, rel)?);
+        if let Some(backup) = &backup {
+            paths.extend(backup.locate(rel, expected)?);
         }
         let source = paths
             .into_iter()

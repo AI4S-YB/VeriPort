@@ -689,7 +689,7 @@ impl Runner<'_> {
         let Variant{run,out,trace}=self.reference_variant(case,reference,input,label)?;
         let captured = Path::new(&case.reference_run).parent()?;
         let same = run.code == Some(reference.exit_code.unwrap_or(0)) && run.code==Some(case.exit_code)
-            && (!self.strict || case.stages.is_empty() ||
+            && ((!self.strict && reference.program_sha256.is_empty()) || case.stages.is_empty() ||
                 stages::first_divergence(&stages::load(&self.evidence.join(&case.stages)).ok()?, &stages::load(&trace).ok()?).is_none())
             && case.outputs.iter().enumerate().all(|(index, spec)| {
                 let Ok(rel) = Path::new(&spec.oracle).strip_prefix(captured) else { return false };
@@ -871,6 +871,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     }
     // 新构建的程序第一次启动会慢（系统要校验它），所以声明了“重复运行”时用两次里较快的一次计时。
     let mut times = vec![base.run.seconds];
+    let mut candidate_peak = base.run.peak_rss;
 
     let base_stages = stages::load(&base.trace).ok();
 
@@ -917,6 +918,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
                 let other = runner.run_case(case, label, &input, threads)?;
                 if other.run.ok && property == "deterministic" {
                     times.push(other.run.seconds);
+                    candidate_peak = candidate_peak.max(other.run.peak_rss);
                 }
                 let result = if other.run.ok {
                     runner.compare_runs(case, &base.out, &other.out, compare::compare)
@@ -938,11 +940,13 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     }
 
     if let Some(reference) = &reference_run {
-        if runner.strict {
+        if runner.strict || !reference.program_sha256.is_empty() {
             // A duration or RSS from the capture host is not an evaluator measurement.
+            // Explicitly replayable captures use the same paired measurements during
+            // local trials, including the exact same sandbox on both sides.
             let mut reference_times=Vec::new();
             let mut peak=0;
-            let mut ours=base.run.peak_rss;
+            let mut ours=candidate_peak;
             // Pair the original run and deterministic repeats with as many
             // reference runs. Discard partial timings if any replay disagrees.
             let mut repeats=times.len();
@@ -967,12 +971,19 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
             }else{
                 tally.incomplete=true;
             }
-        }else if let Some(recorded) = reference.seconds.filter(|seconds| *seconds > 0.0) {
-            let (ours, theirs) = runner.paired_seconds(case, &input, times, reference, recorded)?;
-            tally.seconds.0 += ours;
-            tally.seconds.1 += theirs;
+        } else if (!reference.host.is_empty() && reference.host != crate::attest::hostname())
+            || (!reference.platform.is_empty() && reference.platform != crate::proof::platform())
+        {
+            // Keep old outputs usable, but do not divide measurements from different machines.
+            tally.incomplete = true;
+        } else {
+            if let Some(recorded) = reference.seconds.filter(|seconds| *seconds > 0.0) {
+                let (ours, theirs) = runner.paired_seconds(case, &input, times, reference, recorded)?;
+                tally.seconds.0 += ours;
+                tally.seconds.1 += theirs;
+            }
+            tally.memory(base.run.peak_rss, reference);
         }
-        if !runner.strict {tally.memory(base.run.peak_rss, reference);}
     }
 
     // 变形：输入做特定变换后，输出应满足已知的关系。

@@ -156,22 +156,29 @@ pub(super) fn enqueue(
     }
     let path = path(dir, &id)?;
     let _create = guard(&dir.join("enqueue.lock"))?;
-    if path.exists() {
-        let old = read(dir, &id)?;
-        ensure!(
-            old.steps == steps
-                && old.milestone == milestone
-                && old.question == question
-                && expected.as_ref().is_none_or(|s| s == &old.base),
-            "same scheduler ID with different inputs"
-        );
-        return Ok(old);
-    }
     let target = project(milestone.as_deref())?;
     let question_hash = question
         .as_deref()
         .map(|id| question_hash(&target, id))
         .transpose()?;
+    if path.try_exists()? {
+        let old = read(dir, &id)?;
+        // A client with no checkout (including Web) requests the current
+        // server snapshot. Reusing an ID cannot transfer a result to new code.
+        let requested = match expected {
+            Some(base) => base,
+            None => copies::base(&target)?,
+        };
+        ensure!(
+            old.steps == steps
+                && old.milestone == milestone
+                && old.question == question
+                && old.question_hash == question_hash
+                && requested == old.base,
+            "same scheduler ID with different inputs"
+        );
+        return Ok(old);
+    }
     let base = copies::base(&target)?;
     ensure!(
         expected.is_none_or(|s| s == base),

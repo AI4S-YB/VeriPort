@@ -184,12 +184,21 @@ impl Route {
         } else {
             t!("project policy", "按项目契约").into()
         };
+        if std::env::var("VERIPORT_SERVICE").as_deref() == Ok("scheduler") {
+            let server = attest::hostname();
+            let build = if self.execution.is_some() {
+                build
+            } else {
+                server.clone()
+            };
+            return tf!(
+                "Scheduler {server} · build {build} · evaluate {eval}",
+                "调度服务器 {server} · 构建 {build} · 验收 {eval}"
+            );
+        }
         tf!(
-            "Edit here · schedule {} · build {} · evaluate {}",
-            "本机编辑 · 调度 {} · 构建 {} · 验收 {}",
-            host(&self.scheduler),
-            build,
-            eval
+            "Edit and schedule here · build {build} · evaluate {eval}",
+            "本机编辑和调度 · 构建 {build} · 验收 {eval}"
         )
     }
     pub fn development(&self) -> Result<Option<&Host>> {
@@ -532,6 +541,10 @@ pub struct Capabilities {
     pub git: bool,
     pub shell: bool,
     pub sandbox: String,
+    /// The development service can have bwrap installed but still run jobs
+    /// without it. Report the enforced worker policy separately.
+    #[serde(default)]
+    pub worker_sandbox: Option<String>,
     pub evaluator_key: Option<String>,
     #[serde(default)]
     pub isolation_tested: bool,
@@ -622,6 +635,8 @@ pub(crate) fn capabilities(probe: &Probe) -> Result<Capabilities> {
         } else {
             "n/a".into()
         },
+        worker_sandbox: (probe.role == "execution" && service == "development")
+            .then(|| std::env::var("VERIPORT_WORKER_SANDBOX").unwrap_or_else(|_| "none".into())),
         isolation_tested: build
             && (probe.role == "evaluation"
                 || std::env::var("VERIPORT_WORKER_SANDBOX").as_deref() == Ok("required"))
@@ -675,6 +690,8 @@ pub struct Check {
     pub host: String,
     pub detected: Option<Capabilities>,
     pub problems: Vec<String>,
+    /// Missing model dependencies affect Agent runs, not plain builds.
+    pub agent_problems: Vec<String>,
 }
 
 pub fn check(root: &Path) -> Result<Vec<Check>> {
@@ -682,6 +699,7 @@ pub fn check(root: &Path) -> Result<Vec<Check>> {
     let mut result = Vec::new();
     let inspect = |role: &str, host: Option<&Host>| {
         let mut problems = Vec::new();
+        let mut agent_problems = Vec::new();
         let detected = match host {
             None => capabilities(&Probe {
                 role: role.into(),
@@ -713,6 +731,16 @@ pub fn check(root: &Path) -> Result<Vec<Check>> {
                         problems.push("disk full".into())
                     }
                 }
+                if role == "execution" && host.is_some() {
+                    match c.worker_sandbox.as_deref() {
+                        Some("required") if !c.isolation_tested => {
+                            problems.push("required worker isolation unavailable".into())
+                        }
+                        Some("required" | "none") => (),
+                        Some(_) => problems.push("unknown worker sandbox policy".into()),
+                        None => problems.push("worker did not report its sandbox policy".into()),
+                    }
+                }
                 if role == "evaluation" {
                     if c.service != "evaluation" {
                         problems.push("expected restricted evaluation service".into());
@@ -726,6 +754,49 @@ pub fn check(root: &Path) -> Result<Vec<Check>> {
                     }
                     if c.evaluator_key.is_none() {
                         problems.push("no evaluator key".into())
+                    }
+                    if root.join(crate::project::GUARD).is_file() {
+                        let project = crate::Project { root: root.into() };
+                        let policy = storage::check_path(root, attest::EVALUATOR)
+                            .and_then(|_| attest::evaluator_config(&project));
+                        match policy {
+                            Err(e) => problems.push(format!("{e:#}")),
+                            Ok(config) => {
+                                if let Err(e) = crate::proof::validate_config(&config) {
+                                    problems.push(e.to_string());
+                                }
+                                if config.ssh != label || config.remote.trim().is_empty() {
+                                    problems.push(
+                                        "review SSH alias and remote in veriport/evaluator.yaml"
+                                            .into(),
+                                    );
+                                }
+                                if c.evaluator_key.as_ref().is_some_and(|key| {
+                                    !config
+                                        .public_keys
+                                        .iter()
+                                        .any(|s| s.eq_ignore_ascii_case(key))
+                                }) {
+                                    problems.push("untrusted evaluator public key".into());
+                                }
+                                if !config.platform.is_empty()
+                                    && config.platform != format!("{}-{}", c.os, c.arch)
+                                {
+                                    problems.push(
+                                        "evaluator platform differs from project policy".into(),
+                                    );
+                                }
+                                let requested = &route.profile.evaluation.sandbox;
+                                if (config.sandbox == "none") != (requested == "none")
+                                    || config.sandbox == "sandbox-exec"
+                                    || requested == "sandbox-exec"
+                                {
+                                    problems.push(
+                                        "evaluator isolation differs from project policy".into(),
+                                    );
+                                }
+                            }
+                        }
                     }
                     if c.sandbox == "none"
                         && !matches!(route.profile.evaluation.sandbox.as_str(), "auto" | "none")
@@ -749,13 +820,13 @@ pub fn check(root: &Path) -> Result<Vec<Check>> {
                         problems.push("git".into())
                     }
                     if !c.plugin {
-                        problems.push("VeriPort plugin".into())
+                        agent_problems.push("VeriPort plugin".into())
                     }
                     if c.agents.is_empty() {
-                        problems.push("pi or claude".into())
+                        agent_problems.push("pi or claude".into())
                     }
                     if c.gateway_reachable == Some(false) {
-                        problems.push("gateway unreachable from scheduler".into())
+                        agent_problems.push("gateway unreachable from scheduler".into())
                     }
                 }
                 Some(c)
@@ -766,6 +837,7 @@ pub fn check(root: &Path) -> Result<Vec<Check>> {
             host: label,
             detected,
             problems,
+            agent_problems,
         }
     };
     if let Some(scheduler) = &route.scheduler {

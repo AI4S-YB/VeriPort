@@ -384,6 +384,10 @@ pub fn submit(project: &Project, submission: Vec<u8>) -> Result<Attestation> {
                 .any(|s| s.eq_ignore_ascii_case(key))),
         "untrusted evaluator endpoint"
     );
+    ensure!(
+        config.platform.is_empty() || config.platform == format!("{}-{}", caps.os, caps.arch),
+        "evaluator platform differs from project policy"
+    );
     if config.sandbox == "none" {
         ensure!(route.profile.evaluation.sandbox=="none" && caps.dedicated_runner,
             "a site-managed evaluator requires explicit --sandbox none and a verified dedicated runner");
@@ -393,8 +397,11 @@ pub fn submit(project: &Project, submission: Vec<u8>) -> Result<Attestation> {
             "restricted evaluation sandbox unavailable"
         );
         ensure!(
-            route.profile.evaluation.sandbox != "sandbox-exec",
-            "requested sandbox is unavailable"
+            !matches!(
+                route.profile.evaluation.sandbox.as_str(),
+                "sandbox-exec" | "none"
+            ),
+            "selected isolation does not match the approved sandbox"
         );
     }
     if config.sandbox == "sandbox-exec" {

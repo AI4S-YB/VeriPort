@@ -454,12 +454,27 @@ pub fn now() -> String {
 }
 
 pub fn hostname() -> String {
-    std::process::Command::new("hostname")
-        .output()
-        .ok()
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
+    // A read-only audit must not launch a program found in the checkout.
+    #[cfg(unix)]
+    {
+        let mut bytes = [0u8; 256];
+        // SAFETY: the writable buffer and its exact length are passed together.
+        if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } == 0 {
+            let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
+            if end > 0 { return String::from_utf8_lossy(&bytes[..end]).into_owned(); }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GetComputerNameExW, ComputerNameDnsHostname};
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: len is in UTF-16 code units, the result excludes the terminator.
+        if unsafe { GetComputerNameExW(ComputerNameDnsHostname, name.as_mut_ptr(), &mut len) } != 0 && len > 0 {
+            return String::from_utf16_lossy(&name[..len as usize]);
+        }
+    }
+    "unknown".into()
 }
 
 /// 把证明存入项目，返回文件路径。
@@ -467,10 +482,17 @@ pub fn save(project: &Project, attestation: &Attestation) -> Result<PathBuf> {
     let body = attestation.body()?;
     let stamp: String = body.evaluated_at.chars().filter(char::is_ascii_digit).take(14).collect();
     let kind = if attestation.signature.is_empty() { "local" } else { "signed" };
-    let short: String = body.candidate.chars().take(12).collect();
-    let dir = project.path(ATTESTATIONS_DIR);
+    let short: String = body.candidate.chars().filter(char::is_ascii_hexdigit).take(12).collect();
+    let _writer = project.exclusive("attestations")?;
+    let dir = crate::storage::check_path(&project.root, ATTESTATIONS_DIR)?;
     fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{stamp}-{short}-{kind}.json"));
+    let mut path = dir.join(format!("{stamp}-{short}-{kind}.json"));
+    // More than one evaluation can finish in the same second. Never replace
+    // an existing proof (even when the source digest did not change).
+    if path.try_exists()? {
+        path = dir.join(format!("{stamp}-{short}-{}-{kind}.json", project::unique()));
+        anyhow::ensure!(!path.try_exists()?, "attestation already exists");
+    }
     crate::storage::atomic(&path, (serde_json::to_string_pretty(attestation)? + "\n").as_bytes())
         .with_context(|| tf!("cannot write {}", "无法写入 {}", path.display()))?;
     Ok(path)
@@ -498,8 +520,8 @@ pub fn load_all(project: &Project) -> Result<(Vec<Verified>, Vec<String>)> {
     paths.sort();
     for path in paths {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let parsed = fs::read_to_string(&path)
-            .map_err(anyhow::Error::from)
+        let parsed = crate::storage::check_path(&project.root, &format!("{ATTESTATIONS_DIR}/{name}"))
+            .and_then(|safe| Ok(fs::read_to_string(safe)?))
             .and_then(|text| Ok(serde_json::from_str::<Attestation>(&text)?))
             .and_then(|attestation| {
                 let trust = attestation.trust(&trusted)?;

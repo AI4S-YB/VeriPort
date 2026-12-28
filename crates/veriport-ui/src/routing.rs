@@ -689,11 +689,17 @@ impl Dashboard {
                     },
                 ));
             }
-            commands = commands.child(action(
-                "preview-recovery",
-                t!("Recovery preview", "恢复预览"),
-                Action::Recovery,
-            ));
+            commands = commands
+                .child(action(
+                    "preview-audit",
+                    t!("Migration preview", "体检与迁移预览"),
+                    Action::Audit,
+                ))
+                .child(action(
+                    "preview-recovery",
+                    t!("Recovery preview", "恢复预览"),
+                    Action::Recovery,
+                ));
         }
         if view.project || client {
             body = body.child(commands);

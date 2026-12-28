@@ -62,10 +62,15 @@ function environmentControls(setup) {
   };
   const choices = [["local", T("Local", "本机")], ["windows-linux", T("Linux via SSH", "Linux 远程构建")]];
   if (!server && !env.project) choices.push(["hosted", T("Server scheduler", "服务器托管")]);
-  const rows = reply?.jobs?.length ? reply.jobs : server && !setup ? S.scheduled || [] : [];
+  // A reply is a snapshot. Keep the selected job, but use the current server
+  // state as polling advances the queue and confirms cancellations.
+  const recent = server ? S.scheduled || [] : [];
+  const rows = reply?.jobs?.length
+    ? reply.jobs.map(row => recent.find(job => job.id === row.id) || row)
+    : setup ? [] : recent;
   const review = reply?.review;
-  return h("div.card.big", { "data-key": "environment-" + env.revision },
-    h("div.row.wrap", h("h2.grow", env.summary), badge(env.branch || (env.project ? "main" : T("Workspace", "工作目录")), "gray"),
+  return h("div.card.big.routing", { "data-key": "environment-" + env.revision },
+    h("div.row.wrap.route-heading", h("h2.grow", env.summary), badge(env.branch || (env.project ? "main" : T("Workspace", "工作目录")), "gray"),
       setup ? button(T("Check connections", "检测连接"), "check") : pill(T("Configure", "环境配置"), () => go("setup"))),
     h("div.row", h("span.mono.grow.cut", { title: S.dir }, S.dirShort),
       setup && !server && pill(T("Change folder…", "切换目录…"), () => openFolders(S.workdir))),
@@ -98,6 +103,7 @@ function environmentControls(setup) {
         client && [button(T("Check out sources", "取回源码"), "checkout", { milestone: form.milestone.trim() || null }), preview(T("Preview upload", "预览上传"), "sources"), button(T("Push sources", "提交源码"), "push")],
         !client && route.execution && [preview(T("Build files", "预览构建文件"), "build"), preview(T("Test files", "预览测试文件"), "test"), preview(T("Development files", "预览开发文件"), "development")],
         !client && route.evaluator && preview(T("Evaluation files", "预览验收文件"), "evaluation"),
+        !client && env.project && button(T("Migration preview", "体检与迁移预览"), "audit"),
         !client && env.project && button(T("Recovery preview", "恢复预览"), "recovery")),
       !setup && (env.project || client) && h("div.row.wrap",
         primary(T("Build", "编译"), () => run(false), !busy),
@@ -105,7 +111,7 @@ function environmentControls(setup) {
         button(T("Refresh jobs", "刷新任务"), "jobs"))),
     busy && h("div.muted", { role: "status" }, T("Working…", "正在处理…")),
     S.scheduleError && h("div.note.red", S.scheduleError),
-    rows.map(({ id, label, active }) => h("div.row.wrap", { "data-key": id },
+    rows.map(({ id, label, active }) => h("div.row.wrap.route-job", { "data-key": id },
       h("div.grow", h("div.mono", id), h("div.muted", label)),
       button(T("Status and logs", "状态与日志"), "status", { id, cancel: false }),
       active && pill(T("Cancel job", "取消任务"), () => confirm(T("Cancel this job on the server?", "确认取消服务器上的这项任务？")) && environmentAction({ op: "status", id, cancel: true }), { disabled: busy }))),

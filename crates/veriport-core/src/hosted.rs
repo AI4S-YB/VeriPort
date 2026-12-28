@@ -310,6 +310,24 @@ pub(crate) fn handle(packet: Packet) -> Result<Packet> {
     }
 }
 
+/// Read the local queue without creating a workspace or waking a daemon.
+pub(crate) fn audit_queue(p: &Project) -> Result<Option<(PathBuf, Vec<Job>)>> {
+    if std::env::var("VERIPORT_SERVICE").as_deref() != Ok("scheduler") {
+        return Ok(None);
+    }
+    let root = environment::root("default")?;
+    let workspace = std::env::var_os("VERIPORT_SCHEDULER_PROJECT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("project"));
+    if workspace.canonicalize()? != p.root.canonicalize()? {
+        return Ok(None);
+    }
+    let folder = storage::check_path(&root, "scheduler")?;
+    copies::require_complete(&folder)?;
+    let jobs = queue::list(&folder)?;
+    Ok(Some((folder, jobs)))
+}
+
 pub fn server_jobs() -> Result<Vec<Job>> {
     queue::list(&service_root()?)
 }

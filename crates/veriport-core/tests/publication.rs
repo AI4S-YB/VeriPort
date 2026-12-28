@@ -144,3 +144,39 @@ fn unfinished_outputs_are_invisible_and_cannot_be_sealed() {
         .contains(&"tests/oracle/m10/RUN.json".into()));
     lock::require_intact(&p).unwrap();
 }
+
+#[test]
+fn unreadable_or_future_locks_never_authorize_new_evidence() {
+    let p = fixture("corrupt-lock");
+    let path = p.path("veriport/lock.json");
+    let original = fs::read_to_string(&path).unwrap();
+    let future = original.replacen("\"version\": 1", "\"version\": 7", 1);
+    let truncated = r#"{"version":1,"contract":null,"evidence":{}}"#;
+    for broken in ["{}", "{", truncated, &future] {
+        fs::write(&path, broken).unwrap();
+        assert!(lock::load(&p).is_err());
+        assert!(lock::is_locked(&p));
+        assert!(lock::seal(&p).is_err());
+        assert!(lock::relock(&p, "test").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+    }
+}
+
+#[test]
+fn two_assessments_with_identical_times_never_replace_history() {
+    use veriport_core::attest;
+    let p = fixture("proof-collision");
+    let mut body = attest::Body {
+        evaluated_at: "2026-01-01T00:00:00Z".to_owned(),
+        candidate: "7".repeat(64),
+        version: 1,
+        ..Default::default()
+    };
+    let first = attest::save(&p, &attest::sign(&body, None).unwrap()).unwrap();
+    let original = fs::read(&first).unwrap();
+    body.version = 2;
+    let second = attest::save(&p, &attest::sign(&body, None).unwrap()).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(fs::read(first).unwrap(), original);
+    assert_eq!(attest::load_all(&p).unwrap().0.len(), 2);
+}

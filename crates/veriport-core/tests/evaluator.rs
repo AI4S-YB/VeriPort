@@ -287,6 +287,31 @@ fn both_sides_are_timed_under_the_same_conditions() {
 }
 
 #[test]
+fn foreign_or_unreplayable_capture_never_supplies_local_measurements() {
+    for (name, field) in [
+        ("other-host", "host"),
+        ("other-platform", "platform"),
+        ("missing-program", "program_sha256"),
+    ] {
+        let (p, ..) = project(name, GOOD_TOOL);
+        let run = serde_json::json!({
+            "command": "missing-reference {input} {out}",
+            "seconds": 1000.0,
+            "peak_rss_bytes": 1000000000000u64,
+            (field): "not-on-this-computer",
+        });
+        // Isolate the measurement path. The expected bytes still agree.
+        write(&p.root, "tests/oracle/c1/RUN.json", &run.to_string());
+        let outcome = attest::evaluate_local(&p, "auto", false).unwrap().body().unwrap().outcome;
+        assert_eq!(outcome.tally(Layer::Differential), (1, 1));
+        let metrics = outcome.metrics;
+        assert_eq!(metrics.reference_seconds, None, "{name}");
+        assert_eq!(metrics.time_ratio, None, "{name}");
+        assert_eq!(metrics.memory_ratio, None, "{name}");
+    }
+}
+
+#[test]
 fn run_time_is_not_judged_from_commands_that_only_start_up() {
     veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);
     // 封存的用时 0.9 秒，实现只要几毫秒：倍数远低于上限，但数据量不够，不能算达标。

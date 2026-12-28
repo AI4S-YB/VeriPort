@@ -442,6 +442,11 @@ fn environment_changes_require_the_current_project_and_review() {
         assert_eq!(code,expected,"{data}");
         serde_json::from_str::<Value>(&data).unwrap()
     };
+    let marks=||["veriport/.publisher.busy","veriport/lock.json","validation/REPORT.md"].map(|name|fs::read(port.join(name)).ok());
+    let before=marks();
+    let audit=invoke(&state,json!({"op":"audit"}),200);
+    assert!(audit["said"]["text"].as_str().unwrap().contains("veriport/lock.json"));
+    assert_eq!(marks(),before);
     let remote=invoke(&state,json!({"op":"configure","preset":{"preset":"windows-linux","execution":{"ssh":"linux-worker"}}}),200);
     let after=&remote["state"];
     assert_eq!(after["environment"]["local_build"],false);

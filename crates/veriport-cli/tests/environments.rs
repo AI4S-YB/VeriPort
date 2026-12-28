@@ -129,6 +129,56 @@ fn reconnects_after_lost_receipt_without_duplicate_or_stale_success() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn preflight_separates_agent_advice_from_worker_and_evaluator_errors() {
+    let lab = worker("preflight", "15");
+    let ssh = lab.0.join("ssh");
+    let source = fs::read_to_string(&ssh).unwrap();
+    fs::write(
+        &ssh,
+        source.replace(
+            "exec \"$VP_CLI\" worker",
+            "export VERIPORT_WORKER_SANDBOX=invalid\nexec \"$VP_CLI\" worker",
+        ),
+    )
+    .unwrap();
+    let check: Value = serde_json::from_str(&lab.run(&["env", "check"], false)).unwrap();
+    assert_eq!(check[0]["role"], "authoring");
+    assert!(check[0]["detected"]["cargo"].is_null());
+    assert!(check[0]["agent_problems"].is_array());
+    assert_eq!(check[1]["host"], "build");
+    assert_eq!(check[1]["detected"]["worker_sandbox"], "invalid");
+    assert!(check[1]["problems"]
+        .to_string()
+        .contains("unknown worker sandbox policy"));
+
+    fs::write(
+        &ssh,
+        source.replace(
+            "exec \"$VP_CLI\" worker",
+            "export VERIPORT_SERVICE=evaluation\nexec \"$VP_CLI\" worker",
+        ),
+    )
+    .unwrap();
+    veriport_core::attest::keygen(&lab.0.join("server/evaluator.key")).unwrap();
+    lab.write(
+        "veriport/evaluator.yaml",
+        "public_keys: [wrong]\nssh: another\nremote: demo\nplatform: linux-invalid\n",
+    );
+    lab.env(&["configure", "local", "--evaluator", "build"]);
+    let check: Value = serde_json::from_str(&lab.run(&["env", "check"], false)).unwrap();
+    let problems = check[2]["problems"].to_string();
+    for expected in [
+        "untrusted evaluator public key",
+        "review SSH alias",
+        "evaluator platform differs",
+    ] {
+        assert!(problems.contains(expected), "{problems}");
+    }
+    assert!(!lab.0.join("worker/jobs").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn timeout_and_cancel_are_recorded_by_the_worker() {
     let lab = worker("timeout", "2");
     lab.write("tests/acceptance/candidate.yaml", "build: 'sleep 12'\n");
@@ -283,9 +333,16 @@ fn new_project_inherits_only_the_profile_and_no_grants() {
     assert_eq!(fs::read_dir(hosted).unwrap().count(), 0);
 }
 
+#[path = "environments/audit.rs"]
+mod audit;
+
 #[cfg(target_os = "linux")]
 #[path = "environments/hosted.rs"]
 mod hosted;
+
+#[cfg(target_os = "linux")]
+#[path = "environments/restricted.rs"]
+mod restricted;
 
 #[cfg(target_os = "linux")]
 #[test]

@@ -110,6 +110,18 @@ enum Command {
         #[arg(long = "file", required = true)]
         files: Vec<String>,
     },
+    /// Inspect migration blockers, historical results and backup coverage offline
+    Audit {
+        #[arg(long)]
+        from: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export hash-verified public evidence to a new directory outside the project
+    BackupEvidence {
+        #[arg(long)]
+        to: PathBuf,
+    },
     /// Preview or restore original bytes while keeping the existing lock
     Recover {
         #[arg(long, conflicts_with = "apply")]
@@ -1006,6 +1018,26 @@ fn key_path(key: Option<PathBuf>) -> PathBuf {
 /// 不需要当前目录是项目的命令。
 fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
     Some(match command {
+        // Read-only inspections precede actor attribution, role checks and writer leases.
+        Command::Audit { from, json } => (|| {
+            let project = Project::discover(dir)?;
+            let source = from.as_ref().map(|path| dir.join(path));
+            let result = veriport_core::audit::inspect(&project, source.as_deref());
+            println!("{}", if *json { serde_json::to_string_pretty(&result)? } else { result.summary() });
+            Ok(if result.blockers.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        })(),
+        Command::BackupEvidence { to } => (|| {
+            let result = veriport_core::backup::export(&Project::discover(dir)?, &dir.join(to))?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            Ok(ExitCode::SUCCESS)
+        })(),
+        Command::Recover { apply: false, milestone, from, .. } => (|| {
+            let project = Project::discover(dir)?;
+            let source = from.as_ref().map(|path| dir.join(path));
+            let plan = veriport_core::evidence::recover(&project, milestone.as_deref(), source.as_deref(), false)?;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+            Ok(ExitCode::SUCCESS)
+        })(),
         Command::Env { action } => environment::run(dir, action),
         Command::Hosted { action } => hosted::run(dir, action),
         Command::Worker => veriport_core::transport::serve().map(|_| ExitCode::SUCCESS),
@@ -1378,7 +1410,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             // 记录只有一份，在主项目里；从分支里写也写到那里。
             Command::Branch { .. } | Command::Issue { .. } | Command::Advice { .. } | Command::Finding { .. } | Command::Log { .. } => project = branches::home(&project),
             Command::Build(_) | Command::Test(_) | Command::Jobs { .. }
-            | Command::Eval { .. } | Command::Check | Command::Status { .. } | Command::Bench { .. } | Command::History { .. } | Command::Thickness { .. } => {}
+            | Command::Eval { .. } | Command::Check | Command::Status | Command::Bench { .. } | Command::History { .. } | Command::Thickness { .. } => {}
             _ => bail!(
                 "{}",
                 tf!(
@@ -1392,6 +1424,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     match cli.command {
         Command::Init { .. }
+        | Command::Audit { .. } | Command::BackupEvidence { .. }
         | Command::Env { .. } | Command::Hosted{..} | Command::Worker | Command::WorkerProcess { .. }
         | Command::Doctor { .. }
         | Command::Launch { .. }
@@ -1772,7 +1805,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", tf!("Relocked (approved by: {by}, {} evidence files)", "已重新锁定（批准人：{by}，证据文件 {} 个）", lock.evidence.len()));
         }
         Command::Recover { apply, milestone, from, .. } => {
-            let plan = veriport_core::evidence::recover(&project, milestone.as_deref(), from.as_deref(), apply)?;
+            let source = from.map(beside);
+            let plan = veriport_core::evidence::recover(&project, milestone.as_deref(), source.as_deref(), apply)?;
             println!("{}", serde_json::to_string_pretty(&plan)?);
             if apply { lock::require_intact(&project)?; }
         }
@@ -2098,7 +2132,7 @@ fn open_web(dir: &Path, port: Option<u16>, open: bool) -> Result<ExitCode> {
 
 #[cfg(not(unix))]
 fn open_web(_: &Path, _: Option<u16>, _: bool) -> Result<ExitCode> {
-    bail!("{}", t!("on Windows, open veriport-ui.exe for the desktop app or run the Linux version of veriport web inside WSL", "Windows 桌面版请打开 veriport-ui.exe，使用网页版请在 WSL 中运行 Linux 版 veriport web"))
+    bail!("{}", t!("on Windows use veriport-ui.exe, or veriport hosted connect for a configured Linux service", "Windows 请使用 veriport-ui.exe，或用 veriport hosted connect 连接已配置的 Linux 服务"))
 }
 
 fn main() -> ExitCode {

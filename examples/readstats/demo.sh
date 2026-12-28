@@ -23,6 +23,7 @@ work=$(cd "$1" && pwd)
 P=$work/project
 E=$work/evaluator
 export VERIPORT_EVALUATOR_KEY=$work/evaluator.key
+export VERIPORT_REFERENCE_DIR=$here/reference
 
 step() { printf '\n══════ %s\n' "$*"; }
 # veriport exits with status 1 when a check fails; the demo has to keep going.
@@ -69,8 +70,8 @@ printf 'public_keys: ["%s"]\nssh: ""\nremote: "%s"\n' "$public" "$E" > "$P/verip
 cp "$here/reference/readstats.sh" "$P/references/"
 delegate validator "M1: capture reference results, write the acceptance list"
 "$here/make-reads.sh" 11 40000 0 "$P/tests/fixtures/dev-small"
-as validator capture --input tests/fixtures/dev-small --out tests/oracle/dev-small -- \
-  bash references/readstats.sh {input} {out}
+as validator capture --replayable --input tests/fixtures/dev-small --out tests/oracle/dev-small -- \
+  readstats.sh {input} {out}
 
 mkdir -p "$P/tests/acceptance/cases"
 cp "$here/checks/candidate.yaml" "$P/tests/acceptance/"
@@ -80,8 +81,11 @@ cp "$here/checks/probes.yaml" "$P/tests/acceptance/probes/m1.yaml"
 veriport -C "$P" approve --by demo
 echo "Dry-run the probes before sealing: only the reference command is run"
 as validator crosscheck --dry-run
-as validator seal
+as validator prepare M1 --file tests/acceptance/cases/m1.yaml --file tests/acceptance/cases/holdout.yaml \
+  --file tests/acceptance/probes/m1.yaml
+as validator validate --milestone M1
 returned validator "M1: capture reference results, write the acceptance list"
+as "" seal --milestone M1
 as "" milestone M1 in_progress
 
 step "3  The implementer delivers a first version; local evaluation"
@@ -118,9 +122,10 @@ try as perf bench
 returned perf "M1: performance evidence"
 
 step "5  Evaluator: the researcher puts in the holdout data and captures its reference results with the reference software"
-"$here/make-reads.sh" 23 30000 0.2 "$E/holdout/h1/input"
-veriport -C "$E" capture --input holdout/h1/input --out holdout/h1/oracle -- \
-  bash "$here/reference/readstats.sh" {input} {out}
+# Make the timed reference run long enough to distinguish work from process startup.
+"$here/make-reads.sh" 23 480000 0.2 "$E/holdout/h1/input"
+veriport -C "$E" capture --replayable --input holdout/h1/input --out holdout/h1/oracle -- \
+  readstats.sh {input} {out}
 
 step "6  Submit for independent evaluation"
 try as "" submit
@@ -220,5 +225,6 @@ echo
 echo "Timeline (veriport log, or veriport-ui $P --timeline):"
 veriport -C "$P" log --limit 12
 echo
-try veriport -C "$P" report >/dev/null
+# The negative control runs are over. A successful demo must pass the real gate.
+veriport -C "$P" report --gate
 echo "Report: $P/validation/REPORT.md"
