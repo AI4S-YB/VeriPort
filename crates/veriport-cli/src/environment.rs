@@ -55,6 +55,9 @@ pub enum Env {
 
 #[derive(Args)]
 pub struct What {
+    /// Prepared milestone when reviewing reference validation
+    #[arg(long)]
+    milestone: Option<String>,
     #[arg(long = "for", default_value = "development")]
     scope: String,
     /// Public fixture directory for a capture
@@ -62,7 +65,7 @@ pub struct What {
     input: Option<String>,
 }
 impl What {
-    fn scope(&self) -> Result<Scope> {
+    fn scope(&self, project: &Project) -> Result<Scope> {
         Ok(match self.scope.as_str() {
             "development" => Scope::Development,
             "build" => Scope::Build,
@@ -78,6 +81,11 @@ impl What {
             "dry-run" => Scope::DryRun,
             "bench" => Scope::Bench,
             "hosted" => Scope::Sources,
+            "validate" => {
+                use veriport_core::eval::validation;
+                let selected = validation::declarations(project, self.milestone.as_deref())?;
+                Scope::Validate(validation::files(project, &selected)?)
+            }
             other => bail!("unknown operation {other}"),
         })
     }
@@ -138,12 +146,14 @@ pub fn run(dir: &Path, cmd: &Env) -> Result<ExitCode> {
             )?)?
         }
         Env::Preview(what) => {
-            let review = inputs::preview(&Project::discover(dir)?, what.scope()?)?;
+            let project = Project::discover(dir)?;
+            let review = inputs::preview(&project, what.scope(&project)?)?;
             ok = review.problems.is_empty();
             serde_json::to_value(review)?
         }
         Env::Authorize { what, review } => {
-            let approved = inputs::authorize(&Project::discover(dir)?, what.scope()?, review)?;
+            let project = Project::discover(dir)?;
+            let approved = inputs::authorize(&project, what.scope(&project)?, review)?;
             serde_json::json!({"destination":approved.host.ssh,"approved":approved.pending.len(),"role":approved.role})
         }
     };

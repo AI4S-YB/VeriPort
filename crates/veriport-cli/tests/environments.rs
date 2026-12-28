@@ -40,6 +40,7 @@ impl Lab {
             .arg(dir)
             .args(args)
             .env("VERIPORT_HOME", self.0.join("user"))
+            .env("VERIPORT_REFERENCE_DIR", self.0.join("programs"))
             .env(
                 "PATH",
                 std::env::join_paths(std::iter::once(self.0.clone()).chain(std::env::split_paths(
@@ -248,6 +249,94 @@ fn grants_are_scoped_to_project_host_role_and_reviewed_paths() {
     lab.run(&["env", "preview"], false);
     lab.env(&["use", "local"]);
     lab.run(&["env", "preview"], false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn f0001_detects_all_four_false_rules_and_preserves_record_order_checks() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = Lab::new("f0001");
+    let reference = r#"#!/bin/sh
+set -eu
+awk '{print NR, $1}' "$1/records" > "$2/states.txt"
+wc -l < "$1/records"
+"#;
+    let program = lab.0.join("programs/count-records");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    fs::write(&program, reference).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    lab.write("src/count.sh", reference);
+    lab.write("tests/fixtures/records/records", "A\nB\nC\nD\nE\nF\n");
+    lab.write(
+        "tests/acceptance/candidate.yaml",
+        "sources: ['src/**']\nbin: src/count.sh\nbuild: ''\nunit: ''\n",
+    );
+    lab.run(
+        &[
+            "capture",
+            "--replayable",
+            "--input",
+            "tests/fixtures/records",
+            "--out",
+            "tests/oracle/count",
+            "--",
+            "count-records",
+            "{input}",
+            "{out}",
+        ],
+        true,
+    );
+    let path = "tests/acceptance/cases/f0001.yaml";
+    let cases = |selection: &str| {
+        let mut text = "cases:\n".to_owned();
+        for name in ["one", "two"] {
+            text.push_str(&format!(
+                r#"  - id: {name}
+    input: tests/fixtures/records
+    run: sh {{bin}} {{input}} {{out}}
+    reference_run: tests/oracle/count/RUN.json
+    outputs:
+      - {{path: stdout.txt, oracle: tests/oracle/count/stdout.txt}}
+      - {{path: states.txt, oracle: tests/oracle/count/states.txt}}
+    metamorphic:
+      - {{transform: shuffle-lines, file: records, expect: same{selection}}}
+      - {{transform: duplicate, file: records, expect: scaled{selection}}}
+"#
+            ));
+        }
+        text
+    };
+    lab.write(path, &cases(""));
+    let result: Value = serde_json::from_str(&lab.run(&["validate"], false)).unwrap();
+    assert_eq!(result["conflicts"].as_array().unwrap().len(), 4, "{result}");
+    assert!(lab.run(&["seal"], false).contains("states.txt"));
+    for invalid in [
+        ", outputs: []",
+        ", outputs: [stdout.txt]",
+        ", outputs: [stdout.txt, missing]",
+        ", outputs: [stdout.txt, states.txt], reference_outputs: [states.txt]",
+    ] {
+        lab.write(path, &cases(invalid));
+        lab.run(&["validate"], false);
+    }
+    lab.write(
+        path,
+        &cases(", outputs: [stdout.txt], reference_outputs: [states.txt]"),
+    );
+    let result: Value = serde_json::from_str(&lab.run(&["validate"], true)).unwrap();
+    assert_eq!(result["passed"].as_array().unwrap().len(), 4, "{result}");
+    fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
+    assert!(lab.run(&["validate"], false).contains("unverified"));
+    fs::write(&program, reference).unwrap();
+    lab.run(&["seal"], true);
+    lab.run(&["eval"], true);
+    // The original input still passes. Only a transformed per-row state is wrong.
+    lab.write("src/count.sh",&format!("{reference}if [ $(wc -l < \"$1/records\") -gt 6 ]; then sed -i '7s/A/X/' \"$2/states.txt\"; fi\n"));
+    let bad = lab.run(&["eval"], false);
+    assert!(
+        bad.contains("states.txt") && bad.contains("duplicate@v2"),
+        "{bad}"
+    );
 }
 
 #[test]

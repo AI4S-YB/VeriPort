@@ -552,6 +552,9 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
         }
     }
 
+    for (id,rows) in rulings::duplicates(project){
+        blockers.push(tf!("Duplicate question {id} ({} rows). Review the queue before answering","待裁决编号 {id} 重复（{} 行），请先核对原问题",rows.len()));
+    }
     let verdict = if !check.intact() {
         Verdict::Tampered
     } else if matches!(gate, Gate::Stopped(_)) {

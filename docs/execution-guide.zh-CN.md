@@ -79,3 +79,29 @@ holdout_version: blind-v1
 4. 验收前依次执行 `veriport env check`、`veriport env preview --for evaluation`、`veriport env authorize <review> --for evaluation`、`veriport submit` 和 `veriport report`。核对报告中的签名身份、隔离、平台、范围、公开证据、构建输入和留出版本。只采信同一验收端对同一用例配对测得的时间与内存。签名验证成功后还需满足完整契约。
 
 **专用电脑已有受控运行服务时**，可以在 v2 策略和环境预设同时明确选择 `sandbox: none` 与 `--sandbox none`，并在评估服务端指定管理员安装的 `VERIPORT_DEDICATED_RUNNER` 绝对路径。这样由站点的独立运行服务负责隔离，VeriPort 不再启动内置 bubblewrap。未配置该服务或探测失败会拒绝验收。接口依次接收阶段（build、case、reference）、候选目录、工作日志目录、输入目录、命令字符串。无目录时为 `-`。站点启动器必须在独立虚拟机或受限进程内按原绝对路径挂载这些目录，清空凭据，禁网，限时、限额并回收子进程。命令仅在该环境内交给 sh 执行。仅日志目录和构建阶段的候选目录可写，测试夹具只读。参考阶段只提供批准的程序目录 `/opt/reference`，隐藏候选目录。保留 `VERIPORT_TRACE` 并透传退出码。内置探测检查私有哨兵、输入和目录权限。机器归属、账号和启动器的全部安全属性仍需管理员核验，SSH 别名无法证明物理隔离。
+
+## 参考程序自验证与裁决
+
+例如原始输出有计数 `stdout.txt` 和按输入顺序排列的 `states.txt`，用例要在 `outputs` 中声明两个文件，且填写可重放的 `reference_run`。在该用例中声明两条关系。
+
+```yaml
+metamorphic:
+  - transform: shuffle-lines
+    file: records
+    expect: same
+    outputs: [stdout.txt]
+    reference_outputs: [states.txt]
+  - transform: duplicate
+    file: records
+    expect: scaled
+    factor: 2
+    outputs: [stdout.txt]
+    reference_outputs: [states.txt]
+```
+
+省略两组输出时沿用原来的全部输出比较。显式划分时每个文件必须且只能出现一次。第二组按变换后的输入重放参考程序，完整对比每行。原始输入的差分检查始终覆盖所有输出。新版关系有独立版本标识。更新检查范围后不能沿用已接受的旧差异。
+
+运行 `prepare M1` 后用 `veriport env preview --for validate --milestone M1` 审查需发往开发执行机的新材料，按提示用相同的范围参数授权。执行 `veriport validate --milestone M1`。主管封存时会复查，参考自身违反关系会阻止封存。未声明可重放、缺程序或缺版本的旧记录列入 unverified，需参考比对的新规则会被阻止。开发机不会收到留出材料。
+
+- 使用 `veriport raise "问题" --options "A. 方案甲 B. 方案乙" --related F0001` 提交问题，分支内自动使用里程碑编号。重复旧编号的全部原文保留，核对完历史决定并消除歧义后才能重新作答。
+- 运行 `veriport finding checks` 列出失败检查标识和差异程度。使用 `veriport finding link F0001 --check "标识一" --check "标识二"` 将审查记录关联到各自的发现。每个检查独立裁决，关联动作和对审查记录的决定都不会批量放行。接受的差异另列，程度扩大重新阻塞。

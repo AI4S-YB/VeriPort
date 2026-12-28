@@ -88,9 +88,15 @@ pub(crate) fn script(command: &str, restricted: bool) -> Result<String> {
     ))
 }
 
+pub(crate) fn permitted(run: &ReferenceRun) -> bool {
+    !run.program_sha256.is_empty()
+        && std::env::var_os("VERIPORT_REFERENCE_DIR").is_some()
+        && program(&run.command).is_ok_and(|hash| hash == run.program_sha256)
+}
+
 pub(crate) fn allowed(run: &ReferenceRun, strict: bool) -> bool {
     if !run.program_sha256.is_empty() {
-        return program(&run.command).is_ok_and(|hash| hash == run.program_sha256);
+        return permitted(run);
     }
     if strict || run.command.chars().any(char::is_control) {
         return false;

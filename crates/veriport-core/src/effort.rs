@@ -381,7 +381,7 @@ fn enter(project: &Project, id: &str) -> Result<Option<String>> {
                 )),
                 _ => {
                     // 对照副本里不打扰研究者。
-                    effort.halted = if shadow::origin(&project.root).is_some() { "-".to_string() } else { next_question(project) };
+                    effort.halted = if shadow::origin(&project.root).is_some() { "-".to_string() } else { ask(project,id,idle,&left)? };
                     Step::Halt(idle, left)
                 }
             });
@@ -402,9 +402,6 @@ fn enter(project: &Project, id: &str) -> Result<Option<String>> {
                 some(&left),
                 None,
             );
-            if shadow::origin(&project.root).is_none() {
-                ask(project, id, idle, &left)?;
-            }
             halted(project, id)
         }
     }
@@ -440,38 +437,21 @@ pub fn halted(project: &Project, id: &str) -> Result<Option<String>> {
     }))
 }
 
-fn next_question(project: &Project) -> String {
-    let last = rulings::questions(project).iter().filter_map(|id| id[1..].parse::<u32>().ok()).max().unwrap_or(0);
-    format!("Q{}", last + 1)
-}
-
 /// 在待裁决队列里加一行，“决定”页会列出来。
-fn ask(project: &Project, id: &str, idle: u32, left: &[String]) -> Result<()> {
-    let question = load(project)?.milestones.get(id).map(|effort| effort.halted.clone()).unwrap_or_default();
-    let path = project.path(rulings::QUEUE);
-    let text = fs::read_to_string(&path).unwrap_or_default();
-    let row = lang::with(project.report_lang(), || {
-        let clean = |text: String| text.replace(['\n', '\r'], " ").replace('|', "\\|");
-        let what = clean(tf!(
+fn ask(project: &Project, id: &str, idle: u32, left: &[String]) -> Result<String> {
+    lang::with(project.report_lang(), || {
+        let what = tf!(
             "**Milestone {id} is stuck.** The implementer was called {idle} times in a row without progress, so VeriPort marked it blocked. Still open: {}",
             "**里程碑 {id} 卡住了。** 实现 Agent 连续 {idle} 次调用没有进展，VeriPort 已把它标成受阻。还剩：{}",
             some(left)
-        ));
+        );
         let choices = t!(
             "A. Try again: the count starts over. It helps to choose a different model for the implementer before the next run; B. Leave it blocked: the rest goes on without it, and the report says it did not pass",
             "A. 再试：重新计数。最好先给实现 Agent 换一个模型再启动；B. 先放着：其余的接着做，报告里写明它没有通过"
         );
         let findings: Vec<&str> = left.iter().map(String::as_str).filter(|item| rulings::kind(item) == Some(rulings::Kind::Finding)).take(5).collect();
-        format!("| {question} | {what} | {choices} | {} | {} |", findings.join(", "), chrono::Local::now().format("%Y-%m-%d %H:%M"))
-    });
-    // 接在表格最后一行后面；没有表格就放在文件末尾。
-    let mut lines: Vec<&str> = text.lines().collect();
-    let at = lines.iter().rposition(|line| line.trim_start().starts_with('|')).map_or(lines.len(), |last| last + 1);
-    lines.insert(at, &row);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&path, lines.join("\n") + "\n").with_context(|| tf!("cannot write {}", "无法写入 {}", rulings::QUEUE))
+        rulings::ask(project,None,&what,choices,&findings.join(", "))
+    })
 }
 
 /// 性能 Agent 现在能不能改实现；不能时返回理由。

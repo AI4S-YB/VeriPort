@@ -31,6 +31,9 @@ pub(crate) enum Task {
     Eval {
         sandbox: String,
     },
+    Validate {
+        files: Vec<String>,
+    },
     Capture {
         input: String,
         output: String,
@@ -64,6 +67,7 @@ impl Task {
             Self::Build { unit: false } => Scope::Build,
             Self::Build { unit: true } => Scope::Test,
             Self::Eval { .. } => Scope::Eval,
+            Self::Validate { files } => Scope::Validate(files.clone()),
             Self::Capture { input, .. } => Scope::Capture(input.clone()),
             Self::Bench { .. } => Scope::Bench,
             Self::Crosscheck { .. } => Scope::Crosscheck,
@@ -73,6 +77,10 @@ impl Task {
     fn key(&self) -> String {
         match self {
             Self::Capture { output, .. } => format!("capture-{output}"),
+            Self::Validate { files } => format!(
+                "validate-{}",
+                &lock::hash_bytes(files.join("\n").as_bytes())[..12]
+            ),
             other => format!("{:?}", other.scope()),
         }
     }
@@ -976,6 +984,7 @@ pub fn process(kind: &str, id: &str) -> Result<()> {
 fn perform(req: &Request, project: &Project, work: &Path) -> Result<(Value, inputs::Archive)> {
     let mut outputs = inputs::Archive::default();
     let result = match &req.task {
+        Task::Validate { .. } => serde_json::to_value(eval::validation::on_worker(project)?)?,
         Task::Build { unit } => serde_json::to_value(run_build(project, *unit)?)?,
         Task::Eval { sandbox } => {
             lock::require_intact(project)?;
@@ -1095,6 +1104,12 @@ fn perform(req: &Request, project: &Project, work: &Path) -> Result<(Value, inpu
         }
     };
     Ok((result, outputs))
+}
+
+pub(crate) fn validate(project: &Project, files: Vec<String>) -> Result<eval::validation::Audit> {
+    let state = send(project, Task::Validate { files }, None, None, false)?;
+    state.verified()?;
+    Ok(serde_json::from_value(state.result)?)
 }
 
 pub(crate) fn development_eval(project: &Project, sandbox: &str) -> Result<attest::Attestation> {

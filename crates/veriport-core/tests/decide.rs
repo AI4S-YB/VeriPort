@@ -121,3 +121,31 @@ fn questions_numbered_by_milestone_are_listed_counted_and_answered() {
     let summary = report::summarize(&project).unwrap();
     assert_eq!((summary.pending_decisions, summary.decided_questions.len()), (2, 2));
 }
+
+#[test]
+fn concurrent_inserts_never_share_an_answer_and_both_legacy_rows_are_visible(){
+    let dir=empty_dir("duplicates");
+    let p=project(&dir);
+    write_contract(&p);
+    let queue=p.path(rulings::QUEUE);
+    fs::write(&queue,"| Q5 | Integrity of M10 |\n| Q5 | Review M1 rules |\n").unwrap();
+    let items=decide::items(&p).unwrap();
+    let related=items.iter().filter(|i|i.id=="Q5").collect::<Vec<_>>();
+    assert_eq!(related.len(),2);
+    assert!(related[0].title.contains("M10") && related[1].title.contains("M1 rules"));
+    assert!(rulings::decide(&p,"Q5","yes","reviewer","").is_err());
+    std::thread::scope(|s|{
+        for n in 0..12{
+            let p=&p;
+            s.spawn(move||rulings::ask(p,(n%2==1).then_some("M1"),&format!("Question {n}"),"A. Yes | B. No","").unwrap());
+        }
+    });
+    let ids=rulings::questions(&p);
+    assert_eq!(ids.len(),14);
+    assert!(ids.contains(&"Q11".into()) && ids.contains(&"QM1-6".into()));
+    assert_eq!(rulings::duplicates(&p).len(),1);
+    rulings::decide(&p,"Q6","yes","reviewer","").unwrap();
+    assert!(rulings::load(&p).contains_key("Q6"));
+    fs::write(&queue,fs::read_to_string(&queue).unwrap().replace("| Q6 |","| Q6 | changed ")).unwrap();
+    assert!(!rulings::load(&p).contains_key("Q6"));
+}

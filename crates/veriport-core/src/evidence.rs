@@ -171,7 +171,7 @@ pub fn prepare(project: &Project, milestone: &str, paths: &[String]) -> Result<u
     Ok(names.len())
 }
 
-fn selection(project: &Project, id: &str, locked: &LockFile) -> Result<Files> {
+pub(crate) fn selection(project: &Project, id: &str, locked: &LockFile) -> Result<Files> {
     let ready: Ready =
         serde_json::from_slice(&fs::read(manifest(project, id)).with_context(|| {
             format!("run veriport prepare {id} --file <case-or-probe.yaml> first")
@@ -269,7 +269,7 @@ pub(crate) fn publish(
         .is_none()
         .then(|| storage::capture_gate(project, true))
         .transpose()?;
-    let _writer = project.exclusive("lock")?;
+    let writer = project.exclusive("lock")?;
     lock::require_intact(project)?;
     let mut locked = lock::load(project)?;
     let previous = serde_json::to_vec(&locked)?;
@@ -284,12 +284,35 @@ pub(crate) fn publish(
         )?,
     };
     let survey = if validate {
-        let survey = steady::survey_where(project, |rel| files.contains_key(rel))?;
+        let mut survey = steady::survey_where(project, |rel| files.contains_key(rel))?;
         steady::require_stable(&survey)?;
+        let selected = files
+            .keys()
+            .filter(|path| {
+                path.starts_with("tests/acceptance/cases/") && !locked.evidence.contains_key(*path)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        // Remote validation must not hold the project publication lock.
+        drop(writer);
+        survey.relations = crate::eval::validation::inspect(project, &selected)?;
+        survey.relations.require_valid()?;
         survey
     } else {
+        drop(writer);
         steady::Survey::default()
     };
+    let _writer = project.exclusive("lock")?;
+    ensure!(
+        previous == serde_json::to_vec(&lock::load(project)?)?,
+        "lock changed during validation"
+    );
+    if let Some(id) = milestone {
+        ensure!(
+            selection(project, id, &locked)? == files,
+            "ready manifest changed during validation"
+        );
+    }
     let mut changed = false;
     if let Some(id) = milestone {
         let group = locked.milestones.entry(id.into()).or_default();

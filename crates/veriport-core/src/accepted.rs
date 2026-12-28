@@ -29,7 +29,7 @@ pub struct Waiver {
 }
 
 /// 一项检查不一致到什么程度。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq,serde::Serialize,serde::Deserialize)]
 pub struct Extent {
     /// 不一致的记录数。
     pub off: u64,
@@ -69,6 +69,28 @@ fn time(text: &str) -> Option<DateTime<FixedOffset>> {
     DateTime::parse_from_rfc3339(text).ok()
 }
 
+pub(crate) fn scope(project:&Project,key:&str)->Result<String>{
+    let case=key.split('/').next().unwrap_or_default();
+    let locked=crate::lock::load(project)?;
+    let mut selected=BTreeMap::new();
+    for (path,hash) in &locked.evidence{
+        if path==crate::checks::CANDIDATE_FILE || (path.starts_with("tests/acceptance/cases/") &&
+            crate::checks::load_where(&project.root,|rel|rel==path)?.iter().any(|c|c.id==case)){
+            selected.insert(path,hash);
+        }
+    }
+    Ok(crate::lock::hash_bytes(&serde_json::to_vec(&(attest::contract_hash(project)?,selected))?))
+}
+
+pub(crate) fn extent(attestations:&[Verified],key:&str,ruling:&Ruling)->Option<Extent>{
+    let ruled=time(&ruling.at)?;
+    attestations.iter()
+        .filter_map(|item| Some((time(&item.body.evaluated_at).filter(|at| *at <= ruled)?, item)))
+        .filter_map(|(at, item)| Some((at, item.body.outcome.results.iter().find(|result| !result.passed && result.key() == key)?)))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, result)| Extent::of(result))
+}
+
 /// 分支和对照副本里没有研究者的决定，看主项目的。
 fn home(project: &Project) -> Project {
     let main = crate::branches::home(project);
@@ -92,6 +114,8 @@ pub fn load_with(project: &Project, attestations: &[Verified]) -> Result<Waivers
     let mut latest: BTreeMap<String, Waiver> = BTreeMap::new();
     for finding in findings::load_all(project)? {
         let (Some(key), Some(ruling)) = (finding.source.strip_prefix("eval:"), &finding.ruling) else { continue };
+        if ruling.binding.as_ref().is_some_and(|source|source!=&finding.source){continue}
+        if let Some(saved)=&ruling.scope{if scope(project,key)?!=*saved{continue}}
         let Some(class) = Class::parse(&ruling.decision) else { continue };
         // 已经修好的发现不再为以后的失败开脱。
         if finding.status == Status::Fixed {
@@ -104,13 +128,9 @@ pub fn load_with(project: &Project, attestations: &[Verified]) -> Result<Waivers
     }
     latest.retain(|_, waiver| matches!(waiver.class, Class::Acceptable | Class::ReferenceDefect));
     for (key, waiver) in &mut latest {
-        let Some(ruled) = time(&waiver.ruling.at) else { continue };
-        waiver.seen = attestations
-            .iter()
-            .filter_map(|item| Some((time(&item.body.evaluated_at).filter(|at| *at <= ruled)?, item)))
-            .filter_map(|(at, item)| Some((at, item.body.outcome.results.iter().find(|result| !result.passed && result.key() == *key)?)))
-            .max_by_key(|(at, _)| *at)
-            .map(|(_, result)| Extent::of(result));
+        waiver.seen=if waiver.ruling.binding.is_some(){
+            waiver.ruling.extent.clone()
+        }else{extent(attestations,key,&waiver.ruling)};
     }
     Ok(Waivers(latest))
 }

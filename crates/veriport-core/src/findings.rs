@@ -117,6 +117,7 @@ struct Front {
     evidence: String,
     #[serde(deserialize_with = "loose::string")]
     source: String,
+    related_checks: BTreeMap<String,String>,
 }
 
 #[derive(Debug, Clone)]
@@ -143,6 +144,8 @@ pub struct Finding {
     pub evidence: String,
     /// 由评估器自动建立的记录在这里写着对应的检查，形如 `eval:用例/层次/检查名`。
     pub source: String,
+    /// A review can link to several individually decidable evaluation findings.
+    pub related_checks:BTreeMap<String,String>,
     pub path: PathBuf,
     /// 记录本身的问题，例如缺少证据。
     pub problems: Vec<String>,
@@ -400,6 +403,7 @@ fn parse(path: PathBuf, text: &str, root: &Path, rulings: &BTreeMap<String, Ruli
         ruling,
         evidence: front.evidence,
         source: front.source,
+        related_checks:front.related_checks,
         path,
         problems,
     }
@@ -435,6 +439,33 @@ pub fn load_all(project: &Project) -> Result<Vec<Finding>> {
 }
 
 /// 新建一条发现记录，返回文件路径。类别默认为未分类。
+pub fn link_checks(project:&Project,id:&str,keys:&[String])->Result<BTreeMap<String,String>>{
+    let existing=load_all(project)?;
+    let review=existing.iter().find(|f|f.id==id).context("unknown review finding")?;
+    anyhow::ensure!(!review.source.starts_with("eval:")&&!keys.is_empty(),"link a review to one or more failed checks");
+    let summary=crate::report::summarize(project)?;
+    let evaluation=summary.evaluation.filter(|e|!e.stale).context("evaluate the current snapshot first")?;
+    let mut outcome=evaluation.outcome;
+    outcome.results.retain(|r|!r.passed&&keys.contains(&r.key()));
+    for key in keys{
+        anyhow::ensure!(outcome.results.iter().any(|r|r.key()==*key),"not a current failed check: {key}");
+    }
+    sync_due(project,&outcome,&Default::default())?;
+    let _guard=project.exclusive("records")?;
+    let all=load_all(project)?;
+    let review=all.iter().find(|f|f.id==id).context("missing review")?;
+    let mut links=review.related_checks.clone();
+    for key in keys {
+        let source=format!("eval:{key}");
+        let finding=all.iter().rev().find(|f|f.source==source && f.status!=Status::Fixed).context("missing check finding")?;
+        links.insert(key.clone(),finding.id.clone());
+    }
+    let text=fs::read_to_string(&review.path)?;
+    let revised=set_field(&text,"related_checks",&serde_json::to_string(&links)?);
+    crate::storage::atomic(&review.path,revised.as_bytes())?;
+    Ok(links)
+}
+
 pub fn create(project: &Project, title: &str, class: Class) -> Result<PathBuf> {
     if title.trim().is_empty() {
         bail!("{}", t!("a finding needs a title", "发现记录需要标题"));

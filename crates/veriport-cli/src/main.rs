@@ -89,6 +89,18 @@ enum Command {
         #[arg(long)]
         milestone: Option<String>,
     },
+    /// Check the reference against metamorphic relations before sealing
+    Validate {
+        #[arg(long)]
+        milestone: Option<String>,
+    },
+    /// Append a question for the researcher and reserve its ID atomically
+    Raise {
+        question:String,
+        #[arg(long)] milestone:Option<String>,
+        #[arg(long,default_value="")] options:String,
+        #[arg(long,default_value="")] related:String,
+    },
     /// Hand off completed case and probe declarations for one milestone
     Prepare {
         milestone: String,
@@ -502,6 +514,14 @@ enum IssueCommand {
 
 #[derive(Subcommand)]
 enum FindingCommand {
+    /// Show the identity and extent of each currently failed check
+    Checks,
+    /// Link a review to individual checks. This never approves a difference
+    Link {
+        id:String,
+        #[arg(long="check",required=true)]
+        checks:Vec<String>,
+    },
     /// Create a finding
     New {
         #[arg(long)]
@@ -1344,6 +1364,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
     events::current_actor(&project);
     if let Some(mark) = branches::mark(&project.root) {
         match &cli.command {
+            Command::Raise {question,milestone,options,related}=>{
+                if milestone.as_ref().is_some_and(|m|*m!=mark.milestone){bail!("wrong milestone for branch")}
+                let id=veriport_core::rulings::ask(&branches::home(&project),Some(&mark.milestone),question,options,related)?;
+                println!("{id}");
+                return Ok(ExitCode::SUCCESS);
+            }
             // 记录只有一份，在主项目里；从分支里写也写到那里。
             Command::Branch { .. } | Command::Issue { .. } | Command::Advice { .. } | Command::Finding { .. } | Command::Log { .. } => project = branches::home(&project),
             Command::Build(_) | Command::Test(_) | Command::Jobs { .. }
@@ -1745,6 +1771,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&plan)?);
             if apply { lock::require_intact(&project)?; }
         }
+        Command::Raise{question,milestone,options,related}=>{
+            let id=veriport_core::rulings::ask(&project,milestone.as_deref(),&question,&options,&related)?;
+            println!("{id}");
+        }
+        Command::Validate { milestone } => {
+            use veriport_core::eval::validation;
+            let selected=validation::declarations(&project,milestone.as_deref())?;
+            let audit=validation::inspect(&project,&selected)?;
+            println!("{}",serde_json::to_string_pretty(&audit)?);
+            return Ok(if audit.conflicts.is_empty(){ExitCode::SUCCESS}else{ExitCode::FAILURE});
+        }
         Command::Prepare { milestone, files } => {
             let n = veriport_core::evidence::prepare(&project, &milestone, &files)?;
             println!("{}", tf!("Prepared {n} files for {milestone}", "已为 {milestone} 准备 {n} 个文件"));
@@ -1763,6 +1800,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             for rel in added {
                 println!("  {rel}");
             }
+            for msg in &survey.relations.unverified {println!("{}",tf!("Reference not verified: {msg}","参考关系未验证：{msg}"));}
             if !survey.once.is_empty() {
                 println!("{}", tf!(
                     "note: the reference software ran only once for these cases, so it is not known whether it reproduces its own output: {}",
@@ -1976,6 +2014,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Command::Finding { command } => match command {
+            FindingCommand::Checks=>{
+                let selected=report::summarize(&project)?.evaluation.filter(|e|!e.stale).context("evaluate the current snapshot first")?;
+                for item in selected.outcome.failed(){
+                    println!("{}  {}/{}  {}",item.key(),item.total.saturating_sub(item.matched),item.total,item.stage);
+                }
+            }
+            FindingCommand::Link{id,checks}=>{
+                println!("{}",serde_json::to_string_pretty(&findings::link_checks(&project,&id,&checks)?)?);
+            }
             FindingCommand::New { title, class } => {
                 let class = Class::parse(&class).with_context(|| tf!("unknown class {class}", "未知类别 {class}"))?;
                 let path = findings::create(&project, &title, class)?;
@@ -1998,6 +2045,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     for problem in &finding.problems {
                         println!("       ! {problem}");
                     }
+                    for (key,id) in &finding.related_checks{println!("       {id} = {key}");}
                     if let Some(ruling) = finding.ruling.as_ref().filter(|_| finding.problems.is_empty()) {
                         println!("{}", tf!("       researcher {} ruled: {} ({})", "       研究者 {} 裁决：{}（{}）", ruling.by, ruling.decision, ruling.at));
                     }

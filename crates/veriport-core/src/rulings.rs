@@ -29,6 +29,14 @@ pub struct Ruling {
     pub by: String,
     pub at: String,
     pub note: String,
+    /// Newly recorded decisions also bind the exact question or evaluation
+    /// source. A review cannot be repointed to waive a later failure.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub binding:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub scope:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub extent:Option<crate::accepted::Extent>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -54,6 +62,14 @@ pub fn load(project: &Project) -> BTreeMap<String, Ruling> {
             latest.insert(ruling.id.clone(), ruling);
         }
     }
+    let rows=rows(project);
+    latest.retain(|id,ruling|{
+        if kind(id)!=Some(Kind::Question){return true}
+        let mut matches=rows.iter().filter(|(key,_)|key==id);
+        let first=matches.next();
+        matches.next().is_none() && ruling.binding.as_ref().is_none_or(|hash|
+            first.is_some_and(|(_,line)|crate::lock::hash_bytes(line.as_bytes())==*hash))
+    });
     latest
 }
 
@@ -116,21 +132,52 @@ pub fn choices(id: &str) -> &'static [&'static str] {
 }
 
 /// `decisions/queue.md` 里的待裁决事项编号（表格里第一格以 `Q1` 或 `QM3-1` 这种编号开头的行）。
-pub fn questions(project: &Project) -> Vec<String> {
-    let text = fs::read_to_string(project.path(QUEUE)).unwrap_or_default();
-    let mut ids = Vec::new();
-    for line in text.lines() {
-        let Some(cell) = line.trim_start().strip_prefix('|') else { continue };
-        let Some(id) = question_id(cell) else { continue };
-        if !ids.iter().any(|known| known == id) {
-            ids.push(id.to_string());
-        }
-    }
-    ids
+pub fn rows(project:&Project)->Vec<(String,String)>{
+    let text=fs::read_to_string(project.path(QUEUE)).unwrap_or_default();
+    text.lines().filter_map(|line|Some((question_id(line.trim_start().strip_prefix('|')?)?.to_owned(),line.to_owned()))).collect()
+}
+
+pub fn questions(project:&Project)->Vec<String>{
+    rows(project).into_iter().map(|(id,_)|id).collect()
+}
+
+pub fn duplicates(project:&Project)->BTreeMap<String,Vec<String>>{
+    let mut groups:BTreeMap<String,Vec<String>>=BTreeMap::new();
+    for (id,text) in rows(project){groups.entry(id).or_default().push(text);}
+    groups.retain(|_,lines|lines.len()>1);
+    groups
+}
+
+/// Assign the ID and publish the complete table in the same critical section.
+pub fn ask(project:&Project,milestone:Option<&str>,question:&str,options:&str,related:&str)->Result<String>{
+    let _writer=project.exclusive("decisions")?;
+    let path=crate::storage::check_path(&project.root,QUEUE)?;
+    let text=match fs::read_to_string(&path){
+        Ok(text)=>text,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>"| ID | Question | Options | Related | Date |\n|---|---|---|---|---|\n".into(),
+        Err(e)=>return Err(e.into()),
+    };
+    anyhow::ensure!(!question.trim().is_empty(),"missing question");
+    let prefix=if let Some(id)=milestone{
+        anyhow::ensure!(id.chars().all(in_id) && project.milestones()?.iter().any(|m|m.id==id),"invalid milestone {id}");
+        format!("Q{id}-")
+    }else{"Q".into()};
+    let mut known=questions(project);
+    known.extend(read(project)?.rulings.into_iter().map(|r|r.id));
+    let last=known.iter().filter_map(|id|id.strip_prefix(&prefix)?.parse::<u64>().ok()).max().unwrap_or(0);
+    let id=format!("{prefix}{}",last.checked_add(1).context("question ID exhausted")?);
+    let clean=|s:&str|s.trim().replace(['\r','\n']," ").replace('|',"\\|");
+    let row=format!("| {id} | {} | {} | {} | {} |",clean(question),clean(options),clean(related),chrono::Local::now().format("%Y-%m-%d %H:%M"));
+    let mut lines=text.lines().collect::<Vec<_>>();
+    let at=lines.iter().rposition(|line|line.trim_start().starts_with('|')).map_or(lines.len(),|i|i+1);
+    lines.insert(at,&row);
+    crate::storage::atomic(&path,(lines.join("\n")+"\n").as_bytes())?;
+    Ok(id)
 }
 
 /// 记下一条决定。编号是否存在由调用方检查。
 pub fn decide(project: &Project, id: &str, decision: &str, by: &str, note: &str) -> Result<Ruling> {
+    let _writer=project.exclusive("decisions")?;
     if matches!(by.trim(), "" | "auto") {
         bail!("{}", t!("a decision needs the researcher's own name (--by)", "决定需要研究者本人的姓名（--by）"));
     }
@@ -146,6 +193,8 @@ pub fn decide(project: &Project, id: &str, decision: &str, by: &str, note: &str)
     let decision = decision.trim();
     let allowed = choices(id);
     if kind == Kind::Question {
+        anyhow::ensure!(questions(project).iter().filter(|s|s.as_str()==id).count()==1,
+            "missing or duplicate question {id}, inspect every matching row in {QUEUE} before deciding");
         if decision.is_empty() {
             bail!(
                 "{}",
@@ -156,19 +205,31 @@ pub fn decide(project: &Project, id: &str, decision: &str, by: &str, note: &str)
         bail!("{}", tf!("the decision for {id} must be one of: {}", "{id} 的决定只能是：{}", allowed.join(" | ")));
     }
     let mut file = read(project)?;
-    let ruling = Ruling {
+    let mut ruling = Ruling {
         id: id.to_string(),
         decision: decision.to_string(),
         by: by.trim().to_string(),
         at: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         note: note.to_string(),
+        ..Default::default()
     };
+    if kind==Kind::Question{
+        ruling.binding=rows(project).into_iter().find(|(key,_)|key==id).map(|(_,line)|crate::lock::hash_bytes(line.as_bytes()));
+    }else if kind==Kind::Finding{
+        if let Some(finding)=crate::findings::load_all(project)?.into_iter().find(|f|f.id==id){
+            ruling.binding=Some(finding.source.clone());
+            if let Some(key)=finding.source.strip_prefix("eval:"){
+                ruling.scope=Some(crate::accepted::scope(project,key)?);
+                ruling.extent=crate::accepted::extent(&crate::attest::load_all(project)?.0,key,&ruling);
+            }
+        }
+    }
     file.rulings.push(ruling.clone());
     let path = project.path(RULINGS);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(&path, serde_json::to_string_pretty(&file)? + "\n")?;
+    crate::storage::atomic(&path,(serde_json::to_string_pretty(&file)? + "\n").as_bytes())?;
     Ok(ruling)
 }
 

@@ -17,6 +17,7 @@ use crate::compare::{self, Comparison};
 use crate::sandbox::{self, Policy, Sandbox};
 use crate::stages;
 use crate::transform;
+pub mod validation;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -84,7 +85,7 @@ pub const BUILD_KEY: &str = "/unit/构建";
 
 /// 评估器自己起的检查名。名字进入检查的标识（[`CheckResult::key`]）：
 /// 改这里的英文时，同时改 [`stable_name`] 里认英文名的地方；中文名不能改。
-mod names {
+pub(crate) mod names {
     use super::Layer;
 
     pub fn build() -> &'static str {
@@ -655,8 +656,7 @@ impl Runner<'_> {
         })
     }
 
-    /// 在同一个沙箱里再跑一次参考软件，返回用时。这台机器上没有参考软件，或者结果和封存的不一样时返回空。
-    fn rerun_reference(&self, case: &Case, reference: &ReferenceRun, input: &Path, label: &str) -> Option<(f64,u64)> {
+    fn reference_variant(&self, case: &Case, reference: &ReferenceRun, input: &Path, label: &str) -> Option<Variant> {
         if !crate::replay::allowed(reference,self.strict) {
             return None;
         }
@@ -672,6 +672,12 @@ impl Runner<'_> {
         fs::copy(dir.join("stdout.log"), out.join(STDOUT_FILE)).ok()?;
         fs::copy(dir.join("stderr.log"), out.join(STDERR_FILE)).ok()?;
         fs::write(out.join(EXIT_CODE_FILE), format!("{}\n", run.code?)).ok()?;
+        (run.code==Some(case.exit_code) && run.code==Some(reference.exit_code.unwrap_or(0))).then_some(Variant{run,out,trace})
+    }
+
+    /// A replay must match every sealed answer before its timing can count.
+    fn rerun_reference(&self, case: &Case, reference: &ReferenceRun, input: &Path, label: &str) -> Option<(f64,u64)> {
+        let Variant{run,out,trace}=self.reference_variant(case,reference,input,label)?;
         let captured = Path::new(&case.reference_run).parent()?;
         let same = run.code == Some(reference.exit_code.unwrap_or(0)) && run.code==Some(case.exit_code)
             && (!self.strict || case.stages.is_empty() ||
@@ -685,6 +691,33 @@ impl Runner<'_> {
                 }
             });
         same.then_some((run.seconds,run.peak_rss))
+    }
+
+    fn compare_relation(&self,case:&Case,spec:&Metamorphic,base:&Path,variant:&Path,expected:Option<&Path>,reference_only:bool)->Comparison{
+        let mut result=Comparison::default();
+        for (i,output) in case.outputs.iter().enumerate(){
+            let against_reference=spec.reference_outputs.contains(&output.path);
+            let from_reference=|dir:&Path|->Option<Vec<String>>{
+                let capture=Path::new(&case.reference_run).parent()?;
+                let name=Path::new(&output.oracle).strip_prefix(capture).ok()?;
+                let lines=compare::read_lines(&dir.join(name)).ok()?;
+                Some(compare::without_prefixes(lines,&output.ignore_prefixes))
+            };
+            let lines=|dir:&Path|if reference_only {from_reference(dir)}else{self.output_lines(case,i,dir)};
+            let a=if against_reference{expected.and_then(from_reference)}else{lines(base)};
+            let b=lines(variant);
+            let pair=match (a,b){
+                (Some(a),Some(b)) if against_reference=>compare::compare(output.compare,output.tolerance,&a,&b),
+                (Some(a),Some(b))=>relation(spec,output.compare,output.tolerance,&a,&b),
+                _=>Comparison{total:1,matched:0,first_diff:Some(t!("missing output or unavailable reference replay","缺少输出或参考重放不可用").into())},
+            };
+            result.matched+=pair.matched;
+            result.total+=pair.total;
+            if let Some(diff)=pair.first_diff{
+                result.first_diff.get_or_insert_with(||format!("{}: {diff}",output.path));
+            }
+        }
+        result
     }
 
     /// 两边在同样条件下的用时：（实现，参考软件）。`times` 是实现已经跑过的几次。
@@ -936,7 +969,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     // 变形：输入做特定变换后，输出应满足已知的关系。
     for (index, spec) in case.metamorphic.iter().enumerate() {
         let label = format!("mm{index}");
-        let variant_input = runner.work.join(&case.id).join(&label).join("input");
+        let variant_input = runner.work.join(&case.id).join(format!("{label}-input"));
         stage_tree(&input, &variant_input, &[PathBuf::from(&spec.file)])?;
         transform::apply(spec, &input.join(&spec.file), &variant_input.join(&spec.file))
             .with_context(|| tf!("Case {}: transform {} failed", "用例 {}：变换 {} 失败", case.id, spec.transform))?;
@@ -944,9 +977,10 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
 
         let mut stage = String::new();
         let result = if variant.run.ok {
-            let result = runner.compare_runs(case, &base.out, &variant.out, |mode, tolerance, a, b| {
-                relation(spec, mode, tolerance, a, b)
-            });
+            let expected=reference_run.as_ref().filter(|run|!spec.reference_outputs.is_empty() &&
+                crate::replay::permitted(run)).and_then(|run|
+                    runner.reference_variant(case,run,&variant_input,&format!("mm-ref{index}")));
+            let result=runner.compare_relation(case,spec,&base.out,&variant.out,expected.as_ref().map(|v|v.out.as_path()),false);
             // 关系是“输出不变”时，两次运行的阶段计数也应相同，据此定位出问题的阶段。
             if !result.passed() && spec.expect == "same" {
                 if let (Some(before), Ok(after)) = (&base_stages, stages::load(&variant.trace)) {
@@ -959,7 +993,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
         };
         push(
             Layer::Metamorphic,
-            names::metamorphic(&spec.transform, &spec.file),
+            case.relation_name(spec),
             result.passed(),
             result.matched,
             result.total,

@@ -78,9 +78,13 @@ pub struct OutputSpec {
     pub ignore_prefixes: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default,deny_unknown_fields)]
 pub struct Metamorphic {
+    /// Optional explicit partition. Omitted lists retain the old all-output relation.
+    pub outputs: Option<Vec<String>>,
+    /// Compare these outputs to an actual run of the reference on transformed input.
+    pub reference_outputs: Vec<String>,
     /// 对输入做的变换，见 [`TRANSFORMS`]。
     pub transform: String,
     /// 被变换的输入文件，相对用例的输入目录。
@@ -99,6 +103,8 @@ pub struct Metamorphic {
 impl Default for Metamorphic {
     fn default() -> Self {
         Self {
+            outputs:None,
+            reference_outputs:Vec::new(),
             transform: String::new(),
             file: String::new(),
             expect: "same".to_string(),
@@ -151,6 +157,15 @@ impl Default for Case {
 }
 
 impl Case {
+    pub(crate) fn relation_name(&self,spec:&Metamorphic)->String {
+        let transform=if spec.outputs.is_some(){
+            let rules:Vec<_>=self.outputs.iter().map(|s| (&s.path,&s.oracle,s.compare,s.tolerance,&s.ignore_prefixes)).collect();
+            let hash=crate::lock::hash_bytes(&serde_json::to_vec(&(spec,rules,&self.run,self.exit_code,&self.reference_run)).expect("serializable rules"));
+            format!("{}@v2-{}",spec.transform,&hash[..16])
+        }else{spec.transform.clone()};
+        crate::eval::names::metamorphic(&transform,&spec.file)
+    }
+
     pub fn is_holdout(&self) -> bool {
         self.input == "holdout" || self.input.starts_with("holdout/")
     }
@@ -289,14 +304,18 @@ pub(crate) fn validate(checks: &Checks) -> Result<()> {
         if case.outputs.is_empty() {
             bail!("{}", tf!("Case {id} declares no output to compare", "用例 {id} 没有声明任何要比对的输出"));
         }
+        let mut paths=BTreeSet::new();
         for output in &case.outputs {
             if output.path.is_empty() || output.oracle.is_empty() {
                 bail!("{}", tf!("An output of case {id} is missing path or oracle", "用例 {id} 的输出缺少 path 或 oracle"));
             }
+            anyhow::ensure!(paths.insert(&output.path),"duplicate output {} in {id}",output.path);
+            anyhow::ensure!(output.tolerance.is_finite()&&output.tolerance>=0.0,"invalid tolerance in {id}");
         }
         if let Some(unknown) = case.properties.iter().find(|p| !PROPERTIES.contains(&p.as_str())) {
             bail!("{}", tf!("Case {id}: unknown property {unknown}, available: {}", "用例 {id}：未知性质 {unknown}，可选：{}", PROPERTIES.join(t!(", ", "、"))));
         }
+        let mut rules=BTreeSet::new();
         for m in &case.metamorphic {
             if !TRANSFORMS.contains(&m.transform.as_str()) {
                 bail!("{}", tf!("Case {id}: unknown transform {}, available: {}", "用例 {id}：未知变换 {}，可选：{}", m.transform, TRANSFORMS.join(t!(", ", "、"))));
@@ -306,6 +325,19 @@ pub(crate) fn validate(checks: &Checks) -> Result<()> {
             }
             if m.file.is_empty() {
                 bail!("{}", tf!("Case {id}: transform {} names no file", "用例 {id}：变换 {} 没有指定 file", m.transform));
+            }
+            crate::storage::relative(&m.file)?;
+            anyhow::ensure!(m.factor.is_finite(),"invalid factor in {id}");
+            anyhow::ensure!(rules.insert(case.relation_name(m)),"duplicate metamorphic check in {id}");
+            if let Some(selected)=&m.outputs{
+                anyhow::ensure!(!selected.is_empty(),"{id}: empty outputs");
+                let partition:BTreeSet<_>=selected.iter().chain(&m.reference_outputs).collect();
+                anyhow::ensure!(partition==paths && partition.len()==selected.len()+m.reference_outputs.len(),
+                    "{id}: list every output exactly once in outputs or reference_outputs");
+                anyhow::ensure!(m.reference_outputs.is_empty() || !case.reference_run.is_empty(),
+                    "{id}: reference_outputs requires a replayable reference_run");
+            }else{
+                anyhow::ensure!(m.reference_outputs.is_empty(),"{id}: reference_outputs requires explicit outputs");
             }
         }
     }

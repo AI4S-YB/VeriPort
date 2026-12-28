@@ -32,6 +32,7 @@ pub struct Unsteady {
 
 #[derive(Debug, Clone, Default)]
 pub struct Survey {
+    pub relations: crate::eval::validation::Audit,
     pub unsteady: Vec<Unsteady>,
     /// 参考软件只运行过一次的用例，没有办法核对。
     pub once: Vec<String>,
@@ -110,6 +111,7 @@ pub fn seal(project: &Project) -> Result<(Vec<String>, Survey)> {
 }
 
 pub(crate) fn require_stable(survey: &Survey) -> Result<()> {
+    survey.relations.require_valid()?;
     if !survey.exposed.is_empty() {
         bail!(
             "{}",

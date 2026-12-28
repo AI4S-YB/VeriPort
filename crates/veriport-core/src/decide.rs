@@ -3,7 +3,6 @@
 //! 能做什么决定、谁能做，规则都在 [`crate::rulings`] 和 [`crate::lock`]；这里只负责列出来，
 //! 以及在记下决定时核对编号确实存在、写一条事件。
 
-use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{bail, Result};
@@ -149,13 +148,10 @@ fn cells(line: &str) -> Vec<String> {
 }
 
 fn questions(project: &Project) -> Vec<Item> {
-    let text = fs::read_to_string(project.path(rulings::QUEUE)).unwrap_or_default();
+    let duplicates=rulings::duplicates(project);
     let mut items = Vec::new();
-    for id in rulings::questions(project) {
-        let row = text.lines().filter(|line| line.trim_start().starts_with('|')).map(cells).find(|row| {
-            row.first().is_some_and(|cell| rulings::question_id(cell) == Some(id.as_str()))
-        });
-        let row = row.unwrap_or_default();
+    for (id,line) in rulings::rows(project) {
+        let row=cells(&line);
         // 格数比表头多，说明正文里有没转义的竖线，分不清哪格是选项：整行原样给人看。
         let (question, choices, related) = if row.len() > 5 {
             (row[1..].join(" | "), String::new(), String::new())
@@ -172,7 +168,7 @@ fn questions(project: &Project) -> Vec<Item> {
         let shown = if parsed.is_empty() { choices.replace("**", "") } else { String::new() };
         items.push(Item {
             kind: Kind::Question,
-            title: if title.is_empty() { id.clone() } else { title },
+            title: if duplicates.contains_key(&id){tf!("Duplicate ID {id} · {title}","重复编号 {id} · {title}")}else if title.is_empty() { id.clone() } else { title },
             facts: facts([("", detail), (t!("Options", "选项"), shown), (t!("Related", "相关"), related)]),
             choices: parsed,
             ruling: None,
@@ -222,6 +218,7 @@ pub fn items(project: &Project) -> Result<Vec<Item>> {
                 (t!("Affected", "影响"), if finding.affected == 0 { String::new() } else { finding.impact() }),
                 (t!("Evidence", "证据"), finding.evidence.clone()),
                 (t!("Reproduce", "复现"), finding.repro.clone()),
+                (t!("Separate decisions","需分别裁定"),finding.related_checks.iter().map(|(key,id)|format!("{id} = {key}")).collect::<Vec<_>>().join("\n")),
             ]),
             choices: choices(&finding.id),
             title: finding.title,
