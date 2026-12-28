@@ -170,9 +170,9 @@ pub fn pack_submission(project: &Project, sources: &[String]) -> Result<Vec<u8>>
     for rel in &files { crate::inputs::source(rel)?; }
     let lock = crate::inputs::public_lock(project)?;
     let contract = lock.contract.context(t!("the contract is not approved yet, so nothing can be submitted for evaluation", "契约尚未批准，不能提交评估"))?;
-    let evidence = contract.files.keys().chain(lock.evidence.keys()).cloned().chain([project::LOCK.into()]).collect();
+    let evidence: std::collections::BTreeSet<String> = contract.files.keys().chain(lock.evidence.keys()).cloned().chain([project::LOCK.into()]).collect();
     let route=crate::environment::route(root)?;
-    if let Some(host)=&route.evaluator {route.require("evaluation",host,files.iter().chain(&evidence))?;}
+    if let Some(host)=&route.evaluator {route.require("evaluation",host,files.iter().chain(evidence.iter()))?;}
     Ok(crate::inputs::archive(&[(project,&files,"candidate/"),(project,&evidence,"evidence/")])?.bytes)
 }
 
