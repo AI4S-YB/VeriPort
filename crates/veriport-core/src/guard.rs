@@ -518,6 +518,15 @@ fn branch_only_code(project: &Project, config: &GuardConfig, rel: &str) -> Decis
     ))
 }
 
+/// 已经封存的文件谁都不能改。守卫的规则只看角色和路径，验证 Agent 能写整个 `tests/acceptance/`，
+/// 所以封存之后要另查清单。写错的地方由研究者看过再改，不能由写标准的 Agent 自己换掉。
+fn sealed_denied(rel: &str) -> Decision {
+    Decision::Deny(tf!(
+        "veriport: {rel} is sealed, and sealed acceptance evidence is never changed. To check something more, add a new file. If the sealed file itself is wrong, write the corrected version under validation/, explain the difference, and submit the question with veriport raise: the researcher reviews it, puts it in place and runs veriport relock",
+        "veriport：{rel} 已经封存，封存的验收证据不能改。要多查一项，就新增文件。如果封存的文件本身写错了，把改好的版本写到 validation/ 下，说明改了什么，用 veriport raise 提交问题：由研究者审阅、放到位并运行 veriport relock"
+    ))
+}
+
 fn key_denied() -> Decision {
     Decision::Deny(
         t!("veriport: no agent may read or modify the evaluator's signing key", "veriport：评估方的签名密钥不允许任何 Agent 读取或改动").to_string(),
@@ -680,6 +689,8 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         report.role = "main".to_string();
     }
     let role = report.role.as_str();
+    // 锁文件读不出来时，由 `veriport check` 和各个命令报告，这里不猜。
+    let evidence = lock::load(&project).map(|lock| lock.evidence).unwrap_or_default();
 
     report.decision = match (tool, op, target) {
         // 这次运行说好了契约由研究者本人批准。已经批准的不拦：再运行一次只会说明是谁批准的。
@@ -691,6 +702,14 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
                 )
                 .to_string(),
             )
+        }
+        // 关掉科学检验的契约只能由研究者批准。契约读不出来时，由命令自己报错。
+        ("Bash" | "PowerShell", _, _)
+            if !locked
+                && veriport_subcommands(arg("command").unwrap_or("")).iter().any(|sub| sub == "approve")
+                && crate::relaxed::science_is_off(&project).unwrap_or(false) =>
+        {
+            Decision::Deny(format!("veriport: {}", crate::relaxed::science_denied()))
         }
         ("Bash" | "PowerShell", _, _) if role == INQUIRER => Decision::Deny(
             t!("veriport: this session only reads files; name the command that would settle the question instead", "veriport：这次会话只读文件；需要运行什么命令才能弄清，写在回答里").to_string(),
@@ -704,6 +723,15 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
                 // 审查 Agent 能看的和实现 Agent 一样多：看不到留出数据。
                 Decision::Allow => match config.decide_bash(locked, role, command) {
                     Decision::Allow if role == REVIEWER => config.reads_like_implementer(locked, command),
+                    Decision::Allow => {
+                        // 在分支目录里也能改到主项目的文件。
+                        let main = crate::branches::mark(&project.root).map(|mark| Project { root: canon_lossy(Path::new(&mark.of)) });
+                        let above = main.as_ref().and_then(|main| lock::load(main).ok()).map(|lock| lock.evidence).unwrap_or_default();
+                        let hit = |root: &Path, evidence: &std::collections::BTreeMap<String, String>| {
+                            crate::guard_git::changes_sealed(root, &cwd, command, &evidence.keys().map(String::as_str).collect::<Vec<_>>())
+                        };
+                        hit(&project.root, &evidence).or_else(|| hit(&main.as_ref()?.root, &above)).map_or(Decision::Allow, |rel| sealed_denied(&rel))
+                    }
                     decided => decided,
                 },
                 denied => denied,
@@ -724,7 +752,10 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
                 Decision::Deny(crate::effort::perf_done(&project).unwrap_or_default())
             }
             Some(rel) if op == Op::Write && branch_only_code(&project, &config, &rel) != Decision::Allow => branch_only_code(&project, &config, &rel),
-            Some(rel) => config.decide(locked, if only_reads(role) { "implementer" } else { role }, op, &rel),
+            Some(rel) => match config.decide(locked, if only_reads(role) { "implementer" } else { role }, op, &rel) {
+                Decision::Allow if op == Op::Write && evidence.contains_key(&rel) => sealed_denied(&rel),
+                decided => decided,
+            },
             None => Decision::Allow,
         },
         (_, None, Some(dir)) => match relative(&project.root, &dir) {

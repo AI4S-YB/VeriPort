@@ -70,6 +70,7 @@ pub mod tuning;
 pub mod prefs;
 pub mod project;
 pub mod refissue;
+pub mod relaxed;
 pub mod rulings;
 pub mod regress;
 pub mod report;

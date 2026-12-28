@@ -42,7 +42,7 @@ fn project_timed(name: &str, tool: &str, seconds: f64) -> (Project, PathBuf, Pat
     write(&root, "veriport/evaluator.yaml", &format!("public_keys: [\"{public}\"]\nremote: {}\n", serde_json::to_string(&home).unwrap()));
 
     let contract = fs::read_to_string(root.join("veriport/contract.yaml")).unwrap();
-    write(&root, "veriport/contract.yaml", &contract.replacen("  name: \"\"", "  name: upper", 1));
+    write(&root, "veriport/contract.yaml", &contract.replacen("  name: \"\"", "  name: upper", 1).replace("require_science: true", "require_science: false"));
     write(&root, "veriport/milestones.yaml", "milestones:\n  - id: M1\n    title: 转大写\n    oracle: 输出\n    acceptance: m1\n");
 
     write(&root, "tests/fixtures/c1/in.txt", "alpha\nbeta\ngamma\ndelta\n");

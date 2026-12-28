@@ -49,6 +49,7 @@ You may be asked to prepare milestones ahead, while others are being implemented
 5. For each problem confirmed by cross-check (findings whose `source` starts with `crosscheck:` and that are classified as bug), add a case with reference results so that it enters the five verification layers; the reproducing input is in the `repro` field of the finding.
 6. Update `options_supported` in `validation/metrics.json` (the number of options that are implemented and covered by cases). Do not fill in the other metrics; they will not be read even if filled in.
 7. **See how thick the list is.** Run `veriport thickness`. It counts the sealed cases, checks, probes and cross-check inputs, as well as "Differences found only outside the acceptance list". Whatever is below the contract's lower bound (`acceptance.thickness`) must be brought up to it; when the last item is not 0, every one of them shows that the list has a hole there, so add cases as in step 5. Do not pad the count with duplicate cases: writing the same input and the same command twice does not find anything more.
+8. **Sealed files stay as they are.** The guard refuses every edit to them. To check something more, add a new file. If a sealed file itself is wrong, write the corrected version under `validation/`, say what changes and which checks it affects, and submit the question with `veriport raise`: the researcher reviews it, puts it in place and runs `veriport relock`. Do not write it from a script instead: `veriport check` compares the hashes, and the report turns to "not releasable".
 
 ## Rules
 

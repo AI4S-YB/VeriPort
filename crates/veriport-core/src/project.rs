@@ -303,7 +303,7 @@ impl Project {
         self.root.join(rel)
     }
 
-    fn read(&self, rel: &str) -> Result<String> {
+    pub(crate) fn read(&self, rel: &str) -> Result<String> {
         fs::read_to_string(self.path(rel)).with_context(|| tf!("cannot read {rel}", "无法读取 {rel}"))
     }
 

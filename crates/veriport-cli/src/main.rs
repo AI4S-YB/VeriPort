@@ -738,10 +738,20 @@ fn print_worth(project: &Project) -> Result<Gate> {
     Ok(gate)
 }
 
+fn print_relaxed(relaxed: &[veriport_core::relaxed::Relaxed]) {
+    if !relaxed.is_empty() {
+        println!("{}", t!("Looser than the default in the contract:", "契约里比默认宽松的设置："));
+        for relaxed in relaxed {
+            println!("  - {}", relaxed.text());
+        }
+    }
+}
+
 fn print_summary(summary: &Summary) {
     println!("{} → {}", summary.reference, summary.target);
     println!("{}", tf!("Verdict: {}", "结论：{}", summary.verdict.label()));
     println!("{}",summary.science_text());
+    print_relaxed(&summary.relaxed);
     println!();
     if let Some(worth) = &summary.worth {
         println!("{}", tf!("Value of rewriting                {}: {}; {}", "重写的价值      {}：{}；{}", worth.value().label(), worth.because(), summary.gate.label()));
@@ -1810,6 +1820,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Approve { by } => {
             let files = decide::approve(&project, &events::current_actor(&project), &by)?;
             println!("{}", tf!("Contract approved and locked (approved by: {by}, {files} files)", "契约已批准并锁定（批准人：{by}，{files} 个文件）"));
+            print_relaxed(&veriport_core::relaxed::list(&project)?);
         }
         Command::Relock { by } => {
             if by.trim().is_empty() || by == "auto" {
@@ -1899,6 +1910,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", t!("Wrote validation/REPORT.md", "已生成 validation/REPORT.md"));
             println!("{}", tf!("Verdict: {}", "结论：{}", summary.verdict.label()));
             println!("{}",summary.science_text());
+            print_relaxed(&summary.relaxed);
             for blocker in &summary.blockers {
                 println!("  - {blocker}");
             }

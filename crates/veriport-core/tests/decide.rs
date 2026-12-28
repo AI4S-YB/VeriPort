@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use veriport_core::project::Project;
 use veriport_core::rulings::{self, Kind};
-use veriport_core::{decide, events, lock, report, template};
+use veriport_core::{decide, events, lock, relaxed, report, template};
 
 /// 一个空的临时目录，各测试互不相干。
 fn empty_dir(name: &str) -> PathBuf {
@@ -90,6 +90,7 @@ fn a_contract_can_be_approved_only_when_it_is_complete_and_past_the_gate() {
     fs::write(project.path("veriport/worth.json"), STRONG).unwrap();
     let draft = decide::draft(&project).unwrap().unwrap();
     assert_eq!(draft.reference, "tool 1.2");
+    assert!(!draft.facts.iter().any(|(name, _)| *name == "Looser than the default"), "模板的默认值不算宽松");
     assert!(draft.facts.iter().any(|(_, text)| text == "M1 read input"));
     assert!(decide::approve(&project, "terminal", "Xu").unwrap() > 0);
     assert_eq!(lock::load(&project).unwrap().contract.unwrap().approved_by, "Xu");
@@ -148,4 +149,52 @@ fn concurrent_inserts_never_share_an_answer_and_both_legacy_rows_are_visible(){
     assert!(rulings::load(&p).contains_key("Q6"));
     fs::write(&queue,fs::read_to_string(&queue).unwrap().replace("| Q6 |","| Q6 | changed ")).unwrap();
     assert!(!rulings::load(&p).contains_key("Q6"));
+}
+
+#[test]
+fn settings_looser_than_the_default_are_listed_with_their_reasons() {
+    let dir = empty_dir("relaxed");
+    let project = project(&dir);
+    write_contract(&project);
+    fs::write(project.path("veriport/worth.json"), STRONG).unwrap();
+    assert!(relaxed::list(&project).unwrap().is_empty());
+    let path = project.path("veriport/contract.yaml");
+    let original = fs::read_to_string(&path).unwrap();
+    let edit = |setting: &str, line: &str| {
+        let text: Vec<String> = fs::read_to_string(&path).unwrap().lines().map(|old| if old.trim_start().starts_with(setting) { line.to_string() } else { old.to_string() }).collect();
+        fs::write(&path, text.join("\n") + "\n").unwrap();
+    };
+    edit("memory_ratio:", "  memory_ratio: 2.0   # the reference needs only 2 MB\n      # and the runtime alone takes as much");
+    edit("time_ratio:", "  time_ratio: 0.25  # stricter than the default");
+    let usual = original.lines().find(|line| line.trim_start().starts_with("max_untriaged:")).unwrap().replace(": 0", ": 3");
+    edit("max_untriaged:", &usual);
+    // The explanation in the template is not a reason for turning the check off.
+    let off = original.lines().find(|line| line.trim_start().starts_with("require_science:")).unwrap().replace("true", "false");
+    edit("require_science:", &off);
+    let texts: Vec<String> = relaxed::list(&project).unwrap().iter().map(relaxed::Relaxed::text).collect();
+    assert_eq!(
+        texts,
+        [
+            "require_science: false (default true). no reason given",
+            "max_untriaged: 3 (default 0). no reason given",
+            "memory_ratio: 2 (default 1). the reference needs only 2 MB and the runtime alone takes as much",
+        ]
+    );
+    // Deleting the line does not hide it.
+    edit("require_science:", "");
+    assert!(relaxed::list(&project).unwrap()[0].text().starts_with("require_science: not set (default true)"));
+
+    // An agent cannot approve it, whatever name it gives. The researcher can, and sees the list first.
+    assert!(decide::approve(&project, "main", "Xu").unwrap_err().to_string().contains("require_science"));
+    assert!(!lock::is_locked(&project));
+    let facts = decide::draft(&project).unwrap().unwrap().facts;
+    let shown = &facts.iter().find(|(name, _)| *name == "Looser than the default").unwrap().1;
+    assert!(shown.contains("require_science") && shown.contains("only 2 MB"), "{shown}");
+    decide::approve(&project, "terminal", "Xu").unwrap();
+    assert!(events::load(&project).iter().any(|event| event.kind == "approve" && event.detail.contains("require_science")));
+    let summary = report::summarize(&project).unwrap();
+    let report = report::render(&summary);
+    let (top, _) = report.split_once("| Metric |").unwrap();
+    assert!(top.contains("looser than VeriPort's default in 3 settings") && top.contains("only 2 MB"), "{top}");
+    assert!(!summary.blockers.iter().any(|blocker| blocker.contains("looser")));
 }

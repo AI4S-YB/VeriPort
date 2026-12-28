@@ -281,6 +281,97 @@ fn walk(place: &mut Place, text: &str, write: &dyn Fn(&str) -> Decision, depth: 
     Decision::Allow
 }
 
+/// 去掉 here-document 的正文：那是写进文件的内容，不是命令。
+fn without_heredocs(text: &str) -> String {
+    let mut out = String::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        out.push_str(line);
+        out.push('\n');
+        // `<<<` 是一行以内的字符串，没有正文。
+        let Some((_, after)) = line.split_once("<<").filter(|(_, after)| !after.starts_with('<')) else { continue };
+        let end: String = after.trim_start_matches('-').trim_start().chars().filter(|c| !matches!(c, '\'' | '"' | '\\')).take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        if !end.is_empty() {
+            lines.by_ref().find(|line| line.trim() == end);
+        }
+    }
+    out
+}
+
+/// 这条 shell 命令会改写、移走或删除的第一个已封存的文件。`sealed` 是相对 `root` 的路径。
+///
+/// 只认常见的写法。脚本语言里的写入认不出来，由 `veriport check` 按哈希事后发现。
+pub fn changes_sealed(root: &Path, cwd: &Path, text: &str, sealed: &[&str]) -> Option<String> {
+    sealed_target(&mut Place { root, cwd: Some(tidy(cwd)) }, &without_heredocs(text), sealed, 0)
+}
+
+fn sealed_target(place: &mut Place, text: &str, sealed: &[&str], depth: usize) -> Option<String> {
+    for mut words in commands(text) {
+        // 重定向的目标，连同 `>` 一起从参数里拿掉。
+        let mut targets = Vec::new();
+        while let Some(at) = words.iter().position(|word| word == ">") {
+            targets.extend(words.drain(at..(at + 2).min(words.len())).nth(1));
+        }
+        let mut wrapped = false;
+        let start = words.iter().position(|word| {
+            let name = word.rsplit('/').next().unwrap_or_default();
+            let assignment = word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            let option = wrapped && (word.starts_with('-') || word.starts_with(|c: char| c.is_ascii_digit()));
+            let wrapper = WRAPPERS.contains(&name);
+            wrapped |= wrapper;
+            !(wrapper || assignment || option || matches!(name, "{" | "!" | "if" | "then" | "else" | "do" | "while"))
+        });
+        let words = start.map_or(&[][..], |at| &words[at..]);
+        if let Some((program, args)) = words.split_first() {
+            let program = program.replace('\\', "/").to_ascii_lowercase();
+            let name = program.rsplit('/').next().unwrap_or_default().trim_end_matches(".exe");
+            let plain = || args.iter().filter(|arg| !arg.starts_with('-')).cloned();
+            match name {
+                "cd" | "pushd" => {
+                    if let Some(dir) = plain().next() {
+                        place.enter(&dir);
+                    }
+                }
+                "rm" | "unlink" | "shred" | "truncate" | "trash" | "mv" | "tee" | "set-content" | "add-content" | "out-file" | "remove-item" | "move-item" => targets.extend(plain()),
+                "dd" => targets.extend(args.iter().filter_map(|arg| arg.strip_prefix("of=")).map(String::from)),
+                "sed" | "perl" if has(args, "i", &["--in-place"]) => targets.extend(plain()),
+                // 复制只改写目的地；目的地是目录时，写的是其中同名的文件。
+                "cp" | "install" | "ln" | "copy-item" => {
+                    let mut from: Vec<String> = plain().collect();
+                    if let Some(to) = from.pop() {
+                        targets.extend(from.iter().filter_map(|path| path.trim_end_matches('/').rsplit('/').next()).map(|name| format!("{}/{name}", to.trim_end_matches('/'))));
+                        // 目录本身不算被改写。
+                        if !place.cwd.as_ref().is_some_and(|cwd| cwd.join(&to).is_dir()) {
+                            targets.push(to);
+                        }
+                    }
+                }
+                _ if SHELLS.contains(&name) && depth < 4 => {
+                    let script = if name == "eval" { Some(args.join(" ")) } else { args.iter().position(|arg| arg.starts_with('-') && arg.ends_with('c')).and_then(|at| args.get(at + 1)).cloned() };
+                    let inner = script.and_then(|script| sealed_target(&mut Place { root: place.root, cwd: place.cwd.clone() }, &script, sealed, depth + 1));
+                    if inner.is_some() {
+                        return inner;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for target in targets.iter().filter(|target| !unknown(target)) {
+            let Some(full) = place.cwd.as_ref().map(|cwd| cwd.join(target)).or_else(|| Path::new(target).is_absolute().then(|| PathBuf::from(target))) else { continue };
+            let full = tidy(&full);
+            let Ok(rel) = full.strip_prefix(place.root) else { continue };
+            let rel = rel.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/");
+            let pattern = rel.contains(['*', '?', '[']).then(|| globset::GlobBuilder::new(&rel).literal_separator(true).build().ok()).flatten().map(|glob| glob.compile_matcher());
+            // 目录按它里面的文件算。
+            let hit = sealed.iter().find(|path| **path == rel || path.strip_prefix(rel.as_str()).is_some_and(|rest| rest.starts_with('/')) || pattern.as_ref().is_some_and(|glob| glob.is_match(path)));
+            if let Some(hit) = hit {
+                return Some(hit.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// 编辑工具写 `.git` 里的文件。
 pub fn decide_edit(rel: &str) -> Decision {
     if rel == ".git" || rel.starts_with(".git/") { history_denied() } else { Decision::Allow }
@@ -367,6 +458,55 @@ mod tests {
         assert!(denied(&work, &root, "cd x-rs && git reset --hard"));
         assert!(denied(&work, &root, "git -C x-rs rebase main"));
         assert!(denied(&work, &root, "rm -rf x-rs"));
+    }
+
+    #[test]
+    fn sealed_files_are_not_rewritten_from_the_shell() {
+        let (_dir, work) = place("sealed");
+        let root = work.join("x-rs");
+        for dir in ["tests/acceptance/cases", "tests/fixtures/a", "scratch"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let sealed = ["tests/acceptance/candidate.yaml", "tests/acceptance/cases/m1.yaml", "tests/fixtures/a/in.tsv"];
+        let hit = |cwd: &Path, command: &str| changes_sealed(&root, cwd, command, &sealed);
+        for command in [
+            "sed -i '' 's/a/b/' tests/acceptance/cases/m1.yaml",
+            "sed -i.bak s/a/b/ tests/acceptance/cases/m1.yaml",
+            "perl -pi -e 's/a/b/' tests/acceptance/cases/m1.yaml",
+            "echo x > tests/acceptance/cases/m1.yaml",
+            "echo x >> ./tests/acceptance/cases/m1.yaml",
+            "cat fixed.yaml | tee tests/acceptance/cases/m1.yaml",
+            "cat > tests/acceptance/cases/m1.yaml <<'EOF'\ncases: []\nEOF",
+            "cp scratch/m1.yaml tests/acceptance/cases/m1.yaml",
+            "cp scratch/m1.yaml tests/acceptance/cases/",
+            "cp scratch/m1.yaml tests/acceptance/cases",
+            "mv tests/acceptance/cases/m1.yaml scratch/",
+            "rm -f tests/acceptance/cases/*.yaml",
+            "rm -rf tests/fixtures/a",
+            "cd tests/acceptance && sed -i '' s/a/b/ cases/m1.yaml",
+            "bash -c 'echo x > tests/fixtures/a/in.tsv'",
+            "ls && time dd if=/dev/null of=tests/fixtures/a/in.tsv",
+        ] {
+            assert!(hit(&root, command).is_some(), "应当拦下：{command}");
+        }
+        assert_eq!(hit(&work, "cd x-rs && rm tests/acceptance/candidate.yaml").as_deref(), Some("tests/acceptance/candidate.yaml"));
+        for command in [
+            "cat tests/acceptance/cases/m1.yaml",
+            "sed -n 1,20p tests/acceptance/cases/m1.yaml",
+            "grep -n run tests/acceptance/cases/m1.yaml > scratch/runs.txt",
+            "diff tests/acceptance/cases/m1.yaml scratch/m1.yaml 2>/dev/null",
+            "cp tests/acceptance/cases/m1.yaml validation/m1.yaml",
+            "cp scratch/m2.yaml tests/acceptance/cases/",
+            "cat > tests/acceptance/cases/m2.yaml <<'EOF'\n> tests/acceptance/cases/m1.yaml\nrm tests/fixtures/a/in.tsv\nEOF",
+            "echo x > tests/fixtures/b.tsv",
+            "rm -rf tests/fixtures/b",
+            "sort <<< tests/fixtures/a/in.tsv",
+            "echo 'rm tests/fixtures/a/in.tsv'",
+            "cd scratch && rm -rf tests",
+            "echo x > $OUT/m1.yaml",
+        ] {
+            assert_eq!(hit(&root, command), None, "不该拦：{command}");
+        }
     }
 
     #[test]

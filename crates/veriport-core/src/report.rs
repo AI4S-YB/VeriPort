@@ -130,6 +130,8 @@ pub struct Summary {
     /// 采信的交叉检验记录，以及它是否已经过期（代码在那之后有改动）。
     pub crosscheck: Option<(crosscheck::Record, bool)>,
     pub acceptance: Acceptance,
+    /// 契约里比默认宽松的设置。不影响结论，但必须让看报告的人知道。
+    pub relaxed: Vec<crate::relaxed::Relaxed>,
     /// 契约写明的性能条件。
     pub performance: crate::project::Performance,
     /// 性能证据：`veriport bench` 的记录。不影响结论。
@@ -678,6 +680,7 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
         evaluation,
         crosscheck,
         acceptance,
+        relaxed: crate::relaxed::list(project)?,
         performance: contract.performance.clone(),
         bench,
         hints,
@@ -886,6 +889,21 @@ pub fn render(summary: &Summary) -> String {
     }
     let _ = writeln!(out, "{}", tf!("**Verdict: {}**\n", "**结论：{}**\n", s.verdict.label()));
     let _ = writeln!(out, "**{}**\n", s.science_text());
+    if !s.relaxed.is_empty() {
+        let _ = writeln!(
+            out,
+            "{}",
+            tf!(
+                "**The contract is looser than VeriPort's default in {} settings.** The reasons are those of the agent that drafted it; check them:\n",
+                "**契约有 {} 处比 VeriPort 的默认值宽松。**理由是起草契约的 Agent 写的，请核对：\n",
+                s.relaxed.len()
+            )
+        );
+        for relaxed in &s.relaxed {
+            let _ = writeln!(out, "- {}", relaxed.text());
+        }
+        out.push('\n');
+    }
     if let Some(evaluation) = s.evaluation.as_ref().filter(|e| !e.stale && s.check.intact() && s.check.unsealed.is_empty()) {
         let (matched, total) = evaluation.outcome.tally(Layer::Differential);
         let _ = writeln!(out, "{}\n", tf!("Development differential checks passed {matched}/{total}", "开发集差分检查通过 {matched}/{total}"));

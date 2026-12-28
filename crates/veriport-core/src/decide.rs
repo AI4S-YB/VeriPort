@@ -364,6 +364,10 @@ pub fn draft(project: &Project) -> Result<Option<Draft>> {
                     contract.acceptance.max_open_bugs
                 ),
             ),
+            (
+                t!("Looser than the default", "比默认宽松"),
+                listed(&crate::relaxed::list(project)?.iter().map(crate::relaxed::Relaxed::text).collect::<Vec<_>>()),
+            ),
             (t!("Performance", "性能条件"), contract.performance.text().unwrap_or_default()),
             (t!("May change results", "允许改变结果"), listed(&contract.performance.allowed_result_changes)),
         ]),
@@ -377,6 +381,8 @@ pub fn approve(project: &Project, actor: &str, by: &str) -> Result<usize> {
     if matches!(worth::gate(project)?, Gate::NotAssessed) && project.contract()?.rationale.is_empty() {
         bail!("{}", t!("whether it is worth rewriting is not yet assessed: have the profiler run veriport worth set first, then approve the contract", "还没有评估值不值得重写：先由画像 Agent 运行 veriport worth set，再批准契约"));
     }
+    crate::relaxed::require_science(project, actor)?;
+    let relaxed: Vec<String> = crate::relaxed::list(project)?.iter().map(crate::relaxed::Relaxed::text).collect();
     let lock = lock::approve(project, by)?;
     let files = lock.contract.map(|contract| contract.files.len()).unwrap_or(0);
     events::record_as(
@@ -384,7 +390,10 @@ pub fn approve(project: &Project, actor: &str, by: &str) -> Result<usize> {
         actor,
         "approve",
         t!("Contract approved and locked", "契约批准并锁定"),
-        tf!("approved by {by}, {files} files", "批准人 {by}，{files} 个文件"),
+        match relaxed.is_empty() {
+            true => tf!("approved by {by}, {files} files", "批准人 {by}，{files} 个文件"),
+            false => tf!("approved by {by}, {files} files. Looser than the default: {}", "批准人 {by}，{files} 个文件。比默认宽松：{}", relaxed.join(t!("; ", "；"))),
+        },
         None,
     );
     crate::history::record(project, crate::history::Kind::Approve, by, None);

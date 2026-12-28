@@ -61,8 +61,8 @@ Call `veriport:spec-writer`. It drafts `veriport/contract.yaml`, `veriport/miles
 
 When the draft is complete:
 
-1. Explain the key points of the contract to the user in five or six lines: the reference software version, what is in and out of scope, which outputs are compared, the number of milestones, the acceptance thresholds.
-2. Run `veriport approve`. If it is refused because in this run the researcher approves the contract in person, tell them it is waiting for them on the Decisions page of the app (or `veriport approve --by <name>` in a terminal) and end your turn. When they tell you to go on, run `veriport approve` again: a message that the contract was approved by someone means you can continue; the same refusal means it is still waiting. If instead the user asked in the request to confirm first, wait for the user's confirmation and use `veriport approve --by <user>` instead.
+1. Explain the key points of the contract to the user in five or six lines: the reference software version, what is in and out of scope, which outputs are compared, the number of milestones, the acceptance thresholds. Name every threshold that is looser than the template's, with the reason.
+2. Run `veriport approve`. If it is refused because `require_science` is not true, have the spec-writer turn it on. If it is refused because in this run the researcher approves the contract in person, tell them it is waiting for them on the Decisions page of the app (or `veriport approve --by <name>` in a terminal) and end your turn. When they tell you to go on, run `veriport approve` again: a message that the contract was approved by someone means you can continue; the same refusal means it is still waiting. If instead the user asked in the request to confirm first, wait for the user's confirmation and use `veriport approve --by <user>` instead.
 3. After approval the contract cannot be modified. If you find a problem with the contract, submit it through `veriport raise` for the researcher to handle; do not change it yourself.
 
 ## 3. Milestone loop

@@ -58,7 +58,7 @@ fn recorded_defect(name: &str) -> (std::path::PathBuf, Project) {
     template::init(&root, "rewrite legacy.sh in Rust").unwrap();
     let p = Project::discover(&root).unwrap();
     let contract = fs::read_to_string(p.path("veriport/contract.yaml")).unwrap();
-    write(&root, "veriport/contract.yaml", &contract.replace("require_science: false", "require_science: true").replacen("  name: \"\"", "  name: sign", 1));
+    write(&root, "veriport/contract.yaml", &contract.replacen("  name: \"\"", "  name: sign", 1));
     write(&root, "veriport/milestones.yaml", "milestones:\n  - id: M1\n    title: Direction\n");
     lock::approve(&p, "auto").unwrap();
     write(&root, "references/upstream/README.md", README);
@@ -277,7 +277,6 @@ fn sign_demo() {
         &root,
         "veriport/contract.yaml",
         &contract
-            .replace("require_science: false", "require_science: true")
             .replacen("  name: \"\"", "  name: sign", 1),
     );
     write(
@@ -434,7 +433,6 @@ fn deseq2_weighted_contrast() {
         &root,
         "veriport/contract.yaml",
         &contract
-            .replace("require_science: false", "require_science: true")
             .replacen("  name: \"\"", "  name: DESeq2 1.48.1", 1)
             .replace("  language: rust", "  language: R\n  label: DESeq2 1.52.0"),
     );

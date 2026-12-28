@@ -235,6 +235,21 @@ fn guard_separates_roles() {
     lock::approve(&p, "auto").unwrap();
     assert!(denied(hook(&p, spec_writer, "Edit", file("veriport/contract.yaml"))));
 
+    // 封存之前验证 Agent 能改自己写的用例，封存之后只能新增。
+    write(&p, "tests/acceptance/cases/sealed.yaml", "cases: []\n");
+    let sealed = || hook(&p, validator, "Edit", file("tests/acceptance/cases/sealed.yaml"));
+    let shell = |command: &str| hook(&p, validator, "Bash", serde_json::json!({ "command": command }));
+    assert!(!denied(sealed()) && !denied(shell("sed -i '' s/a/b/ tests/acceptance/cases/sealed.yaml")));
+    lock::seal(&p).unwrap();
+    match sealed() {
+        Decision::Deny(reason) => assert!(reason.contains("validation/") && reason.contains("veriport raise"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(denied(shell("sed -i '' s/a/b/ tests/acceptance/cases/sealed.yaml")));
+    assert!(!denied(hook(&p, validator, "Read", file("tests/acceptance/cases/sealed.yaml"))));
+    assert!(!denied(hook(&p, validator, "Write", file("tests/acceptance/cases/next.yaml"))));
+    assert!(!denied(hook(&p, validator, "Write", file("validation/sealed-fix.yaml"))));
+
     // 项目之外的文件不受影响。
     let outside: PathBuf = std::env::temp_dir().join("veriport-outside.rs");
     assert!(!denied(hook(&p, implementer, "Write", file(&outside.to_string_lossy()))));
