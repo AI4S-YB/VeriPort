@@ -1,5 +1,6 @@
 mod branch;
 mod environment;
+mod jobs;
 mod history;
 #[cfg(unix)]
 mod web;
@@ -49,6 +50,14 @@ enum Command {
     /// Private binary protocol over SSH
     #[command(hide = true)]
     Worker,
+    #[command(hide = true)]
+    WorkerProcess { kind:String, id:String },
+    /// Compile a clean snapshot on the configured execution host
+    Build(jobs::Build),
+    /// Execute the declared unit test command on a clean snapshot
+    Test(jobs::Build),
+    /// Inspect or cancel persistent SSH jobs
+    Jobs { #[command(subcommand)] action: jobs::Jobs },
     /// Lay out the template repository in the directory; existing files are not overwritten
     Init {
         /// The user's request in their own words, e.g. "rewrite fastx_trimmer in Rust"
@@ -961,6 +970,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
     Some(match command {
         Command::Env { action } => environment::run(dir, action),
         Command::Worker => veriport_core::transport::serve().map(|_| ExitCode::SUCCESS),
+        Command::WorkerProcess { kind, id } => veriport_core::jobs::process(kind,id).map(|_| ExitCode::SUCCESS),
         Command::Doctor { gateway } => {
             let detection = launch::detect(gateway);
             print_detection(&detection);
@@ -1157,7 +1167,7 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                     record.varies.join(t!(", ", "、"))
                 ));
             }
-            println!("{}", t!("Next: veriport seal", "下一步：veriport seal"));
+            println!("{}", t!("Next: prepare the milestone manifest for the supervisor", "下一步请准备里程碑清单，交给主会话封存"));
             Ok(ExitCode::SUCCESS)
         })(),
         Command::Keygen { key } => (|| {
@@ -1332,7 +1342,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         match &cli.command {
             // 记录只有一份，在主项目里；从分支里写也写到那里。
             Command::Branch { .. } | Command::Issue { .. } | Command::Advice { .. } | Command::Finding { .. } | Command::Log { .. } => project = branches::home(&project),
-            Command::Eval { .. } | Command::Check | Command::Status { .. } | Command::Bench { .. } | Command::History { .. } | Command::Thickness { .. } => {}
+            Command::Build(_) | Command::Test(_) | Command::Jobs { .. }
+            | Command::Eval { .. } | Command::Check | Command::Status { .. } | Command::Bench { .. } | Command::History { .. } | Command::Thickness { .. } => {}
             _ => bail!(
                 "{}",
                 tf!(
@@ -1346,7 +1357,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     match cli.command {
         Command::Init { .. }
-        | Command::Env { .. } | Command::Worker
+        | Command::Env { .. } | Command::Worker | Command::WorkerProcess { .. }
         | Command::Doctor { .. }
         | Command::Launch { .. }
         | Command::TtyHost
@@ -1360,9 +1371,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
         | Command::Capture { .. } => {
             unreachable!("{}", t!("handled earlier", "已在前面处理"))
         }
+        Command::Build(cmd) => return jobs::build(&project,cmd,false),
+        Command::Test(cmd) => return jobs::build(&project,cmd,true),
+        Command::Jobs { action } => return jobs::run(&project,action),
         Command::Eval { sandbox, keep } => {
             let attestation = attest::evaluate_local(&project, &sandbox, keep)?;
-            println!("{}", tf!("Local evaluation (unsigned, sandbox {})", "本地评估（未签名，沙箱 {}）", attestation.body()?.environment.sandbox));
+            let env = attestation.body()?.environment;
+            println!("{}", tf!("Development evaluation on {} (unsigned, sandbox {})", "开发评估位于 {}（未签名，沙箱 {}）", env.host, env.sandbox));
             return record(&project, &attestation, Trust::Local);
         }
         Command::Submit { ssh, remote } => return submit(&project, ssh, remote),

@@ -298,6 +298,9 @@ pub const EXIT_CODE_FILE: &str = "exit_code.txt";
 /// 除非 `once`，参考软件会运行两次。以第一次为准；第二次里内容不同的文件另存在 `{out}/_again/`，
 /// 封存时据此判断用例比较的东西参考软件自己能不能复现，见 [`crate::steady`]。
 pub fn capture(root: &Path, input: &str, out: &str, command: &str, expect_exit: i32, once: bool) -> Result<ReferenceRun> {
+    if root.join(crate::project::GUARD).is_file() && crate::environment::route(root)?.development()?.is_some() {
+        return crate::jobs::capture(&crate::Project { root:root.canonicalize()? },input,out,command,expect_exit,once);
+    }
     let input_dir = root.join(input);
     if !input_dir.is_dir() {
         bail!("{}", tf!("Input directory does not exist: {input}", "输入目录不存在：{input}"));

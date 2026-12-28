@@ -75,6 +75,21 @@ pub(crate) struct Git {
     reference: String,
 }
 
+/// Git for Windows treats the extended-length prefix returned by
+/// canonicalize as part of the repository name when passed in GIT_DIR.
+pub(crate) fn git_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(name) = path.to_str() {
+        if let Some(share) = name.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{share}"));
+        }
+        if let Some(drive) = name.strip_prefix(r"\\?\").filter(|s| s.as_bytes().get(1)==Some(&b':')) {
+            return PathBuf::from(drive);
+        }
+    }
+    path.to_owned()
+}
+
 impl Git {
     /// 项目自己的仓库；还没有就是空的。
     pub(crate) fn open(root: &Path) -> Result<Option<Git>> {
@@ -108,8 +123,8 @@ impl Git {
         let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
         command
             .current_dir(&self.root)
-            .env("GIT_DIR", self.root.join(".git"))
-            .env("GIT_WORK_TREE", &self.root)
+            .env("GIT_DIR", git_path(&self.root.join(".git")))
+            .env("GIT_WORK_TREE", git_path(&self.root))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", nowhere)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -142,7 +157,7 @@ impl Git {
     fn run_with(&self, args: &[&str], input: Option<Vec<u8>>, index: Option<&Path>) -> Result<Vec<u8>> {
         let mut command = self.command();
         if let Some(index) = index {
-            command.env("GIT_INDEX_FILE", index);
+            command.env("GIT_INDEX_FILE", git_path(index));
         }
         let mut child = command
             .args(args)

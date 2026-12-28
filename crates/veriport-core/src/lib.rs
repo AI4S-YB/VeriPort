@@ -45,6 +45,7 @@ pub mod evidence;
 pub mod environment;
 pub mod transport;
 pub mod inputs;
+pub mod jobs;
 pub mod findings;
 pub mod guard;
 pub mod guard_git;

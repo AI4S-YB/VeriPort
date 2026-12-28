@@ -351,6 +351,9 @@ pub fn evaluate_submission(home: &Path, submission: &[u8], key: &Path, sandbox: 
 
 /// 就地评估：不打包、不签名。给开发循环用，结果不算独立评估。
 pub fn evaluate_local(project: &Project, sandbox: &str, keep_work: bool) -> Result<Attestation> {
+    if crate::environment::route(&project.root)?.development()?.is_some() {
+        return crate::jobs::development_eval(project, sandbox);
+    }
     let check = lock::check(project)?;
     let sources = checks::load(&project.root)?.candidate.sources;
     let hash = candidate_hash(&project.root, &sources)?;

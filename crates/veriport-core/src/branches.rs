@@ -386,7 +386,7 @@ fn check_out(project: &Project, id: &str, base: &str, target: &Path) -> Result<(
     git.run(&["worktree", "prune"], None)?;
     git.run(&["update-ref", &reference, base, ""], None)?;
     // 不让 git 检出文件：用户的 .gitattributes 可能改写换行，参考结果必须逐字节原样。
-    git.run(&["worktree", "add", "--no-checkout", "--quiet", &target.to_string_lossy(), reference.trim_start_matches("refs/heads/")], None)?;
+    git.run(&["worktree", "add", "--no-checkout", "--quiet", &history::git_path(target).to_string_lossy(), reference.trim_start_matches("refs/heads/")], None)?;
 
     let guard = project.guard()?;
     let evidence = lock::glob_set(&guard.lock.evidence)?;
@@ -429,7 +429,7 @@ fn clear(project: &Project, dir: &Path) -> Result<()> {
     }
     let git = Git::open(&project.root)?.context("git")?;
     if dir.join(".git").is_file() {
-        let _ = git.run(&["worktree", "remove", "--force", "--force", &dir.to_string_lossy()], None);
+        let _ = git.run(&["worktree", "remove", "--force", "--force", &history::git_path(dir).to_string_lossy()], None);
         if dir.exists() {
             fs::remove_dir_all(dir).with_context(|| tf!("cannot delete {}", "无法删除 {}", dir.display()))?;
         }
@@ -514,7 +514,7 @@ fn three_way(git: &Git, scope: &Scope, base: &str, ours: &str, theirs: &str) -> 
         let mut names = Vec::new();
         for (name, content) in [("ours", blob(o)?), ("base", blob(b)?), ("theirs", blob(t)?)] {
             fs::write(dir.0.join(name), content)?;
-            names.push(dir.0.join(name).to_string_lossy().into_owned());
+            names.push(history::git_path(&dir.0.join(name)).to_string_lossy().into_owned());
         }
         let mut args = vec!["merge-file", "-p", "-L", "this branch", "-L", "before", "-L", "main project"];
         if path.starts_with(DECISIONS) {

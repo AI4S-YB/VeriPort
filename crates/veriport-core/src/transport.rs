@@ -91,6 +91,10 @@ impl Packet {
 pub fn ssh(alias: &str) -> Result<Command> {
     environment::alias(alias)?;
     let mut command = crate::background_command("ssh");
+    if let Some(path) = std::env::var_os("VERIPORT_SSH_CONFIG") {
+        ensure!(std::path::Path::new(&path).is_absolute(), "VERIPORT_SSH_CONFIG must be absolute");
+        command.arg("-F").arg(path);
+    }
     command.args([
         "-T",
         "-oBatchMode=yes",
@@ -181,6 +185,7 @@ fn handle(request: Packet) -> Result<Packet> {
             let probe: environment::Probe = serde_json::from_value(request.header.data)?;
             Packet::ok(environment::capabilities(&probe)?)
         }
+        "enqueue" | "status" | "cancel" => crate::jobs::handle(request),
         _ => anyhow::bail!("unsupported worker operation"),
     }
 }

@@ -40,6 +40,15 @@ impl Lab {
             .arg(dir)
             .args(args)
             .env("VERIPORT_HOME", self.0.join("user"))
+            .env(
+                "PATH",
+                std::env::join_paths(std::iter::once(self.0.clone()).chain(std::env::split_paths(
+                    &std::env::var_os("PATH").unwrap_or_default(),
+                )))
+                .unwrap(),
+            )
+            .env("VP_CLI", env!("CARGO_BIN_EXE_veriport"))
+            .env("VP_TEST", &self.0)
             .env("VERIPORT_LANG", "en")
             .output()
             .unwrap();
@@ -52,6 +61,85 @@ impl Lab {
         serde_json::from_str(&self.run(&[&["env"][..], args].concat(), true)).unwrap()
     }
 }
+#[cfg(target_os = "linux")]
+fn worker(name: &str, timeout: &str) -> Lab {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = Lab::new(name);
+    let path = lab.0.join("ssh");
+    fs::write(
+        &path,
+        r#"#!/bin/sh
+set -eu
+case "$*" in
+  *StrictHostKeyChecking=yes*"-- build veriport worker") ;;
+  *) exit 44;;
+esac
+export VERIPORT_WORKER_ROOT="$VP_TEST/worker"
+export VERIPORT_HOME="$VP_TEST/server"
+if test -f "$VP_TEST/drop"; then
+    rm "$VP_TEST/drop"
+    "$VP_CLI" worker > /dev/null
+    exit 255
+fi
+exec "$VP_CLI" worker
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    lab.env(&[
+        "configure",
+        "windows-linux",
+        "--execution",
+        "build",
+        "--timeout",
+        timeout,
+    ]);
+    lab.write(
+        "tests/acceptance/candidate.yaml",
+        "build: 'echo called >> \"$VP_TEST/called\"; sleep 0.2; echo ok'\n",
+    );
+    let p = lab.env(&["preview"]);
+    lab.env(&["authorize", p["review"].as_str().unwrap()]);
+    lab
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn reconnects_after_lost_receipt_without_duplicate_or_stale_success() {
+    let lab = worker("disconnect", "20");
+    fs::write(lab.0.join("drop"), "").unwrap();
+    let submit = ["build", "--detach", "--id", "lost-receipt"];
+    assert!(lab.run(&submit, false).contains("unknown"));
+    let status = ["jobs", "status", "lost-receipt", "--wait"];
+    assert!(lab.run(&status, true).contains("completed"));
+    assert!(lab.run(&submit, true).contains("completed"));
+    assert_eq!(
+        fs::read_to_string(lab.0.join("called")).unwrap(),
+        "called\n"
+    );
+    lab.write("src/main.rs", "fn main() { }");
+    assert!(lab.run(&submit, false).contains("different request"));
+    assert!(lab.run(&status, false).contains("stale"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn timeout_and_cancel_are_recorded_by_the_worker() {
+    let lab = worker("timeout", "2");
+    lab.write("tests/acceptance/candidate.yaml", "build: 'sleep 12'\n");
+    lab.run(&["build", "--detach", "--id", "deadline"], true);
+    assert!(lab
+        .run(&["jobs", "status", "deadline", "--wait"], false)
+        .contains("timed out"));
+    lab.run(&["build", "--detach", "--id", "stop-request"], true);
+    assert!(lab
+        .run(&["jobs", "cancel", "stop-request"], true)
+        .contains("cancelled"));
+    assert!(lab
+        .run(&["jobs", "status", "stop-request"], true)
+        .contains("cancelled"));
+}
+
 impl Drop for Lab {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);

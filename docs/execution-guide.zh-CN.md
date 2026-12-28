@@ -35,6 +35,24 @@ unit_fixtures: ["tests/fixtures/m1-core"]
 executable: ["src/tools/run.sh"]
 ```
 
+## 运行和重连
+
+校验 SSH 主机身份后，先运行 `veriport env check`，再预览并授权项目路径。必要时可设置绝对路径 `VERIPORT_SSH_CONFIG` 让系统 OpenSSH 使用一份专用的配置。
+
+```powershell
+veriport build
+veriport test
+veriport build --detach --id trial-0001
+veriport jobs status trial-0001 --wait
+veriport jobs list
+veriport jobs cancel trial-0001
+veriport eval
+```
+
+build 与 test 在干净的工作目录运行 candidate.yaml 的 build 和 unit 命令。远端保留任务编号、输入、退出码及日志，客户端保留受限长度的输出和结果。Cargo 位置相对于项目根目录。断线时先查原编号，未收到回执表示状态待确认。相同编号和请求返回已有作业，请求变化时必须改用新编号。收到 cancelled 才代表服务端确认取消。编译成功还需核对 result.success。stale 表示工作区或范围已改变，结果仅供查看。开发评估回传未签名的结果，留出数据保留在评估方。
+
+开发执行端使用独立的受信任构建账号，安装 Linux、VeriPort、Rust、sh 及参考软件。服务端环境变量 `VERIPORT_WORKER_PARALLEL`、`_CPUS`、`_MEMORY_MB`、`_DISK_MB` 和 `_TIMEOUT`（均有 VERIPORT_WORKER 前缀）可以限制请求的资源配置。超时从入队执行管理开始计算。CPU 使用 Linux 亲和性，内存和文件大小使用进程级限制，目录总量轮询检查。共用服务器有总资源隔离要求时应再配置系统级配额或容器。同一工作根下性能任务独占。服务端任务保留在工作根下的 jobs 目录，客户端日志在用户配置目录的 jobs 中。先取回结果再清理。
+
 ## 准备、发布与恢复
 
 验证角色一次处理一个里程碑，完成后运行 `veriport prepare M1 --file tests/acceptance/cases/m1.yaml`，每份用例或探测清单各用一次 `--file`。主管在角色交回后执行 `veriport seal --milestone M1`。清单需明确属于该里程碑。发布时再次核对哈希。新参考结果只能采集到未使用过的目录。全局 seal 只适用于没有并发准备任务的兼容流程。

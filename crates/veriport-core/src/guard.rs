@@ -199,7 +199,7 @@ impl GuardConfig {
     pub fn decide_bash(&self, locked: bool, role: &str, command: &str) -> Decision {
         let subcommands = veriport_subcommands(command);
         let runs = |name: &str| subcommands.iter().any(|sub| sub == name);
-        if ["env", "recover", "worker", "hosted"].iter().any(|name| runs(name)) {
+        if ["env", "recover", "worker", "worker-process", "hosted"].iter().any(|name| runs(name)) {
             return Decision::Deny(t!("Environment, transfer and recovery controls are reserved for the researcher", "环境、传输与恢复操作由研究者控制").into());
         }
         if runs("prepare") && role != "validator" && role != "main" {
