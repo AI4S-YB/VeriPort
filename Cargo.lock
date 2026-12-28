@@ -5855,6 +5855,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha2",
  "tar",
+ "toml 0.8.23",
  "windows-sys 0.61.2",
 ]
 

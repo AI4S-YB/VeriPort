@@ -23,6 +23,12 @@ pub const EXPECTATIONS: [&str; 2] = ["same", "scaled"];
 pub struct Candidate {
     /// 属于 Rust 实现的文件。提交给独立评估环境的只有这些文件，代码指纹也只算它们。
     pub sources: Vec<String>,
+    /// Extra build files, hashed and transferred with sources.
+    pub build_inputs: Vec<String>,
+    /// Public development fixtures mounted read-only for unit tests.
+    pub unit_fixtures: Vec<String>,
+    /// Restore execution bits when preparing archives on Windows.
+    pub executable: Vec<String>,
     /// 构建命令，在实现的根目录执行。留空表示不需要构建。
     pub build: String,
     /// 单元测试命令。留空表示跳过单元层。
@@ -37,6 +43,9 @@ impl Default for Candidate {
             sources: ["src/**", "Cargo.toml", "Cargo.lock", "build.rs", "vendor/**", "tests/unit/**"]
                 .map(String::from)
                 .to_vec(),
+            build_inputs: Vec::new(),
+            unit_fixtures: Vec::new(),
+            executable: Vec::new(),
             build: "cargo build --release".to_string(),
             unit: "cargo test --release".to_string(),
             bin: String::new(),
@@ -222,13 +231,18 @@ pub fn load_where(root: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<Case>>
     Ok(read(root, keep)?.1.into_iter().flat_map(|(_, cases)| cases).collect())
 }
 
-fn read(root: &Path, keep: impl Fn(&str) -> bool) -> Result<(Candidate, Vec<(String, Vec<Case>)>)> {
-    let candidate_path = root.join(CANDIDATE_FILE);
-    let candidate = match fs::read_to_string(&candidate_path) {
+pub fn candidate(root: &Path) -> Result<Candidate> {
+    let mut spec: Candidate = match fs::read_to_string(root.join(CANDIDATE_FILE)) {
         Ok(text) => serde_yaml_ng::from_str(&text).with_context(|| tf!("{CANDIDATE_FILE} is malformed", "{CANDIDATE_FILE} 格式错误"))?,
-        Err(_) => Candidate::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Candidate::default(),
+        Err(e) => return Err(e.into()),
     };
+    spec.sources.extend(spec.build_inputs.iter().cloned());
+    Ok(spec)
+}
 
+fn read(root: &Path, keep: impl Fn(&str) -> bool) -> Result<(Candidate, Vec<(String, Vec<Case>)>)> {
+    let candidate = candidate(root)?;
     let mut files = Vec::new();
     if let Ok(entries) = fs::read_dir(root.join(CASES_DIR)) {
         for entry in entries.flatten() {

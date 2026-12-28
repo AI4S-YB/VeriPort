@@ -51,6 +51,7 @@ pub(crate) fn files(root: &Path) -> Result<Vec<String>> {
         for entry in fs::read_dir(dir).with_context(|| tf!("Cannot read {}", "无法读取 {}", dir.display()))? {
             let path = entry?.path();
             let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            if fs::symlink_metadata(&path)?.file_type().is_symlink() { continue; }
             if path.is_dir() {
                 if !matches!(rel.as_str(), "target" | ".git") {
                     visit(root, &path, out)?;
@@ -82,7 +83,7 @@ pub(crate) fn copy(from: &Path, to: &Path, rel: &str) -> Result<bool> {
 /// 新建对照实现的副本；副本已存在时，把契约、规格和验收证据的增补同步过去，不碰它的实现代码。
 pub fn prepare(project: &Project, target: &Path) -> Result<Outcome> {
     let root = &project.root;
-    let sources = checks::load(root)?.candidate.sources;
+    let sources = checks::candidate(root)?.sources;
     let mark_path = target.join(MARK);
 
     if target.exists() {
@@ -118,8 +119,10 @@ pub fn prepare(project: &Project, target: &Path) -> Result<Outcome> {
         let _ = fs::remove_dir(&target);
         bail!("{}", t!("The copy cannot be placed inside the project directory", "副本不能放在项目目录里面"));
     }
+    let evidence = lock::glob_set(&project.guard()?.lock.evidence)?;
+    let sealed = lock::load(project)?.evidence;
     for rel in files(root)? {
-        if own.contains(&rel) {
+        if own.contains(&rel) || (evidence.is_match(&rel) && !sealed.contains_key(&rel)) {
             outcome.left_out += 1;
         } else if !private(&rel) {
             copy(root, &target, &rel)?;
@@ -128,6 +131,7 @@ pub fn prepare(project: &Project, target: &Path) -> Result<Outcome> {
     }
     let mark = Mark { of: root.to_string_lossy().into_owned(), created_at: attest::now() };
     fs::write(target.join(MARK), serde_json::to_string_pretty(&mark)? + "\n")?;
+    crate::environment::inherit(root, &target)?;
     Ok(outcome)
 }
 

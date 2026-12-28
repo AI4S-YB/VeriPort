@@ -1,4 +1,5 @@
 mod branch;
+mod environment;
 mod history;
 #[cfg(unix)]
 mod web;
@@ -40,6 +41,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Select, probe or authorize an execution environment
+    Env {
+        #[command(subcommand)]
+        action: environment::Env,
+    },
+    /// Private binary protocol over SSH
+    #[command(hide = true)]
+    Worker,
     /// Lay out the template repository in the directory; existing files are not overwritten
     Init {
         /// The user's request in their own words, e.g. "rewrite fastx_trimmer in Rust"
@@ -950,6 +959,8 @@ fn key_path(key: Option<PathBuf>) -> PathBuf {
 /// 不需要当前目录是项目的命令。
 fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
     Some(match command {
+        Command::Env { action } => environment::run(dir, action),
+        Command::Worker => veriport_core::transport::serve().map(|_| ExitCode::SUCCESS),
         Command::Doctor { gateway } => {
             let detection = launch::detect(gateway);
             print_detection(&detection);
@@ -1335,6 +1346,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     match cli.command {
         Command::Init { .. }
+        | Command::Env { .. } | Command::Worker
         | Command::Doctor { .. }
         | Command::Launch { .. }
         | Command::TtyHost

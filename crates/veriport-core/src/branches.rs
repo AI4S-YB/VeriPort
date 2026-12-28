@@ -258,7 +258,7 @@ pub fn plan(project: &Project, limit: usize) -> Result<Plan> {
     plan.free = limit.saturating_sub(occupied);
     // 只为可开始的工作和下一层依赖准备验收。并行度不能让这条边界一直向后移动。
     let sealed = sealed_cases(project)?;
-    let window = preparation_window(&plan, 1);
+    let window = preparation_window(&plan, crate::environment::route(&project.root)?.profile.validation_lookahead);
     plan.prepare = plan.ready.iter().chain(plan.waiting.iter().map(|waiting| &waiting.milestone))
         .map(|m| m.id.clone()).filter(|id| window.contains(id) && !sealed.contains(id)).take(limit).collect();
     Ok(plan)
@@ -368,6 +368,7 @@ pub fn start(project: &Project, id: &str, limit: usize) -> Result<PathBuf> {
         events::record(project, "branch", tf!("Milestone {id} started on its own branch", "里程碑 {id} 开始在自己的分支上做"), format!("{} · {}", milestone.title, target.display()));
         Ok(target.clone())
     })?;
+    crate::environment::inherit(&project.root, &dir)?;
     project.set_milestone(id, "in_progress")?;
     Ok(dir)
 }

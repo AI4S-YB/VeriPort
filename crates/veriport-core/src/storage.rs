@@ -56,6 +56,7 @@ pub(crate) struct Scratch(pub PathBuf);
 impl Scratch {
     pub fn new(parent: &Path) -> Result<Self> {
         let path = parent.join(format!(".veriport-{}.busy", unique()));
+        #[allow(unused_mut)]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {

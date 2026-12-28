@@ -1,0 +1,178 @@
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+struct Lab(PathBuf);
+impl Lab {
+    fn new(name: &str) -> Self {
+        let temp = std::env::temp_dir().join(format!(
+            "vp-env-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&temp).unwrap();
+        let lab = Self(temp);
+        lab.run(&["init", "--request", "test"], true);
+        lab.write("src/main.rs", "fn main() {}");
+        lab.write("Cargo.toml", "[package]\nname='demo'\nversion='0.1.0'\n");
+        lab
+    }
+    fn root(&self) -> PathBuf {
+        self.0.join("demo")
+    }
+    fn write(&self, path: &str, bytes: &str) {
+        let path = self.root().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    fn run(&self, args: &[&str], ok: bool) -> String {
+        self.at(&self.root(), args, ok)
+    }
+    fn at(&self, dir: &Path, args: &[&str], ok: bool) -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_veriport"))
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("VERIPORT_HOME", self.0.join("user"))
+            .env("VERIPORT_LANG", "en")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), ok, "{args:?}: {text}");
+        text
+    }
+    fn env(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.run(&[&["env"][..], args].concat(), true)).unwrap()
+    }
+}
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn grants_are_scoped_to_project_host_role_and_reviewed_paths() {
+    let lab = Lab::new("grant");
+    assert_eq!(lab.env(&["show"])["preset"], "local");
+    lab.run(
+        &[
+            "env",
+            "configure",
+            "windows-linux",
+            "--execution",
+            "-oProxyCommand=x",
+        ],
+        false,
+    );
+    lab.run(
+        &[
+            "env",
+            "configure",
+            "windows-linux",
+            "--execution",
+            "host;printenv",
+        ],
+        false,
+    );
+    lab.env(&["configure", "windows-linux", "--execution", "build"]);
+    lab.write("holdout/secret", "secret");
+    lab.write("target/big", "ignored");
+    lab.write("src/模块 文件.rs", "// test");
+    let first = lab.env(&["preview"]);
+    let initial = first["files"].as_object().unwrap();
+    for path in [
+        "Cargo.toml",
+        "src/main.rs",
+        "src/模块 文件.rs",
+        "vendor/veriport-trace/src/lib.rs",
+    ] {
+        assert!(initial.contains_key(path));
+    }
+    assert!(initial
+        .keys()
+        .all(|p| !p.starts_with("target/") && !p.starts_with("holdout/")));
+    assert!(!first.to_string().contains("secret"));
+    lab.write("src/main.rs", "fn main() { }");
+    assert!(lab
+        .run(
+            &["env", "authorize", first["review"].as_str().unwrap()],
+            false
+        )
+        .contains("changed"));
+    let current = lab.env(&["preview"]);
+    lab.env(&["authorize", current["review"].as_str().unwrap()]);
+    assert_eq!(lab.env(&["preview"])["pending"], serde_json::json!([]));
+    lab.write("src/more.rs", "// new");
+    assert_eq!(
+        lab.env(&["preview"])["pending"],
+        serde_json::json!(["src/more.rs"])
+    );
+    lab.env(&["configure", "windows-linux", "--execution", "other"]);
+    assert_eq!(
+        lab.env(&["preview"])["pending"].as_array().unwrap().len(),
+        initial.len() + 1
+    );
+    lab.env(&["configure", "hosted", "--scheduler", "lab"]);
+    lab.run(&["env", "preview"], false);
+    lab.env(&["use", "local"]);
+    lab.run(&["env", "preview"], false);
+}
+
+#[test]
+fn omitted_unit_entry_fixture_and_path_dependency_are_visible() {
+    let lab = Lab::new("manifest");
+    lab.env(&["configure", "windows-linux", "--execution", "build"]);
+    lab.write("Cargo.toml","[package]\nname='demo'\nversion='0.1.0'\n[[test]]\nname='m1'\npath='tests/unit/m1.rs'\n[dependencies]\nother={path='libs/other'}\n");
+    lab.write("tests/unit/m1.rs", "// unit");
+    lab.write(
+        "tests/acceptance/candidate.yaml",
+        "sources: [Cargo.toml, 'src/**']\n",
+    );
+    let report = lab.run(&["env", "preview"], false);
+    assert!(
+        report.contains("tests/unit/m1.rs") && report.contains("libs/other/Cargo.toml"),
+        "{report}"
+    );
+    lab.write(
+        "libs/other/Cargo.toml",
+        "[package]\nname='other'\nversion='0.1.0'\n",
+    );
+    lab.write(
+        "tests/acceptance/candidate.yaml",
+        "build_inputs: ['libs/**']\nunit_fixtures: [tests/fixtures/m1]\n",
+    );
+    assert!(lab.run(&["env", "preview"], false).contains("fixtures/m1"));
+    lab.write("tests/fixtures/m1/file.txt", "public");
+    assert!(lab.env(&["preview"])["files"]["tests/fixtures/m1/file.txt"].is_object());
+    lab.write("src/credentials.pem", "private");
+    assert!(lab.run(&["env", "preview"], false).contains("private"));
+}
+
+#[cfg(unix)]
+#[test]
+fn refuse_case_aliases_links_and_escape() {
+    let lab = Lab::new("collision");
+    lab.env(&["configure", "windows-linux", "--execution", "build"]);
+    lab.write("src/Main.rs", "duplicate");
+    assert!(lab.run(&["env", "preview"], false).contains("collision"));
+    fs::remove_file(lab.root().join("src/Main.rs")).unwrap();
+    lab.write(
+        "tests/acceptance/candidate.yaml",
+        "unit_fixtures: [tests/fixtures/link]\n",
+    );
+    std::os::unix::fs::symlink(lab.0.join("user"), lab.root().join("tests/fixtures/link")).unwrap();
+    assert!(lab.run(&["env", "preview"], false).contains("link"));
+    lab.write(
+        "tests/acceptance/candidate.yaml",
+        "unit_fixtures: [tests/fixtures/../../holdout]\n",
+    );
+    lab.run(&["env", "preview"], false);
+}

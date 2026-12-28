@@ -540,7 +540,8 @@ pub fn validation_hook(project: &Project, description: &str, call: &str, after: 
     if after {
         list.retain(|v| v.id != id);
     } else {
-        let limit = 1;
+        let profile = crate::environment::route(&home.root)?.profile;
+        let limit = profile.max_parallel_validators;
         anyhow::ensure!(list.len() < limit, "{}", t!("A validator is active. Wait for it to return", "已有验证任务正在进行，请等它交回"));
         let words: Vec<_> = description.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-').collect();
         let named: Vec<_> = home.milestones()?.into_iter().filter(|m| words.contains(&m.id.as_str())).map(|m| m.id).collect();
@@ -548,7 +549,7 @@ pub fn validation_hook(project: &Project, description: &str, call: &str, after: 
             anyhow::ensure!(named.len() == 1, "{}", t!("Name one milestone ID in the validator description", "验证任务描述中须给出一个里程碑编号"));
             let plan = branches::plan(&home, branches::limit())?;
             let id = &named[0];
-            anyhow::ensure!(branches::preparation_window(&plan, 1).contains(id) || home.state()?.milestones.get(id).is_some_and(|s| s == "passed"),
+            anyhow::ensure!(branches::preparation_window(&plan, profile.validation_lookahead).contains(id) || home.state()?.milestones.get(id).is_some_and(|s| s == "passed"),
                 "{}", tf!("{id} is not ready for validation yet. Follow veriport branch", "{id} 尚未到验证时间，请按 veriport branch 调度"));
             anyhow::ensure!(!list.iter().any(|item| item.milestone == *id), "{id} already has a validator");
             id.clone()

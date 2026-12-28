@@ -217,8 +217,8 @@ impl Scope {
         let rules = project.guard()?;
         let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
         let mut sources = checks::Candidate::default().sources;
-        match checks::load(&project.root) {
-            Ok(checks) => sources.extend(checks.candidate.sources),
+        match checks::candidate(&project.root) {
+            Ok(spec) => sources.extend(spec.sources),
             Err(error) if strict => return Err(error),
             Err(_) => {}
         }
@@ -260,10 +260,19 @@ pub(crate) fn write_tree(git: &Git, scope: &Scope) -> Result<(String, usize)> {
     let listed = git.run_with(&["ls-files", "-z", "--others", "--exclude-standard"], None, Some(&index.0))?;
     let mut skipped = 0;
     let mut wanted = BTreeSet::new();
+    let project = Project { root: git.root.clone() };
+    let rules = project.guard()?;
+    let evidence = lock::glob_set(&rules.lock.evidence)?;
+    let sealed = lock::load(&project)?.evidence;
     for raw in listed.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
         match std::str::from_utf8(raw) {
             // 末尾带斜杠的是里面另有仓库的目录。
-            Ok(rel) if rel.ends_with('/') || scope.private.is_match(rel) => {}
+            Ok(rel) if rel.ends_with('/') || scope.private.is_match(rel) || rel.ends_with(".busy") => {}
+            Ok(rel) if evidence.is_match(rel) && !sealed.contains_key(rel) => {
+                if fs::symlink_metadata(git.root.join(rel)).is_ok_and(|m| m.len() > LARGE) {
+                    skipped += 1;
+                }
+            }
             Ok(rel) => {
                 wanted.insert(rel.to_string());
             }

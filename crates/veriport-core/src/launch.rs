@@ -928,8 +928,10 @@ fn slug(text: &str) -> String {
 
 /// 启动一次运行。进程脱离调用者：界面或命令行退出后它继续运行。
 pub fn start(workdir: &Path, config: &Config, detection: &Detection) -> Result<Run> {
+    crate::environment::require_scheduler(workdir)?;
     if !config.after.is_empty() {
         if let Some(root) = crate::owners::projects_of_runs(workdir).get(&config.after) {
+            crate::environment::require_scheduler(root)?;
             let project = crate::Project { root: root.clone() };
             crate::storage::verify_owner(&project)?;
             crate::lock::require_intact(&project)?;
@@ -949,7 +951,9 @@ fn agent_home(workdir: &Path, config: &Config) -> PathBuf {
 
 /// 继续指定会话。锁只覆盖复查和启动，之后以新运行的进程状态为准。
 pub fn resume(workdir: &Path, previous: &Run, detection: &Detection) -> Result<Run> {
+    crate::environment::require_scheduler(workdir)?;
     if let Some(root) = previous.project() {
+        crate::environment::require_scheduler(&root)?;
         let project = crate::Project { root };
         crate::storage::verify_owner(&project)?;
         crate::lock::require_intact(&project)?;
