@@ -39,7 +39,7 @@ fn project_timed(name: &str, tool: &str, seconds: f64) -> (Project, PathBuf, Pat
     let key = base.join("evaluator.key");
     let public = attest::keygen(&key).unwrap();
     let home = base.join("evaluator");
-    write(&root, "veriport/evaluator.yaml", &format!("public_keys: [\"{public}\"]\nremote: \"{}\"\n", home.display()));
+    write(&root, "veriport/evaluator.yaml", &format!("public_keys: [\"{public}\"]\nremote: {}\n", serde_json::to_string(&home).unwrap()));
 
     let contract = fs::read_to_string(root.join("veriport/contract.yaml")).unwrap();
     write(&root, "veriport/contract.yaml", &contract.replacen("  name: \"\"", "  name: upper", 1));

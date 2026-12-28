@@ -165,7 +165,7 @@ function accept(state) {
     ui.tab = location.hash.slice(1) in ICONS ? location.hash.slice(1) : S.summary ? "overview" : S.firstTime && !S.runs.length ? "setup" : "run";
   }
   // Without the agent there is nothing to run yet.
-  if (!before?.detection && S.detection && !agentTool().path && ui.tab === "run") ui.tab = "setup";
+  if (!S.server && !S.environment?.route.scheduler && !before?.detection && S.detection && !agentTool().path && ui.tab === "run") ui.tab = "setup";
   const names = providers();
   if (!names.includes(ui.provider)) ui.provider = provider(S.config.model) && names.includes(provider(S.config.model)) ? provider(S.config.model) : names[0] || "";
   if (!before || before.eventCount !== S.eventCount || before.dir !== S.dir || before.lang !== S.lang) loadEvents();
@@ -298,7 +298,7 @@ const PI_INSTALL = "npm install -g --ignore-scripts @earendil-works/pi-coding-ag
 
 function missing() {
   const found = S.detection;
-  return [[!agentTool().path, agentName()], [!found.cargo.path, "Rust"], [!found.evaluator, T("the evaluator", "评估方")]].filter(([absent]) => absent).map(([, name]) => name);
+  return [[!agentTool().path, agentName()], [S.environment?.local_build && !found.cargo.path, "Rust"], [S.environment?.local_evaluator && !found.evaluator, T("the evaluator", "评估方")]].filter(([absent]) => absent).map(([, name]) => name);
 }
 
 function jobProgress(details = true) {
@@ -315,12 +315,14 @@ function jobProgress(details = true) {
 }
 
 function setupPage() {
-  const head = title(T("Setup", "环境"), T("VeriPort installs what it needs and tells you about the rest.", "需要的东西由 VeriPort 来装，装不了的会告诉你怎么办。"));
+  const head = [title(T("Setup", "环境"), T("Choose where to edit, run and evaluate this project.", "选择当前项目的调度、运行和独立验收环境。")), environmentControls(true)];
+  if (!S.environment || S.environment.route.scheduler) return head;
+  const localBuild = S.environment.local_build;
   const found = S.detection;
   if (!found) return [head, h("div.card.big", h("div.muted", T("Checking what is installed on this computer…", "正在检查这台电脑上装了什么…")))];
   const absent = missing();
   const tooOld = withPi() && found.piTooOld;
-  const blocked = !found.linker || !found.curl || !found.git.path;
+  const blocked = (localBuild && !found.linker) || !found.curl || !found.git.path;
   let top;
   if (S.job?.running) {
     top = h("div.card.big", jobProgress());
@@ -341,12 +343,12 @@ function setupPage() {
   }
   const manual = blocked && h("div.card.big",
     h("div.row", mark(null), h("div.grow",
-      h("h2", T("One step for you: install the build tools", "有一步要你来：安装编译工具")),
-      h("div.muted", found.compilerCommand
+      h("h2", localBuild ? T("Install the build tools", "安装编译工具") : T("Check Git and curl", "检查 Git 和 curl")),
+      h("div.muted", !localBuild ? T("Install Git and curl here. The worker supplies the compiler.", "请在这里安装 Git 和 curl。编译器由执行机提供。") : found.compilerCommand
         ? T("They need the administrator password, so run this yourself in a terminal. Then check again.", "这一步要管理员密码，所以请你自己在终端里运行下面这行，装好后点“重新检查”。")
         : T("Install a C compiler, curl and git with the system's package manager, then check again.", "请用系统的包管理器安装 C 编译器、curl 和 git，再点“重新检查”。"))),
       pill(S.detecting ? T("Checking…", "检查中…") : T("Check again", "重新检查"), () => act("detect"))),
-    found.compilerCommand && h("div.command", h("code", found.compilerCommand), pill(T("Copy", "复制"), () => copy(found.compilerCommand))));
+    localBuild && found.compilerCommand && h("div.command", h("code", found.compilerCommand), pill(T("Copy", "复制"), () => copy(found.compilerCommand))));
   const item = (ok, name, what, ...detail) => h("div.line", mark(ok), h("div.what", h("div.strong", name), h("div.muted", what)), h("div.grow", ...detail));
   const tool = ({ path, version }) => (path ? [h("div.mono.cut", path), h("div.muted.cut", version)] : [h("span.muted", T("not installed", "没有安装"))]);
   return [head, manual, top,
@@ -362,11 +364,11 @@ function setupPage() {
           ? (agent === "pi" ? T("the default agent; choose it on New task", "默认的 Agent，在“新建任务”里选") : T("the alternative agent; choose it on New task", "备选的 Agent，在“新建任务”里选"))
           : T("does the porting work", "移植工作由它来做"), ...detail);
       }),
-      item(!!found.cargo.path, "Rust", T("builds the port", "构建写出来的实现"), ...tool(found.cargo)),
-      item(!!found.linker && !!found.curl, T("Build tools", "编译工具"), T("Rust and the reference software need them", "Rust 和参考软件都要用"),
+      localBuild && item(!!found.cargo.path, "Rust", T("builds the port", "构建写出来的实现"), ...tool(found.cargo)),
+      localBuild && item(!!found.linker && !!found.curl, T("Build tools", "编译工具"), T("Rust and the reference software need them", "Rust 和参考软件都要用"),
         h("span.muted", !found.linker || !found.curl ? T(`missing: ${[!found.linker && "C compiler", !found.curl && "curl"].filter(Boolean).join(", ")}`, `缺少：${[!found.linker && "C 编译器", !found.curl && "curl"].filter(Boolean).join("、")}`) : T("installed", "已安装"))),
       item(!!found.git.path, "Git", T("keeps the versions of a project, so you can go back", "保存项目的各个版本，可以退回"), ...(found.git.path ? tool(found.git) : [h("span.muted", T(`not installed; ${found.gitInstall}`, `没有安装；${found.gitInstall}`))])),
-      item(found.evaluator ? true : null, T("Evaluator", "评估方"), T("checks the results independently and signs them", "独立核对结果并签名"),
+      S.environment.local_evaluator && item(found.evaluator ? true : null, T("Evaluator", "评估方"), T("checks the results independently and signs them", "独立核对结果并签名"),
         found.evaluator ? h("div.mono.cut", found.evaluator) : h("span.muted", T(`will be a folder on this computer: ${found.evaluatorHome}`, `会放在本机的一个目录里：${found.evaluatorHome}`))),
       !found.complete && item(false, "VeriPort", T("its own files", "自己的文件"),
         h("span.note.red", T("the plugin files are missing next to the program: unpack VeriPort again and keep its files together", "程序旁边缺少插件文件：请重新解压 VeriPort，不要把里面的文件拆开")))),
@@ -589,7 +591,7 @@ function startCard() {
       h("div.muted", T("Continues the task below. The new supervisor gets a handoff: how far it got, what was learned, what is still open. Change the request as you like.", "接着之前的任务做。新的监督者会收到一份交接：上一轮做到哪里、学到了什么、还有什么没解决。任务可以随意改。"))),
       pill(T("Start from scratch instead", "不接了，从头开始"), () => set({ after: null }))),
     requestInput(),
-    field(T("Directory", "工作目录"), h("div.row", h("span.mono.cut", S.workdirShort), pill(T("Choose…", "选择…"), () => openFolders(S.workdir))),
+    field(T("Directory", "工作目录"), h("div.row", h("span.mono.cut", S.workdirShort), !S.server && pill(T("Choose…", "选择…"), () => openFolders(S.workdir))),
       S.workdirSlow && h("div.note.amber", T("This is on the Windows disk, which is several times slower from WSL. A directory under ~ is better.", "这个目录在 Windows 磁盘上，从 WSL 里读写会慢好几倍。放在 ~ 下面更好。"))),
     field(T("Models", "模型"), h("div.row", modelsLine(S.models), pill(T("Change", "更改"), () => go("models")))),
     field("Agent", segments([["pi", "pi"], ["claude", "Claude Code"]], S.config.agent, (agent) => act("agent", { agent })),
@@ -681,7 +683,8 @@ function runsCard() {
 }
 
 function runPage() {
-  const head = title(T("Run", "运行"), T("Say in one sentence what to port. VeriPort's agents do the rest and you watch.", "用一句话说清楚要移植什么，剩下的由各个角色去做，你来监督。"));
+  const head = [title(T("Run", "运行"), S.server ? T("This page controls the project on the scheduling server.", "这里管理调度服务器上的项目。") : T("Build the selected project or start an agent.", "编译当前项目或启动 Agent。")), environmentControls(false)];
+  if (!S.environment || S.environment.route.scheduler) return head;
   const removed = ui.removed?.workdir === S.workdir && h("div.card", h("div.row", mark(true), h("div.grow", ui.removed.said), pill(T("Close", "关闭"), () => set({ removed: null }))));
   if (!S.runs.length) return [head, removed, startCard()];
   return S.runs.some((run) => run.running) ? [head, removed, runsCard(), startCard()] : [head, startCard(), removed, runsCard()];
@@ -999,8 +1002,9 @@ function attach() {
 // ───────────── decisions ─────────────
 
 function pick(id, choice) {
-  const other = ui.pick?.id !== id;
-  set({ pick: { id, choice }, outcome: null, ...(other ? { answer: "", note: "" } : {}) });
+  const revision = S.desk.items.find((item) => item.id === id)?.revision;
+  const other = ui.pick?.id !== id || ui.pick.revision !== revision;
+  set({ pick: { id, choice, revision }, outcome: null, ...(other ? { answer: "", note: "" } : {}) });
 }
 
 const named = () => { const name = (ui.name || "").trim(); return name && name !== "auto"; };
@@ -1056,7 +1060,7 @@ function inquiry(item) {
 }
 
 function itemCard(item) {
-  const mine = ui.pick?.id === item.id ? ui.pick : null;
+  const mine = ui.pick?.id === item.id && ui.pick.revision === item.revision ? ui.pick : null;
   const option = (key, label, means) => h("button.choice", { class: mine?.choice === key ? "on" : "", "aria-pressed": String(mine?.choice === key), onclick: () => pick(item.id, key) }, h("span.radio"), h("span.strong", label), h("span.grow.gray", means));
   const options = item.choices.map((choice) => option(choice.key, choice.label, choice.means));
   if (item.open) options.push(option("", options.length ? T("Something else", "都不选，自己写") : T("Write your decision", "写下你的决定"), ""));
@@ -1067,7 +1071,7 @@ function itemCard(item) {
     mine && h("div.col.close",
       !mine.choice && textInput("answer", T("Write what you decide", "写下你的决定")),
       textInput("note", T("Reason (optional)", "理由（可以不写）")),
-      h("div.row", primary(T("Record", "记录"), () => settle("decide", { id: item.id, decision: mine.choice || ui.answer, note: ui.note }), named() && answered), pill(T("Cancel", "取消"), () => set({ pick: null })),
+      h("div.row", primary(T("Record", "记录"), () => settle("decide", { id: item.id, revision: mine.revision, decision: mine.choice || ui.answer, note: ui.note }), named() && answered), pill(T("Cancel", "取消"), () => set({ pick: null })),
         !named() ? h("span.note.amber", T("Write your name above first.", "先在上面写上你的名字。")) : !answered && h("span.note.amber", T("Write what you decide first.", "先写下你的决定。")))));
 }
 
@@ -1429,7 +1433,7 @@ function historyPage() {
 
 /** Which project these pages are about, and the others in the directory to switch to. */
 function projectBar() {
-  if (!["decide", "documents", "overview", "timeline", "history"].includes(ui.tab) || !S.projects.length) return null;
+  if (S.server || !["setup", "run", "decide", "documents", "overview", "timeline", "history"].includes(ui.tab) || !S.projects.length) return null;
   const dot = (one) => one.running && h("i.dot.busy");
   return h("div.row.small.wrap.projects", h("span.muted", T("Project", "项目")),
     S.projects.length > 1
@@ -1442,7 +1446,7 @@ const PAGES = { setup: setupPage, models: modelsPage, run: runPage, terminal: te
 
 function sidebar() {
   const found = S.detection;
-  const ready = found && !missing().length && !(withPi() && found.piTooOld) && found.linker && found.curl && found.git.path && found.complete;
+  const ready = S.environment && (S.environment.route.scheduler || (found && !missing().length && !(withPi() && found.piTooOld) && (!S.environment.local_build || found.linker) && found.curl && found.git.path && found.complete));
   const todo = (ok) => (ok == null ? null : ok ? h("b.green", "✓") : h("i.dot"));
   const count = (number, color) => number > 0 && h("b", { class: color }, number);
   const nav = (tab, name, hint) => h("button.nav", { class: ui.tab === tab ? "on" : "", "aria-current": ui.tab === tab ? "page" : null, title: name, onclick: () => go(tab) }, pixels(ICONS[tab], (cell) => (cell === "o" ? "currentColor" : null), 18), h("span", name), hint);
@@ -1474,7 +1478,7 @@ function render() {
     document.title = (S.desk.waiting ? `(${S.desk.waiting}) ` : "") + "VeriPort";
     const fixed = ["terminal", "decide", "documents"].includes(ui.tab);
     const next = h("div", { id: "app" }, h("div.shell", sidebar(), h("main", { class: fixed ? "fixed" : "", "data-key": ui.tab },
-      ui.offline && h("div.offline", T("VeriPort has stopped. Start veriport web again in the terminal and open the new link.", "VeriPort 已经停了。在终端里重新运行 veriport web，再打开新的链接。")),
+      ui.offline && h("div.offline", S.server ? T("Connection lost. Reconnect from the desktop and check the job ID.", "连接中断，请从桌面重新连接并核对原任务编号。") : T("VeriPort has stopped. Start veriport web again in the terminal and open the new link.", "VeriPort 已经停了。在终端里重新运行 veriport web，再打开新的链接。")),
       h("div.page", { class: ["overview", "timeline", "history"].includes(ui.tab) ? "tight" : "" }, projectBar(), PAGES[ui.tab]()))),
       ui.folders && folderDialog(), ui.toast && h("div.toast", { role: "alert", onclick: () => set({ toast: "" }) }, ui.toast));
     patch(document.getElementById("app"), next);
@@ -1490,8 +1494,8 @@ function gate() {
   viewer = null;
   document.getElementById("app").replaceChildren(h("div.gate", h("div.card.big",
     h("h1", "VeriPort"),
-    h("div", "这个链接已经用过，或者 VeriPort 重新启动过。请回到运行 veriport web 的终端，按回车得到一个新链接。"),
-    h("div.gray", "This link was already used, or VeriPort was restarted. Go back to the terminal where veriport web is running and press Enter for a new link."))));
+    h("div", "链接已用过或已失效。请从桌面重新连接，或在运行 veriport web 的终端按回车获取新链接。"),
+    h("div.gray", "This link has expired or was used. Reconnect from the desktop or press Enter in the veriport web terminal."))));
 }
 
 const CODE = /^[0-9a-f]{32}$/;

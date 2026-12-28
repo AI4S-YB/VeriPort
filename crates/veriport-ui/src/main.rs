@@ -22,6 +22,7 @@ mod models;
 mod overview;
 mod retro;
 mod run;
+mod routing;
 mod screen;
 mod setup;
 mod sidebar;
@@ -84,6 +85,7 @@ struct Dashboard {
     workdir: PathBuf,
     /// 正在查看的项目。工作目录本身不是项目时，取它下面最近有动静的那个。
     dir: PathBuf,
+    routing: routing::Routing,
     config: launch::Config,
     detection: Option<Detection>,
     detecting: bool,
@@ -196,8 +198,10 @@ impl Dashboard {
             InputEvent::Edited => cx.notify(),
         })
         .detach();
+        let dir=dir.unwrap_or_else(||workdir.clone());
         let mut this = Self {
-            dir: dir.unwrap_or_else(|| workdir.clone()),
+            routing:routing::Routing::new(dir.clone(),cx),
+            dir,
             provider: config.model.split_once('/').map(|(provider, _)| provider.to_string()).unwrap_or_default(),
             config,
             detection: None,
@@ -255,6 +259,7 @@ impl Dashboard {
             cx.background_executor().timer(REFRESH).await;
             let alive = this.update(cx, |this, cx| {
                 this.refresh(false);
+                this.sync_route(cx);
                 this.read_history(false, cx);
                 this.read_documents(cx);
                 cx.notify();
@@ -788,6 +793,7 @@ impl Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.dir!=self.routing.dir {self.sync_route(cx);}
         // 终端、“决定”和“文档”页自己滚动，占满窗口剩下的高度；其他页整页滚动。每页各记各的滚动位置。
         let terminal = matches!(self.tab, Tab::Terminal | Tab::Decide | Tab::Documents);
         let content = div().w_full().max_w(px(1040.)).px(px(30.)).pt(px(34.)).pb(px(30.)).flex().flex_col().map(|this| if terminal { this.h_full() } else { this.flex_none() });

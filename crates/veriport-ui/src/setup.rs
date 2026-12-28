@@ -58,13 +58,16 @@ impl Dashboard {
     /// 缺的一次装齐。
     fn install_missing(&mut self, cx: &mut Context<Self>) {
         let Some(detection) = self.detection.clone() else { return };
+        if self.routing.hosted() || self.routing.view.is_err(){return}
+        let local_build=self.routing.local_build();
+        let local_evaluator=self.routing.local_evaluator();
         let source = self.source;
         let with_pi = self.config.agent == "pi";
         self.start_job(cx, move |job| {
-            if !cfg!(windows) && detection.evaluator.is_none() {
+            if local_evaluator && !cfg!(windows) && detection.evaluator.is_none() {
                 setup::setup_local_evaluator(&setup::default_evaluator_home())?;
             }
-            if !cfg!(windows) && (!detection.linker || detection.git.path.is_none()) {
+            if !cfg!(windows) && ((local_build && !detection.linker) || detection.git.path.is_none()) {
                 // 系统自己的安装窗口，由用户在里面确认；不等它装完。
                 if let Err(error) = setup::request_command_line_tools() {
                     job.say(format!("  {error:#}"));
@@ -76,7 +79,7 @@ impl Dashboard {
             if !with_pi && detection.claude.path.is_none() {
                 setup::install_claude(&setup::claude_sources(), source, job)?;
             }
-            if detection.cargo.path.is_none() {
+            if local_build && detection.cargo.path.is_none() {
                 setup::install_rust(&setup::rust_sources(), job)?;
             }
             Ok(())
@@ -116,10 +119,10 @@ impl Dashboard {
         let mut missing = Vec::new();
         for (absent, name) in [
             (detection.agent(&self.config.agent).path.is_none(), launch::agent_label(&self.config.agent)),
-            (detection.cargo.path.is_none(), "Rust"),
-            (!cfg!(windows) && !detection.linker, t!("build tools", "编译工具")),
+            (self.routing.local_build() && detection.cargo.path.is_none(), "Rust"),
+            (self.routing.local_build() && !cfg!(windows) && !detection.linker, t!("build tools", "编译工具")),
             (detection.git.path.is_none(), "Git"),
-            (!cfg!(windows) && detection.evaluator.is_none(), t!("the evaluator", "评估方")),
+            (self.routing.local_evaluator() && !cfg!(windows) && detection.evaluator.is_none(), t!("the evaluator", "评估方")),
         ] {
             if absent {
                 missing.push(name);
@@ -138,7 +141,7 @@ impl Dashboard {
                     .items_center()
                     .gap_4()
                     .child(cast::avatar("main", 36.))
-                    .child(div().flex_1().min_w_0().child(heading(if cfg!(windows) { tf!("{} and Rust detected", "已检测到 {} 和 Rust", launch::agent_label(&self.config.agent)) } else { t!("This computer is ready", "这台电脑已经准备好了").to_string() })).child(muted(t!("Next, connect a model.", "接下来接上模型。"))))
+                    .child(div().flex_1().min_w_0().child(heading(if !self.routing.local_build(){t!("Local tools ready","本机工具已就绪").into()}else if cfg!(windows) { tf!("{} and Rust detected", "已检测到 {} 和 Rust", launch::agent_label(&self.config.agent)) } else { t!("This computer is ready", "这台电脑已经准备好了").to_string() })).child(muted(t!("Next, connect a model.", "接下来接上模型。"))))
                     .child(primary("setup-next", t!("Next: models", "下一步：模型"), true).on_click(cx.listener(|this, _, _, cx| this.go(Tab::Models, cx)))),
             );
         }
@@ -178,6 +181,8 @@ impl Dashboard {
 
     pub fn setup_page(&self, cx: &mut Context<Self>) -> Div {
         let page = div().flex().flex_col().gap_5().child(title(t!("Setup", "环境"), if cfg!(windows) { t!("Install Git for Windows for the plugin hooks. WSL is optional.", "插件钩子需要 Git for Windows 提供的 Git Bash。WSL 可选。") } else { t!("VeriPort installs what it needs. You do not have to open a terminal.", "需要的东西由 VeriPort 来装，不用打开终端。") }));
+        let page=page.child(self.route_card(true,cx));
+        if self.routing.hosted() || self.routing.view.is_err(){return page}
         let Some(detection) = self.detection.clone() else {
             return page.child(card().p_5().child(muted(t!("Checking what is installed on this computer…", "正在检查这台电脑上装了什么…"))));
         };
@@ -237,10 +242,10 @@ impl Dashboard {
         let mut list = panel()
             .child(item(true, first.0, first.1, first.2, first.3))
             .child(item(false, second.0, second.1, second.2, second.3))
-            .child(item(false, rust_ok, "Rust", t!("builds the port", "构建写出来的实现"), rust))
-            .child(item(false, Some(detection.linker), t!("Build tools", "编译工具"), t!("Rust and the reference software need them", "Rust 和参考软件都要用"), linker))
+            .when(self.routing.local_build(),|list|list.child(item(false, rust_ok, "Rust", t!("builds the port", "构建写出来的实现"), rust))
+            .child(item(false, Some(detection.linker), t!("Build tools", "编译工具"), t!("Rust and the reference software need them", "Rust 和参考软件都要用"), linker)))
             .child(item(false, git_ok, "Git", t!("keeps the versions of a project, so you can go back", "保存项目的各个版本，可以退回"), git))
-            .child(item(false, evaluator_ok, t!("Evaluator", "评估方"), t!("checks the results independently and signs them", "独立核对结果并签名"), evaluator));
+            .when(self.routing.local_evaluator(), |list|list.child(item(false, evaluator_ok, t!("Evaluator", "评估方"), t!("checks the results independently and signs them", "独立核对结果并签名"), evaluator)));
         // 这两项随 VeriPort 一起安装，正常情况下不用显示。
         if detection.veriport.path.is_none() || detection.plugin.is_none() {
             list = list.child(item(

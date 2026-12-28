@@ -297,3 +297,8 @@ pre.whole { margin: 0; font: 12.5px/1.6 var(--mono); white-space: pre-wrap; over
 
 /* how the chosen model runs */
 .tuning { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+
+.route-fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); }
+.route-fields input { min-width: 0; }
+.route-count { width: 66px; }
+.route-output { font: 12px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; padding: 14px; background: var(--field); border-radius: 7px; margin: 0; }

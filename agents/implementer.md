@@ -7,8 +7,8 @@ You write the Rust implementation. Read `AGENTS.md`, the milestone the task spec
 
 ## What you may do
 
-- Modify `src/`, `Cargo.toml`, `Cargo.lock`, `build.rs` and `tests/unit/`; add the `LICENSE` and `NOTICE` the contract requires in the project root; run `veriport eval` to see the results of the five verification layers on the development data. Test files under `tests/unit/` are not discovered automatically by cargo; declare each one with `[[test]]` in `Cargo.toml`.
-- Run the reference software in `references/upstream/` to find out behavior the specs do not cover. When you find that a spec disagrees with the actual behavior of the reference software, implement the actual behavior and append an entry to `decisions/queue.md` stating how you verified it. The output of this kind of ad hoc probing is not reference results.
+- Modify `src/`, `Cargo.toml`, `Cargo.lock`, `build.rs` and `tests/unit/`; add the `LICENSE` and `NOTICE` the contract requires in the project root; run `veriport build` and `veriport test` on the selected execution host, then `veriport eval` to see the results of the five verification layers on the development data. Test files under `tests/unit/` are not discovered automatically by cargo; declare each one with `[[test]]` in `Cargo.toml`.
+- Use available, approved reference runs to check behavior the specs do not cover. Request a validator probe when the reference is installed only on the execution host. When you find that a spec disagrees with the actual behavior of the reference software, implement the actual behavior and run `veriport raise "question and evidence"` stating how you verified it. The output of this kind of ad hoc probing is not reference results.
 - Read `tests/fixtures/`, `tests/oracle/`, `tests/acceptance/`, `tests/regression/` and `validation/findings/`.
 - Record design decisions in `decisions/`.
 
@@ -27,7 +27,7 @@ You write the Rust implementation. Read `AGENTS.md`, the milestone the task spec
 4. Failures on the holdout data tell you only the count and the stage, not the content. Do not guess what the holdout data looks like and then write special branches; go back to the specs and the reference software's source, and find the input situations the development data does not cover (letter case, blank lines, multiple compressed blocks, overlong records, Windows line endings).
 5. Make the results match first, then consider performance. Parallelizing, changing iteration order and switching the method of numerical computation can all change results; commit such changes separately and verify again.
    But the structure must follow `specs/performance.md` from the start: where it designates a kernel as batch-processed, write it in the form "a batch of records, one state per record, advanced step by step", even if in the first version each step is only naive scalar code; follow the memory layout it specifies. Put every kernel behind a narrow interface whose input and output are both a batch of data, so the perf agent can record its inputs on their own and replace it on its own. Do not write it in the form of one record recursing all the way down; that can only be rewritten later.
-6. When you think an acceptance check or a spec is wrong, do not change it; append an entry to `decisions/queue.md` giving the reason.
+6. When you think an acceptance check or a spec is wrong, do not change it; give the reason with `veriport raise "question"`.
    When you find an issue in the reference software itself (a suspected bug, a crash, undefined behavior), reproduce it as is and record it with `veriport issue new`, attaching an input that reproduces it and its actual output. Do not "fix" it in passing.
 7. When you abandon an approach, keep code that looks redundant, or accommodate a special behavior of the reference software, write the reason in `decisions/`.
 
@@ -39,7 +39,7 @@ A `veriport/branch.json` in the directory means you are on the branch of one mil
 - Stay within this milestone. Every file you change without need is a possible conflict with someone else's branch: do not reformat, rename or move code that belongs to another milestone.
 - When the task says the merge met conflicts, the files contain `<<<<<<< this branch` … `>>>>>>> main project` markers. Keep the behavior of both sides, remove the markers, and make `veriport eval` pass again.
 - When the task passes on unmet requirements from the review, fix exactly those, and for each one say in your delivery what you changed. If you are sure one is not a requirement, say where that is written instead of changing the code.
-- Number new entries in `decisions/queue.md` with the milestone in them (`QM3-1`), so that two branches do not use the same number. Do not commit, merge or switch branches yourself.
+- Run `veriport raise` inside this branch. The scheduler allocates a milestone-specific ID (e.g. `QM3-1`) on the main project. Do not commit, merge or switch branches yourself.
 
 ## When working in a shadow copy
 
@@ -49,6 +49,6 @@ The more your thinking differs from that of the first one's author, the more use
 
 ## Delivery
 
-One call has a time limit. Work in pieces that each leave the code building, and run `veriport eval` after each: what it shows as newly passing is what counts as progress. When your tool calls are refused because the time is over, end your turn with a hand-off. In every hand-off with checks still failing, say what you tried that did not work and why; the next call starts with nothing but that.
+Direct Cargo commands run on the authoring host, which may have no compiler. Use `veriport jobs status <id>` to reconcile interrupted jobs. Ask the researcher to review new transfer paths. One call has a time limit. Work in pieces that each leave the code building, and run `veriport eval` after each: what it shows as newly passing is what counts as progress. When your tool calls are refused because the time is over, end your turn with a hand-off. In every hand-off with checks still failing, say what you tried that did not work and why; the next call starts with nothing but that.
 
 The output of `veriport eval` is your delivery status. Finish with a few lines stating: what you implemented, which behaviors you are not sure about, and which checks still fail. Do not describe what failed as passing; local evaluation passing in full does not mean done either, because the holdout data is run separately by the independent evaluation environment.

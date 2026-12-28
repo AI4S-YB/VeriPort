@@ -527,7 +527,7 @@ impl Session<'_> {
                 command
             }
             CounterSource::None => {
-                let mut command = Command::new("sh");
+                let mut command = crate::shell_command();
                 command.args(["-c", &script]);
                 command
             }
@@ -696,7 +696,7 @@ pub(crate) fn run_here(options: Options) -> Result<Record> {
     let candidate = attest::candidate_hash(&root, &checks.candidate.sources)?;
     let inputs = fingerprint(&project)?;
     if !checks.candidate.build.is_empty() {
-        let status = Command::new("sh")
+        let status = crate::shell_command()
             .args(["-c", &checks.candidate.build])
             .current_dir(&root)
             .stdin(Stdio::null())

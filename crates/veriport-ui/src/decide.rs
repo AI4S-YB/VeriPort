@@ -17,6 +17,7 @@ use crate::*;
 #[derive(Clone, PartialEq, Eq)]
 struct Pick {
     id: String,
+    revision: String,
     /// 选中的选项；空表示自己写。
     choice: String,
 }
@@ -128,7 +129,7 @@ impl Dashboard {
         let decision = if pick.choice.is_empty() { self.desk.answer.read(cx).text().trim().to_string() } else { pick.choice };
         let note = self.desk.note.read(cx).text().trim().to_string();
         let done = Project::discover(&self.dir)
-            .and_then(|project| core::record(&project, "terminal", &pick.id, &decision, &name, &note))
+            .and_then(|project| core::record_reviewed(&project, "terminal", &pick.id, &decision, &name, &note, Some(&pick.revision)))
             .map(|(title, _)| tf!("Recorded your decision on {}: {title}", "已记下你对 {} 的决定：{title}", pick.id));
         self.finish(done, &name, cx);
     }
@@ -143,12 +144,13 @@ impl Dashboard {
 
     fn pick(&mut self, id: &str, choice: &str, cx: &mut Context<Self>) {
         // 换了一件事，上一件写的理由和答案不带过来。
-        if self.desk.pick.as_ref().is_none_or(|pick| pick.id != id) {
+        let Some(revision) = self.desk.items.iter().find(|item| item.id==id).map(Item::revision) else { return };
+        if self.desk.pick.as_ref().is_none_or(|pick| pick.id != id || pick.revision != revision) {
             for input in [&self.desk.answer, &self.desk.note] {
                 input.update(cx, |input, cx| input.set_text("", cx));
             }
         }
-        self.desk.pick = Some(Pick { id: id.to_string(), choice: choice.to_string() });
+        self.desk.pick = Some(Pick { id: id.to_string(), revision, choice: choice.to_string() });
         self.desk.outcome = None;
         cx.notify();
     }

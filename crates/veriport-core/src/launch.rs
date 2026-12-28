@@ -928,6 +928,7 @@ fn slug(text: &str) -> String {
 
 /// 启动一次运行。进程脱离调用者：界面或命令行退出后它继续运行。
 pub fn start(workdir: &Path, config: &Config, detection: &Detection) -> Result<Run> {
+    let _lease=crate::hosted::server_lease()?;
     crate::environment::require_scheduler(workdir)?;
     if !config.after.is_empty() {
         if let Some(root) = crate::owners::projects_of_runs(workdir).get(&config.after) {
@@ -951,6 +952,7 @@ fn agent_home(workdir: &Path, config: &Config) -> PathBuf {
 
 /// 继续指定会话。锁只覆盖复查和启动，之后以新运行的进程状态为准。
 pub fn resume(workdir: &Path, previous: &Run, detection: &Detection) -> Result<Run> {
+    let _lease=crate::hosted::server_lease()?;
     crate::environment::require_scheduler(workdir)?;
     if let Some(root) = previous.project() {
         crate::environment::require_scheduler(&root)?;
@@ -1008,14 +1010,13 @@ fn resume_pi(workdir: &Path, previous: &Run, detection: &Detection) -> Result<Ru
     let lock = fs::File::options().create(true).truncate(false).read(true).write(true).open(workdir.join(RUNS_DIR).join("resume.lock"))?;
     lock.try_lock().context(t!("Another window is resuming a task. Try again shortly.", "其他窗口正在恢复任务，请稍后重试。"))?;
     // 最新的在前：同一条会话已经有更新的运行时，从那一次接着做。
-    for run in list(workdir).into_iter().filter(|run| run.pi_session().as_deref() == Some(id.as_str())) {
+    if let Some(run) = list(workdir).into_iter().find(|run| run.pi_session().as_deref() == Some(id.as_str())) {
         if run.state() == State::Running {
             bail!("{}", t!("This task is already running.", "这个任务已在运行。"));
         }
         if run.id != previous.id {
             bail!("{}", t!("A newer run exists. Open the latest task.", "任务已有更新，请打开最新记录。"));
         }
-        break;
     }
     launch(&previous.workdir, config, detection, Some(&id))
 }

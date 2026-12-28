@@ -146,13 +146,21 @@ pub fn run(dir: &Path, cmd: &Env) -> Result<ExitCode> {
             )?)?
         }
         Env::Preview(what) => {
-            let project = Project::discover(dir)?;
+            let project = if what.scope == "hosted" {
+                Project { root: root.clone() }
+            } else {
+                Project::discover(dir)?
+            };
             let review = inputs::preview(&project, what.scope(&project)?)?;
             ok = review.problems.is_empty();
             serde_json::to_value(review)?
         }
         Env::Authorize { what, review } => {
-            let project = Project::discover(dir)?;
+            let project = if what.scope == "hosted" {
+                Project { root: root.clone() }
+            } else {
+                Project::discover(dir)?
+            };
             let approved = inputs::authorize(&project, what.scope(&project)?, review)?;
             serde_json::json!({"destination":approved.host.ssh,"approved":approved.pending.len(),"role":approved.role})
         }

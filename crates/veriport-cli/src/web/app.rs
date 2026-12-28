@@ -109,6 +109,10 @@ pub fn given_path(text: &str, wsl: bool) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub fn server() -> bool {
+    std::env::var("VERIPORT_SERVICE").as_deref() == Ok("scheduler")
+}
+
 impl App {
     fn new(workdir: PathBuf) -> Self {
         let saved = launch::load_connection();
@@ -120,7 +124,7 @@ impl App {
             config.model.clear();
         }
         Self {
-            dir: launch::projects(&workdir).into_iter().next().unwrap_or_else(|| workdir.clone()),
+            dir: if server() {workdir.clone()} else {launch::projects(&workdir).into_iter().next().unwrap_or_else(|| workdir.clone())},
             workdir,
             first_time,
             config,
@@ -174,7 +178,9 @@ impl App {
         self.runs = all.into_iter().take(RUNS_SHOWN).map(|run| (run.state(), run.progress(), run)).map(|(state, progress, run)| (run, state, progress)).collect();
         self.projects = owners::projects_of_runs(&self.workdir);
         self.choices = owners::choices(&self.workdir);
-        if Project::discover(&self.dir).is_err() {
+        if server() {
+            self.choices.retain(|path|path==&self.workdir);
+        } else if Project::discover(&self.dir).is_err() {
             // 还没有项目可看时，留意运行有没有把项目建出来。
             if let Some(dir) = launch::projects(&self.workdir).into_iter().next() {
                 (self.dir, self.check) = (dir, None);
@@ -358,12 +364,16 @@ impl Shared {
             bail!("{}", t!("still checking this computer", "正在检查这台电脑"));
         };
         let source = setup::claude_sources().iter().map(|known| known.id).find(|id| *id == source);
-        let with_pi = self.app().config.agent == "pi";
+        let app=self.app();
+        let roles = veriport_core::panel::view(&app.dir)?;
+        anyhow::ensure!(roles.route.scheduler.is_none(),"install agent dependencies on the scheduling server");
+        let with_pi = app.config.agent == "pi";
+        drop(app);
         self.start_job(move |job| {
-            if found.evaluator.is_none() {
+            if roles.local_evaluator && found.evaluator.is_none() {
                 setup::setup_local_evaluator(&setup::default_evaluator_home())?;
             }
-            if (!found.linker || found.git.path.is_none()) && cfg!(target_os = "macos") {
+            if ((roles.local_build && !found.linker) || found.git.path.is_none()) && cfg!(target_os = "macos") {
                 if let Err(error) = setup::request_command_line_tools() {
                     job.say(format!("  {error:#}"));
                 }
@@ -374,7 +384,7 @@ impl Shared {
             if !with_pi && found.claude.path.is_none() {
                 setup::install_claude(&setup::claude_sources(), source, job)?;
             }
-            if found.cargo.path.is_none() {
+            if roles.local_build && found.cargo.path.is_none() {
                 setup::install_rust(&setup::rust_sources(), job)?;
             }
             Ok(())
@@ -639,10 +649,10 @@ impl Shared {
         Ok(tf!("Build cache deleted, {} freed", "已清掉构建缓存，腾出 {}", tidy::size_text(freed)))
     }
 
-    pub fn record(&self, shown: &str, id: &str, decision: &str, by: &str, note: &str) -> Result<String> {
+    pub fn record(&self, shown: &str, id: &str, decision: &str, by: &str, note: &str, revision: &str) -> Result<String> {
         let mut app = self.app();
         let project = app.project_shown(shown)?;
-        let (title, _) = decide::record(&project, "terminal", id, decision.trim(), by.trim(), note.trim())?;
+        let (title, _) = decide::record_reviewed(&project, "terminal", id, decision.trim(), by.trim(), note.trim(), Some(revision))?;
         prefs::remember_researcher(by.trim());
         app.refresh(true);
         Ok(tf!("Recorded your decision on {id}: {title}", "已记下你对 {id} 的决定：{title}"))

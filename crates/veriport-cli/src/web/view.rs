@@ -23,6 +23,10 @@ const EVENTS: usize = 1000;
 
 pub fn state(app: &App) -> Value {
     let found = app.detection.as_ref();
+    let environment = veriport_core::panel::view(&app.dir);
+    let scheduled = if super::app::server() {
+        veriport_core::hosted::server_jobs().map(|jobs|jobs.iter().rev().take(12).map(veriport_core::panel::server_row).collect::<Vec<_>>())
+    } else { Ok(vec![]) };
     // 要做什么是在网页里现填的，由网页自己检查；这里只说其他还缺什么。
     let problems = found.map(|found| launch::Config { request: "-".to_string(), ..app.config.clone() }.problems(found));
     json!({
@@ -38,6 +42,11 @@ pub fn state(app: &App) -> Value {
         "workdirSlow": wsl() && app.workdir.starts_with("/mnt"),
         "dir": app.dir,
         "dirShort": short_path(&app.dir),
+        "environment": environment.as_ref().ok(),
+        "environmentError": environment.as_ref().err().map(|e|format!("{e:#}")),
+        "server": super::app::server(),
+        "scheduled": scheduled.as_ref().ok(),
+        "scheduleError": scheduled.as_ref().err().map(|e| format!("{e:#}")),
         "projects": app.choices.iter().map(|dir| json!({
             "dir": dir,
             "name": owners::name(dir),
@@ -272,6 +281,7 @@ fn item(item: &Item, asked: Option<&Inquiry>) -> Value {
             "pass": inquiry::pass_on(&item.id, &turn.question),
         })).collect::<Vec<_>>()).unwrap_or_default(),
         "id": item.id,
+        "revision": item.revision(),
         "kind": item.kind_label(),
         // 只有待裁决事项可以不按选项、自己写答案。
         "open": item.kind == veriport_core::rulings::Kind::Question,

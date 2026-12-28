@@ -452,6 +452,17 @@ fn commands_issued_from_the_working_directory_are_checked_against_the_project_be
         hook_event_name: None,
     });
     assert!(report.root.is_none() && !denied(report.decision));
+    for text in ["veriport hosted push", "veriport env configure hosted --scheduler example"] {
+        let report = inspect_hook(&HookInput {
+            cwd: empty.to_string_lossy().into_owned(),
+            tool_name: "Bash".into(),
+            tool_input: command(text),
+            agent_type: None,
+            agent_id: None,
+            hook_event_name: None,
+        });
+        assert!(report.root.is_none() && denied(report.decision));
+    }
 }
 
 /// 同一项检查在很多用例上没有通过，只算一件事；只差研究者裁决的单独列开。

@@ -26,7 +26,7 @@ and its result is signed; the holdout data exists only there.
 | `veriport/ledger.md` | Progress ledger, append-only | The main session |
 | `veriport/events.jsonl` | Event log, for looking back over the timeline | **May only be appended to by veriport commands and hooks** |
 | `specs/` | Specs of algorithms and formats; `specs/performance.md` is the performance design (which kernels process in batches, how memory is laid out, the direction for SIMD), and the implementation follows its structure from the first version on | The spec-writer |
-| `decisions/` | Design decision records; `queue.md` holds the pending decisions for the researcher; `reference/` holds issues in the reference software itself (`veriport issue new`); `advice/` holds advice for after reproduction (`veriport advice new`); `rulings.json` holds the researcher's decisions (only the researcher may run `veriport decide`) | All agents may append |
+| `decisions/` | Design decision records; `queue.md` holds the pending decisions for the researcher; `reference/` holds issues in the reference software itself (`veriport issue new`); `advice/` holds advice for after reproduction (`veriport advice new`); `rulings.json` holds the researcher's decisions (only the researcher may run `veriport decide`) | Submit questions with `veriport raise`. Leave rulings to the researcher. |
 | `references/` | Reference software source code, papers | The profiler |
 | `src/`, `Cargo.toml`, `tests/unit/` | The Rust implementation and its own tests | The implementer, the perf agent |
 | `vendor/veriport-trace/` | Stage counts library; the implementation must use it | Must not be modified |
@@ -57,13 +57,23 @@ and its result is signed; the holdout data exists only there.
 12. **The two implementations do not look at each other.** The cross-check relies on a second implementation written independently. An agent working in a shadow copy (a directory that has `veriport/shadow.json`) must not read the original project's `src/`, and the same holds the other way round.
 13. **A milestone is implemented on its own branch.** `veriport branch start <id>` creates a git worktree next to the project (a directory with `veriport/branch.json`). Only the implementation is merged from it; specs, acceptance checks and records are written in the project itself. The reviewer checks once whether the requirements are met, at most two rounds; `veriport branch merge` then merges only if the combined code passes every check of the milestones merged so far.
 
+## Execution environment
+
+Use the commands below inside the active project or branch. They honor the researcher's choice of build machine. Raw Cargo and shell commands run on the editing host. A Windows checkout may have no WSL or Rust installation. Keep paths relative and use approved reference resources with `{input}` and `{out}`. If an operation needs new path grants, hand the affected paths and scope to the researcher. If connectivity fails, check the existing job ID before retrying. Keep working on unrelated branches while waiting for a decision.
+
+Never change the environment, SSH targets, isolation, trust policy, snapshots or upload grants. Stop on an integrity error and ask the researcher to preview recovery. Never allocate question IDs by hand. The validator returns its manifest to the supervisor. The supervisor validates and seals that milestone only.
+
 ## Common commands
 
 ```
 veriport status          # summary of milestones, the five verification layers and findings
 veriport log             # event log: who did what and when
 veriport capture         # run the reference software (twice) and save its output as reference results
-veriport eval            # run the five verification layers in place: for the development loop, results are not signed
+veriport build           # build from declared sources on the selected execution host
+veriport test            # run the declared unit command there
+veriport eval            # unsigned development evaluation of the current scope
+veriport jobs status ID  # reconcile a remote job
+veriport raise "Question" --options "A. First B. Second"   # allocate the ID centrally
 veriport history         # snapshots the tool takes at each evaluation, passed milestone and approval; with an id, the files changed in it; --regressions: checks that used to pass and what changed since
 veriport submit          # submit to the independent evaluation environment: the holdout data runs there, results are signed
 veriport shadow <dir>    # set up a working copy for the shadow implementation; if it already exists, sync the additions to the acceptance evidence
@@ -75,6 +85,7 @@ veriport corpus import   # import these inputs and generate new probes (run by t
 veriport corpus export   # store this project's probe inputs and diverging inputs in the probe library
 veriport finding new     # create a new finding
 veriport prepare M1 --file tests/acceptance/cases/m1.yaml  # validator, repeat --file as needed
+veriport validate --milestone M1   # check the reference and relations first
 veriport seal --milestone M1   # supervisor, after the validator returns
 veriport check           # verify that the sealed content has not been altered
 veriport report          # generate validation/REPORT.md

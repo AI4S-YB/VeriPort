@@ -39,6 +39,12 @@ pub struct Item {
 }
 
 impl Item {
+    /// An opaque token for the exact item, available options and last ruling
+    /// shown when an editor was opened. It never serves as authorization.
+    pub fn revision(&self) -> String {
+        lock::hash_bytes(format!("{self:?}").as_bytes())
+    }
+
     pub fn kind_label(&self) -> &'static str {
         match self.kind {
             Kind::Worth => t!("Whether to rewrite", "值不值得重写"),
@@ -277,6 +283,10 @@ pub fn items(project: &Project) -> Result<Vec<Item>> {
 /// 记下研究者的决定，并写进时间线。返回事项的标题和记下的内容。
 /// 只由研究者自己操作的入口调用：终端里的 `veriport decide`（Agent 运行会被守卫拦下）和界面上的按钮。
 pub fn record(project: &Project, actor: &str, id: &str, decision: &str, by: &str, note: &str) -> Result<(String, Ruling)> {
+    record_reviewed(project, actor, id, decision, by, note, None)
+}
+
+pub fn record_reviewed(project: &Project, actor: &str, id: &str, decision: &str, by: &str, note: &str, revision: Option<&str>) -> Result<(String, Ruling)> {
     let title = match rulings::kind(id) {
         Some(Kind::Issue) => refissue::load_all(project)?.into_iter().find(|issue| issue.id == id).map(|issue| issue.title),
         Some(Kind::Advice) => advice::load_all(project)?.into_iter().find(|advice| advice.id == id).map(|advice| advice.title),
@@ -289,7 +299,7 @@ pub fn record(project: &Project, actor: &str, id: &str, decision: &str, by: &str
     let Some(title) = title else {
         bail!("{}", tf!("no issue, advice, finding or pending decision with id {id} (veriport issue list / advice list / finding list, decisions/queue.md); W can only be decided after the profiler has recorded the assessment of the value of rewriting", "没有编号为 {id} 的问题、建议、发现或待裁决事项（veriport issue list / advice list / finding list，decisions/queue.md）；W 要等画像记下重写价值的评估之后才能决定"));
     };
-    let ruling = rulings::decide(project, id, decision, by, note)?;
+    let ruling = rulings::decide_reviewed(project, id, decision, by, note, revision)?;
     events::record_as(
         project,
         actor,

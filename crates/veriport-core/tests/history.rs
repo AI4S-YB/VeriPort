@@ -135,7 +135,7 @@ fn private_bulky_and_temporary_files_stay_out() {
     write(&p, "veriport/.actor", "x");
     write(&p, "notes/evaluator.key", "x");
     write(&p, "evaluator/holdout/h1/in.txt", "secret\n");
-    write(&p, "veriport/evaluator.yaml", &format!("public_keys: []\nremote: \"{}\"\n", p.path("evaluator").display()));
+    write(&p, "veriport/evaluator.yaml", &format!("public_keys: []\nremote: {}\n", serde_json::to_string(&p.path("evaluator")).unwrap()));
     fs::File::create(p.path("tests/fixtures/big.bin")).unwrap().set_len(history::LARGE + 1).unwrap();
     // 实现文件即使被忽略了也要存：代码指纹算了它。
     write(&p, "src/gen.tmp", "x");

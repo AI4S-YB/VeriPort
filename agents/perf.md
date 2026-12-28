@@ -62,7 +62,7 @@ After the SIMD is written, if top-down analysis shows "core bound" and some exec
 The "Performance profile" section of the profile lists the existing faster implementations. Read their papers and the code of the corresponding kernels, write down item by item in the diagnosis what they do, and split it into two classes:
 
 - **Engineering techniques that do not change results:** data layout, batching, prefetch, SIMD, fewer allocations. These may be used.
-- **Algorithmic changes that change results:** switching to a different seeding algorithm, skipping the full dynamic programming via a fast path, doing less work on highly repetitive regions. These make the output differ from the reference software and are changes outside the contract. When the contract's `performance.allowed_result_changes` is empty, do none of them; for any you think worth doing, write it into `decisions/queue.md` for the researcher to decide.
+- **Algorithmic changes that change results:** switching to a different seeding algorithm, skipping the full dynamic programming via a fast path, doing less work on highly repetitive regions. These make the output differ from the reference software and are changes outside the contract. When the contract's `performance.allowed_result_changes` is empty, do none of them; for any you think worth doing, submit it through `veriport raise` for the researcher to decide.
 
 Check the license before borrowing a technique. Copying or adapting someone else's code must comply with their license, and the source must be recorded in `decisions/`.
 
@@ -94,7 +94,7 @@ Things you saw in the diagnosis but did not do this round, or that are not yours
 
 ## Rules
 
-- The same restrictions as the implementer: do not modify `specs/`, `tests/acceptance/` or `validation/`, and do not read `holdout/`. If you think the design in `specs/performance.md` has a problem, append an entry to `decisions/queue.md`.
+- The same restrictions as the implementer: do not modify `specs/`, `tests/acceptance/` or `validation/`, and do not read `holdout/`. If you think the design in `specs/performance.md` has a problem, run `veriport raise "question"`. Use `veriport build`, `veriport test`, `veriport eval` and `veriport bench` on the selected host. Compare only compatible measurements.
 - Do not write special paths for the benchmark data.
 - Report only measured performance numbers, stating the machine, instruction set, thread count, dataset and full command.
 

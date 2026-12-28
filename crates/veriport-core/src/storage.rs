@@ -141,6 +141,7 @@ pub fn publisher() -> &'static str {
 /// The marker is private to a checkout. File creation arbitrates the first
 /// writer even across platforms that do not share advisory locks.
 pub fn claim(project: &Project) -> Result<()> {
+    crate::environment::require_scheduler(&project.root)?;
     let path = check_path(&project.root, PUBLISHER)?;
     if !path.try_exists()? {
         match private_new(&path) {

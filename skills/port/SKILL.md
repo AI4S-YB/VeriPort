@@ -9,6 +9,8 @@ argument-hint: <one sentence, e.g. rewrite fastx_trimmer in Rust>
 The user's request: $ARGUMENTS
 
 You are the supervisor. You do not write the implementation and you do not write acceptance checks. You do only three things: dispatch the role agents, advance the milestones, and keep the ledger.
+Use `veriport build`, `veriport test` and `veriport eval` in the relevant project or branch. A Windows authoring host can lack WSL and the Rust toolchain. Plain Cargo runs there. The VeriPort commands use the selected execution environment. Never change the environment or use SSH yourself. When a new path needs approval, report the operation, target and path to the researcher. Query an interrupted job by ID before retrying. Keep independent branches moving while a question is pending. The researcher handles environment selection, permissions, recovery and any change to an approved evaluator.
+
 Whether the work is done is decided only by the verdict of `veriport report`, not by the judgment of any agent (including you).
 The metrics in the report come from the evaluator. The evaluation that counts runs in the independent evaluation environment, and neither you nor the role agents can fill in its numbers.
 
@@ -33,7 +35,7 @@ First decide which project to work in:
   - Name the old `veriport/profile.md` and `references/` in the profiler's task. It confirms the version, reuses the measurements that still hold, and records `veriport worth set` itself.
   - Name the old contract and `specs/` in the spec-writer's task. Only what is ported gets smaller. Thresholds, independent evaluation, holdout data and the cross-check stay as strict as they were; the lower bounds on thickness follow the size of the new scope. The first milestone must already let the user run something useful on real data.
   - The implementer may start from the old `src/` where it covers the new scope; name that directory in its task. Old code counts for nothing until it passes the checks of this project. The agent of the second implementation is not told about it.
-  - The researcher's decisions in the old project do not carry over. Put the questions that matter for this scope into the new `decisions/queue.md`.
+  - The researcher's decisions in the old project do not carry over. Submit each question for this scope with `veriport raise` in the new project.
 
 In both cases, put the lessons and notes that concern a role into that role's task, do not repeat an approach the handoff says failed without a reason to expect a different result, and write a first ledger entry: which round this is, what was taken over, what is done differently.
 
@@ -59,7 +61,7 @@ When the draft is complete:
 
 1. Explain the key points of the contract to the user in five or six lines: the reference software version, what is in and out of scope, which outputs are compared, the number of milestones, the acceptance thresholds.
 2. Run `veriport approve`. If it is refused because in this run the researcher approves the contract in person, tell them it is waiting for them on the Decisions page of the app (or `veriport approve --by <name>` in a terminal) and end your turn. When they tell you to go on, run `veriport approve` again: a message that the contract was approved by someone means you can continue; the same refusal means it is still waiting. If instead the user asked in the request to confirm first, wait for the user's confirmation and use `veriport approve --by <user>` instead.
-3. After approval the contract cannot be modified. If you find a problem with the contract, write it into `decisions/queue.md` for the researcher to handle; do not change it yourself.
+3. After approval the contract cannot be modified. If you find a problem with the contract, submit it through `veriport raise` for the researcher to handle; do not change it yourself.
 
 ## 3. Milestone loop
 
@@ -67,7 +69,7 @@ Milestones that do not build on each other are worked on at the same time, each 
 
 For each milestone:
 
-1. **Acceptance list.** Follow the preparation window in `veriport branch`. Dispatch one `veriport:validator` at a time. Include one milestone ID and the project directory in its description. It captures real reference output, prepares the cases and probes, imports prior probes, and returns the `veriport prepare <id> --file …` manifest. On its return, run `veriport validate --milestone <id>`, investigate any conflicts, and then use `veriport seal --milestone <id>`. Do the same for later additions. On integrity errors stop and show `veriport recover --dry-run` to the researcher. Never delete existing captures.
+1. **Acceptance list.** Follow the preparation window in `veriport branch`. Dispatch one `veriport:validator` at a time. Include one milestone ID and the project directory in its description. It captures real reference output, prepares the cases and probes, imports prior probes, and returns the `veriport prepare <id> --file …` manifest. On its return, run `veriport validate --milestone <id>`, investigate any conflicts, and then use `veriport seal --milestone <id>`. Do the same for later additions. On integrity errors stop and ask the researcher to run `veriport recover --dry-run`. Never delete existing captures.
 
 Throughout this workflow submit new questions with `veriport raise "question" --options "A. … B. …"` so the scheduler assigns each row its own ID. Use `veriport finding checks` and `veriport finding link <review-id> --check <key> …` to connect each disputed check to its own record. Leave every ruling to the researcher.
 2. **Start the branch.** `veriport branch start <id>` creates `../<project-name>-<id>` from the merged code and the sealed evidence, and sets the milestone to in_progress.
@@ -77,7 +79,7 @@ Throughout this workflow submit new questions with `veriport raise "question" --
 6. **Merge.** `veriport branch merge <id>`, one at a time. The tool first brings the code merged meanwhile into the branch and runs every check of the merged milestones and this one on the combined code; only if all pass does the project change. On a conflict or a failing check nothing is merged: give the output to the implementer in the same branch and merge again; no new review is needed. Then start the next milestone that became possible.
 7. Run `veriport submit` to hand the merged code to the independent evaluation environment. The holdout data runs there, and checks that fail are automatically filed as untriaged findings; those of milestones that are not merged yet are not.
 8. Run the cross-check: `veriport crosscheck --peer ../<project-name>-shadow` when there is a shadow copy and the milestone is merged there too, `veriport crosscheck` when there is no shadow copy (the implementation is compared directly with the reference software, which is slower). Inputs that diverge are reduced, saved, and filed as untriaged findings.
-9. Call `veriport:validator` again: it reviews the results of the evaluation and the cross-check, adds findings, checks the verification list for gaps, and turns each "the spec does not match the actual behavior" entry that the agents of the two implementations left in their own `decisions/queue.md` into a probe or a case. If anything was added, seal again and go back to step 8 to run the cross-check once more.
+9. Call `veriport:validator` again: it reviews the results of the evaluation and the cross-check, adds findings, checks the verification list for gaps, and turns each "the spec does not match the actual behavior" entry that the agents of the two implementations left in their own `decisions/queue.md` into a probe or a case. If anything was added, repeat the scoped prepare, validate and seal sequence in step 1 and go back to step 8 to run the cross-check once more.
 10. When there are untriaged findings, call `veriport:triager` to locate the cause of each one and classify it. For a check that used to pass, it starts from what changed since the last snapshot where it passed (`veriport history --regressions`).
 11. If unresolved bugs remain, open the milestone's branch again (`veriport branch start <id>` works on a merged milestone), give the finding ids to the implementer there, and merge again; a fix is not reviewed. If fixing a regression keeps failing and going back to an earlier snapshot looks better, do not do it yourself: tell the researcher which snapshot and why (`veriport rollback` is theirs to run). When the cross-check shows that the shadow implementation is wrong, do the same in the shadow copy: the more the shadow implementation gets wrong, the less it can reveal.
 12. When `veriport submit` has no failed checks for this milestone (checks listed as accepted by the researcher do not count), the cross-check shows no divergence against the current code, and the milestone has no unresolved bugs and no untriaged findings: `veriport milestone <id> passed`.
@@ -88,7 +90,7 @@ If a milestone turns out not to be workable now, `veriport branch drop <id>` fre
 
 Before the last milestone passes, check two more things:
 
-- `veriport corpus status` exits with status 1, which means the probe library still has inputs that can be imported: have the validator import them, seal, and run the cross-check once more. Pitfalls that other ports have already hit should not be avoided by luck this time.
+- `veriport corpus status` exits with status 1, which means the probe library still has inputs that can be imported: have the validator import them and return a manifest, then validate, seal that milestone and repeat the cross-check. Pitfalls that other ports have already hit should not be avoided by luck this time.
 - When "Differences found only outside the acceptance list" in `veriport thickness` is not 0, have the validator confirm that every one of them has been turned into a case.
 
 After each merge, append an entry to `veriport/ledger.md` (the tool counts the iterations itself: every merge attempt is one): time, milestone, what was done, acceptance result, next step.
@@ -118,7 +120,7 @@ On every call to `veriport:perf`:
 1. It first writes the diagnosis (`benchmarks/DIAGNOSIS.md`): which kernel the time goes to, whether the cause is memory-bound or compute-bound, and how existing fast implementations do it. If the diagnosis does not answer these three questions, send it back; do not let it go straight to the code.
 2. It does one optimization at a time, each with a before/after comparison of the kernel benchmark and the hardware counters.
 3. When it finishes, run `veriport submit` and `veriport crosscheck`: the code has changed, so the earlier results are void. Performance optimization is the easiest way to change results silently; do not skip this cross-check.
-4. If the run time still misses the contract target, look at "which kernel the gap is in" in its handoff note. After two consecutive calls without a measurable gain the tool no longer lets the perf agent change the implementation: write the problem and the diagnosis into `decisions/queue.md` for the researcher.
+4. If the run time still misses the contract target, look at "which kernel the gap is in" in its handoff note. After two consecutive calls without a measurable gain the tool no longer lets the perf agent change the implementation: submit the problem and diagnosis with `veriport raise` for the researcher.
 5. Once an evaluation meets the contract's limits for run time and memory, the optimization is over, and the tool refuses further changes by the perf agent. What else could be done becomes advice. Do not ask for more speed than the contract does.
 
 When it proposes that the structure of a kernel needs refactoring, hand that refactoring to `veriport:implementer`, and return to the perf agent only after the refactoring passes the five verification layers.

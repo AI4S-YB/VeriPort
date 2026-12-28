@@ -12,7 +12,7 @@ veriport env show
 veriport env check
 ```
 
-三个 configure 命令是三种独立选择。要增加验收方，在相应命令上加 `--evaluator lab-evaluator --sandbox required`。配置存放在用户目录 `~/.config/veriport/environments.yaml`，设置 `VERIPORT_HOME` 可以更改位置。也可按[设计稿](execution-environments.zh-CN.md)的 hosts 和 profiles 结构添加具名配置，运行 `veriport env use <配置名>`。默认提前一层准备材料，`validation_lookahead: 0` 关闭提前准备。当前版本保持每个项目一名验证角色。更换环境会重置项目授权。分支和对照副本创建时沿用主项目的环境。
+三个 configure 命令是三种独立选择。使用本机调度时，在 local 或 windows-linux 命令上加 `--evaluator lab-evaluator --sandbox required` 可指定验收方。使用 hosted 时，执行机与验收方在服务器的正式项目中配置。配置存放在用户目录 `~/.config/veriport/environments.yaml`，设置 `VERIPORT_HOME` 可以更改位置。也可按[设计稿](execution-environments.zh-CN.md)的 hosts 和 profiles 结构添加具名配置，运行 `veriport env use <配置名>`。默认提前一层准备材料，`validation_lookahead: 0` 关闭提前准备。当前版本保持每个项目一名验证角色。更换环境会重置项目授权。分支和对照副本创建时沿用主项目的环境。
 
 在对应机器上安装同一协议的 VeriPort。先通过系统 OpenSSH 配置并核验服务器主机指纹，确认 SSH 别名支持免交互认证。远端执行入口固定为 `veriport worker`。SSH 配置负责端口、账号和密钥。VeriPort 开启严格主机校验，禁用代理转发。服务器默认工作根为 `$VERIPORT_HOME/worker`。需要自定义时，在服务器上设置绝对路径 `VERIPORT_WORKER_ROOT`，客户端 `--workdir`、`--scheduler-dir` 或 `--evaluator-dir` 必须匹配相应服务。使用 default 时以服务端设置为准。
 
@@ -105,3 +105,81 @@ metamorphic:
 
 - 使用 `veriport raise "问题" --options "A. 方案甲 B. 方案乙" --related F0001` 提交问题，分支内自动使用里程碑编号。重复旧编号的全部原文保留，核对完历史决定并消除歧义后才能重新作答。
 - 运行 `veriport finding checks` 列出失败检查标识和差异程度。使用 `veriport finding link F0001 --check "标识一" --check "标识二"` 将审查记录关联到各自的发现。每个检查独立裁决，关联动作和对审查记录的决定都不会批量放行。接受的差异另列，程度扩大重新阻塞。
+
+## 服务器托管与工作副本
+
+托管模式把正式项目、队列和决定留在 Linux 服务器。客户端选一个**独立空目录**。已有本地项目先按[迁移与验收清单](execution-acceptance.zh-CN.md)检查和备份，在新位置核验，不要在运行中直接搬工作树。Windows 本地调度模式下只要执行机继续运行，已接收的远端任务可继续，本机退出后要等本机恢复才能派下一步。托管模式由服务器接着派发。
+
+### 服务器配置
+
+每个托管服务对应一个项目和一个私有工作根。服务器安装同版 VeriPort 与 Git。需要 Agent 时，在服务器安装 Pi 或 Claude Code 和插件，配置服务器可访问的模型网关与凭据。Windows 上的回环地址在服务器上只指向服务器自己。只跑排队的构建和测试无需模型。调度器执行的是自己账号下的项目配置，必须从调度器重新检测并授权构建和验收目标。对未受信任的源码请配置独立受限执行机，避免在持有登录和模型凭据的调度账号内直接构建。
+
+如下使用示例账号 `vp-scheduler`。由管理员事先建好服务目录、项目和已审核的 OpenSSH 配置。把下列内容保存为仅管理员可修改的包装脚本 `/opt/veriport/scheduler`。构建和验收分别使用不同入口、工作根和系统用户。凭据只放在各自账户。
+
+```sh
+#!/bin/sh
+set -eu
+umask 077
+export PATH="/opt/veriport/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+export VERIPORT_HOME="$HOME/.config/veriport"
+export VERIPORT_SERVICE=scheduler
+export VERIPORT_WORKER_ROOT="$HOME/private/port-a"
+export VERIPORT_SCHEDULER_PROJECT="$VERIPORT_WORKER_ROOT/project"
+export VERIPORT_SCHEDULER_PORT=41373
+export VERIPORT_SCHEDULER_MANAGED=1
+unset SSH_AUTH_SOCK
+case "${1-}" in
+  service) exec /opt/veriport/bin/veriport hosted serve ;;
+  "") exec /opt/veriport/bin/veriport worker ;;
+  *) exit 2 ;;
+esac
+```
+
+在 `~/.config/systemd/user/veriport-port-a.service` 中配置用户服务。使用 `systemctl --user daemon-reload`、`systemctl --user enable --now veriport-port-a` 和 `systemctl --user status veriport-port-a` 检查。需要注销后继续运行，由管理员为服务用户配置 linger 或等效进程管理。不要把服务器的 SSH 登录会话设为队列生命周期。
+
+```ini
+[Unit]
+Description=VeriPort scheduler for port-a
+After=network.target
+
+[Service]
+ExecStart=/opt/veriport/scheduler service
+UMask=0077
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+
+[Install]
+WantedBy=default.target
+```
+
+在专用公钥的 `authorized_keys` 行首限定入口，例如 `restrict,port-forwarding,permitopen="127.0.0.1:41373",command="/opt/veriport/scheduler"`。同时由管理员将此账号的 `AllowTcpForwarding` 设为 `local`，限制 `PermitOpen 127.0.0.1:41373`，禁用反向转发、代理转发、TTY 和其他登录入口。构建及验收账号只用 `restrict,command="…"`，无需转发。调度端能操作 Web、发起运行、编辑项目和做决定，**仅向有这些操作权限的研究者发放托管密钥**。机器间使用各自的密钥，避免代理转发。SSH 客户端校验 known_hosts，首次使用要独立核对指纹。
+
+去掉 `VERIPORT_SCHEDULER_MANAGED` 可进行短期试用。首次连接或排队会尝试启动脱离终端的服务，该方式受宿主机清理策略影响，重启后需重新连接。未指定 `VERIPORT_SCHEDULER_PORT` 时使用随机回环端口，生产部署请固定端口并限制转发。控制套接字位于服务工作根的 scheduler 目录，权限为 0600。Web 仅监听 127.0.0.1，一次性链接五分钟内有效。断开 SSH 后关闭页面，重新连接会获得新链接。勿分享链接或浏览器令牌。
+
+### 本机操作
+
+桌面“环境”页选择空目录和“服务器托管”，填 SSH 别名与服务器工作根（可用 default），保存后检测。点击“连接服务器 Web”可以设置服务端的执行与验收主机。桌面和 Web 的“运行”页提供编译、单元测试、状态、日志和取消。涉及增量文件授权先核对清单和目标。路径授权适用于以后对这些路径的编辑，新增路径或切换目标需再次审核。直接运行 cargo 仍在当前终端所在机器执行。
+
+```powershell
+veriport env configure hosted --scheduler lab-scheduler
+veriport env check
+veriport hosted connect
+```
+
+上面最后一条命令保持运行，打开它输出的回环链接。在同一空目录另开终端执行下列操作。服务器已有开放分支时，在 checkout 与 schedule 上都加 `--milestone M1`。不同分支分别用独立工作目录。
+
+```powershell
+veriport hosted checkout
+veriport env preview --for hosted
+veriport env authorize <review> --for hosted
+veriport hosted push
+veriport hosted schedule --id port-a-001 --steps build,test
+veriport hosted status port-a-001 --wait
+veriport hosted list
+```
+
+- checkout 只取候选源码和声明的构建输入。编辑后保存到磁盘，用 push 提交。本地有未提交改动时拒绝拉取，服务器基线变化时拒绝推送。另取空目录比较并合并两份内容。删除必须核对路径后在对应的 checkout 或 push 命令上显式加 `--delete`。每次覆盖前保留双方归档。若出现 pending.json，停止派发，先备份并由管理员比对 before.tar 与 incoming.tar，核对逐文件哈希和预期基线，再将已处理的事务移去只读档案目录。切勿直接解压覆盖活跃项目。
+- 主项目可排队 build、test、eval、crosscheck、bench、submit、report。里程碑工作树限 build、test、eval、bench。服务按步骤串行执行，遇到失败停止后续步骤。加 `--after-question Q1` 可等待指定问题的回答，独立作业可以先做。原问题发生变更、源码或证据过期时重新审阅。主项目由 Agent 编辑期间不允许并发交接。
+- Ctrl+C 结束连接，服务器任务继续。按原编号查询，切勿靠换编号处理不明状态。取消用 `veriport hosted cancel port-a-001`，再查到 cancelled。若另一个构建机已经接收了独立任务，需在调度服务器上再按执行编号核对或取消。异常中断的执行标成 unknown，不自动重跑。手动重试使用新编号，先确认原操作未发布结果。每步超时由 `VERIPORT_SCHEDULER_TIMEOUT` 设置，默认 3600 秒。
+- 状态查询返回各步骤末尾最多 16 KiB 日志，完整日志在服务端 scheduler/queue 下。开发执行机另有自己的输出限额。服务端和客户端的 transfers 目录含源码，应限制权限，核对结果并备份后再按站点政策清理。

@@ -337,6 +337,11 @@ pub(crate) fn tree(root: &Path, rel: &str) -> Result<BTreeSet<String>> {
 /// Only the committed portion of acceptance evidence participates in a
 /// development evaluation. Newly added draft lists are used by dry-run only.
 pub fn selection(project: &Project, scope: &Scope) -> Result<Selection> {
+    if scope == &Scope::Sources {
+        if let Some(copy) = crate::hosted::workcopy(&project.root)? {
+            return crate::hosted::selection(project, &copy);
+        }
+    }
     let root = &project.root;
     let mut pick = if matches!(
         scope,
@@ -609,6 +614,8 @@ pub(crate) fn extract(bytes: &[u8], dir: &Path, expected: Option<&Manifest>) -> 
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Preview {
+    #[serde(default)]
+    pub removed: Vec<String>,
     pub role: String,
     pub host: environment::Host,
     pub project: String,
@@ -646,7 +653,20 @@ pub fn preview(project: &Project, scope: Scope) -> Result<Preview> {
     ]
     .map(str::to_owned)
     .to_vec();
+    let removed = if scope == Scope::Sources {
+        crate::hosted::workcopy(&project.root)?
+            .map(|copy| {
+                copy.files
+                    .into_keys()
+                    .filter(|key| !files.contains_key(key))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let review = lock::hash_bytes(&serde_json::to_vec(&(
+        &removed,
         &route.project,
         &role,
         &host,
@@ -654,6 +674,7 @@ pub fn preview(project: &Project, scope: Scope) -> Result<Preview> {
         &files,
     ))?);
     Ok(Preview {
+        removed,
         project: route.project,
         role,
         host,

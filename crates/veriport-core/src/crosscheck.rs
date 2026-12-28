@@ -628,7 +628,7 @@ impl Runner<'_> {
         let quote = eval::sh_quote;
         let exec = if side == Side::Reference {
             let script = probe.reference.replace("{input}", &quote(&input)).replace("{out}", &quote(&out));
-            let mut command = Command::new("sh");
+            let mut command = crate::shell_command();
             command.arg("-c").arg(script).current_dir(&self.evidence);
             command.env(eval::veriport_trace_env(), out.join("stages.json"));
             run_command(command, &stdout, &stderr, probe.reference_timeout, probe.output_limit())?

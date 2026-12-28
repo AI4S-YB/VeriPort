@@ -202,7 +202,7 @@ fn run_build(project: &Project, unit: bool) -> Result<BuildResult> {
     let parent = project.root.parent().context("missing work directory")?;
     let out = parent.join("stdout.log");
     let err = parent.join("stderr.log");
-    let mut command = crate::background_command("sh");
+    let mut command = crate::shell_command();
     if !unit || spec.unit_fixtures.is_empty() || !cfg!(target_os = "linux") {
         command.args(["-c", &script]);
     } else {
@@ -255,7 +255,7 @@ pub fn new_id() -> Result<String> {
     getrandom::fill(&mut id)?;
     Ok(id.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn check_id(id: &str) -> Result<()> {
+pub(crate) fn check_id(id: &str) -> Result<()> {
     ensure!(
         (8..=64).contains(&id.len())
             && id
@@ -832,7 +832,7 @@ fn limit(cmd: &mut Command, host: &Host) {
 #[cfg(not(target_os = "linux"))]
 fn limit(_: &mut Command, _: &Host) {}
 
-fn stop(child: &mut std::process::Child) {
+pub(crate) fn stop(child: &mut std::process::Child) {
     #[cfg(target_os = "linux")]
     // SAFETY: process_group(0) created a private group led by this child.
     unsafe {

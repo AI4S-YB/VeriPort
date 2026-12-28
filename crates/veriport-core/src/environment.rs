@@ -166,16 +166,19 @@ pub struct Route {
 
 impl Route {
     pub fn summary(&self) -> String {
+        if let Some(server) = &self.scheduler {
+            return tf!(
+                "Edit here · scheduled on {} · build and evaluation set on the server",
+                "本机编辑 · {} 托管调度 · 构建和验收在服务器项目中配置",
+                server.ssh
+            );
+        }
         let host = |v: &Option<Host>| {
             v.as_ref()
                 .map(|h| h.ssh.clone())
                 .unwrap_or_else(|| t!("local", "本机").into())
         };
-        let build = if self.scheduler.is_some() && self.execution.is_none() {
-            host(&self.scheduler)
-        } else {
-            host(&self.execution)
-        };
+        let build = host(&self.execution);
         let eval = if self.evaluator.is_some() {
             host(&self.evaluator)
         } else {
@@ -360,6 +363,40 @@ pub fn select(root: &Path, name: &str) -> Result<Route> {
     })
 }
 
+/// Only a newly initialized child gets a copy of the parent's routing
+/// preferences. Grants and identity never pass between distinct projects.
+pub(crate) fn seed(child: &Path) -> Result<()> {
+    if !path().try_exists()? {
+        return Ok(());
+    }
+    let absolute = child.canonicalize()?;
+    let Some(parent) = absolute.parent() else {
+        return Ok(());
+    };
+    let key = identity(&absolute)?;
+    let settings = settings()?;
+    if settings.bindings.contains_key(&key) || !settings.bindings.contains_key(&identity(parent)?) {
+        return Ok(());
+    }
+    edit(|cfg| {
+        if cfg.bindings.contains_key(&key) {
+            return Ok(());
+        }
+        let from = cfg.route(parent)?;
+        from.development()?;
+        if from.name != LOCAL {
+            cfg.bindings.insert(
+                key,
+                Binding {
+                    profile: from.name,
+                    ..Default::default()
+                },
+            );
+        }
+        Ok(())
+    })
+}
+
 /// Used only when creating a new branch or shadow from an authenticated root.
 /// A forged branch.json never gives access to a different project's grant.
 pub(crate) fn inherit(root: &Path, child: &Path) -> Result<()> {
@@ -397,6 +434,10 @@ pub struct Preset {
 }
 
 pub fn configure(root: &Path, preset: Preset) -> Result<Route> {
+    ensure!(
+        preset.scheduler.is_none() || (preset.execution.is_none() && preset.evaluator.is_none()),
+        "configure the execution and evaluation hosts on the scheduler itself"
+    );
     ensure!(
         matches!(
             (
@@ -575,7 +616,7 @@ pub(crate) fn capabilities(probe: &Probe) -> Result<Capabilities> {
         rustc: build.then(|| version("rustc")).flatten(),
         linker: build && crate::setup::has_linker(),
         git: scheduling && crate::history::find_git().is_some(),
-        shell: launch::which("sh").is_some(),
+        shell: crate::local_sh().is_some(),
         sandbox: if build {
             sandbox::detect("auto")?.label().into()
         } else {

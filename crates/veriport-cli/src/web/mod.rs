@@ -26,7 +26,7 @@ use veriport_core::lang::{self, Lang};
 use veriport_core::transcript::Kind;
 use veriport_core::tty::Message;
 use veriport_core::documents::Saved;
-use veriport_core::{branches, documents, launch, prefs, t, tf};
+use veriport_core::{branches, documents, hosted, launch, panel, prefs, t, tf};
 
 use app::Shared;
 use http::{Request, Response};
@@ -38,9 +38,10 @@ const SCREEN_CHUNK: u64 = 2 * 1024 * 1024;
 const SCREEN_WAIT: Duration = Duration::from_secs(10);
 
 /// 编进程序里的网页文件：路径、类型、内容。它们不含任何秘密，不用钥匙就能取。
-const FILES: [(&str, &str, &str); 7] = [
+const FILES: [(&str, &str, &str); 8] = [
     ("/", "text/html; charset=utf-8", include_str!("../../web/index.html")),
     ("/app.css", "text/css; charset=utf-8", include_str!("../../web/app.css")),
+    ("/environment.js", "text/javascript; charset=utf-8", include_str!("../../web/environment.js")),
     ("/app.js", "text/javascript; charset=utf-8", include_str!("../../web/app.js")),
     ("/xterm.css", "text/css; charset=utf-8", include_str!("../../web/xterm/xterm.css")),
     ("/xterm.js", "text/javascript; charset=utf-8", include_str!("../../web/xterm/xterm.js")),
@@ -53,7 +54,7 @@ struct Site {
     /// 这次启动的钥匙。
     token: String,
     /// 还没有用过的一次性码。
-    codes: Mutex<Vec<String>>,
+    codes: Mutex<Vec<(String, Instant)>>,
     port: u16,
 }
 
@@ -66,6 +67,20 @@ fn random() -> Result<String> {
 /// 比较用的时间不透露有多少个字符对上了。
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+}
+
+/// A new SSH session can request a fresh one-use URL over a mode-0600
+/// control socket. Neither the bearer token nor a link is written to disk.
+pub fn scheduler()->Result<()>{
+    let root=hosted::service_root()?;
+    let workdir=hosted::workspace()?;
+    let configured = std::env::var("VERIPORT_SCHEDULER_PORT").ok().map(|value|value.parse::<u16>()).transpose()?;
+    let listener=listen(Some(configured.unwrap_or(0)))?;
+    let port=listener.local_addr()?.port();
+    let site=Arc::new(Site{shared:Shared::new(workdir),token:random()?,codes:Default::default(),port});
+    let page=site.clone();
+    std::thread::spawn(move||http::serve(listener,move|req|page.answer(&req)));
+    hosted::serve(&root,move||site.link())
 }
 
 /// 打开网页，直到用户按 Ctrl+C。`dir` 是命令行给的工作目录，空表示没有给。
@@ -159,7 +174,8 @@ impl Site {
     fn link(&self) -> Result<String> {
         let code = random()?[..32].to_string();
         let mut codes = self.codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        codes.push(code.clone());
+        if codes.len()>=16 {codes.remove(0);}
+        codes.push((code.clone(), Instant::now()));
         // Windows 只保证把 localhost 转给 WSL。
         let host = if app::wsl() { "localhost" } else { "127.0.0.1" };
         Ok(format!("http://{host}:{}/#{code}", self.port))
@@ -167,7 +183,8 @@ impl Site {
 
     fn redeem(&self, code: &str) -> Option<&str> {
         let mut codes = self.codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let at = codes.iter().position(|known| same(known, code))?;
+        codes.retain(|(_, created)| created.elapsed() < Duration::from_secs(300));
+        let at = codes.iter().position(|(known, _)| same(known, code))?;
         codes.remove(at);
         Some(&self.token)
     }
@@ -207,7 +224,7 @@ impl Site {
             "/api/state" => {
                 let mut app = shared.refreshed(false);
                 // 正在做决定或看历史的网页带着 hold：不在使用者手底下换项目。
-                if request.query("hold").is_empty() {
+                if request.query("hold").is_empty() && !app::server() {
                     app.follow();
                 }
                 Response::json(200, &view::state(&app))
@@ -219,7 +236,7 @@ impl Site {
             "/api/leftovers" => Response::json(200, &view::leftovers(&shared.leftovers(request.query("run"))?)),
             "/api/source" => Response::json(200, &json!({"text": shared.source(request.query("id"))?})),
             "/api/document" => Response::json(200, &view::document(&shared.document(request.query("dir"), request.query("rel"))?)),
-            "/api/dirs" => Response::json(200, &directories(request.query("path"))?),
+            "/api/dirs" if !app::server() => Response::json(200, &directories(request.query("path"))?),
             "/api/log" => {
                 let (start, lines, more) = shared.log(request.query("target"), request.query("from").parse().unwrap_or(0));
                 let lines: Vec<Value> = lines
@@ -287,7 +304,19 @@ impl Site {
         let text = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or_default();
         let shared = &self.shared;
         let mut said = Value::Null;
+        if app::server() && matches!(request.path.as_str(),"/api/workdir"|"/api/project"|"/api/delete") {
+            bail!("{}",t!("This service manages one fixed project.","此托管服务只管理指定项目"))
+        }
+        let _lease = if matches!(request.path.as_str(),"/api/document"|"/api/approve"|"/api/rollback"|"/api/clean") {
+            hosted::server_lease()?
+        } else { None };
         match request.path.as_str() {
+            "/api/environment" => {
+                let dir=shared.app().dir.clone();
+                anyhow::ensure!(dir==Path::new(text("dir")), "the selected project changed");
+                let command:panel::Action=serde_json::from_value(body.get("action").context("missing environment action")?.clone())?;
+                said=serde_json::to_value(panel::execute(&dir,text("revision"),command)?)?;
+            }
             "/api/keys" => {
                 if let (Some(cols), Some(rows)) = (body.get("cols").and_then(Value::as_u64), body.get("rows").and_then(Value::as_u64)) {
                     shared.send(text("run"), Message::Size { cols: u16::try_from(cols)?, rows: u16::try_from(rows)? })?;
@@ -341,7 +370,7 @@ impl Site {
             }
             "/api/clean" => said = json!(shared.clean(text("dir"), text("run"))?),
             "/api/say" => shared.say(text("run"), text("text"))?,
-            "/api/decide" => said = json!(shared.record(text("dir"), text("id"), text("decision"), text("by"), text("note"))?),
+            "/api/decide" => said = json!(shared.record(text("dir"), text("id"), text("decision"), text("by"), text("note"), text("revision"))?),
             "/api/ask" => shared.ask(text("dir"), text("id"), text("question"))?,
             "/api/document" => {
                 let saved = match shared.save_document(text("dir"), text("rel"), text("version"), text("text"))? {

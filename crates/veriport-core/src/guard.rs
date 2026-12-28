@@ -166,8 +166,17 @@ fn veriport_calls(command: &str) -> Vec<(String, Vec<String>)> {
     found
 }
 
+// These commands also control transfers from uninitialized directories.
+fn researcher_controls(commands: &[String]) -> Option<Decision> {
+    commands.iter().any(|s| matches!(s.as_str(), "env" | "recover" | "worker" | "worker-process" | "hosted"))
+        .then(|| Decision::Deny(t!("Environment, transfer and recovery controls are reserved for the researcher", "环境、传输与恢复操作由研究者控制").into()))
+}
+
 impl GuardConfig {
     pub fn decide(&self, locked: bool, role: &str, op: Op, rel: &str) -> Decision {
+        if op==Op::Write && rel.eq_ignore_ascii_case(crate::rulings::QUEUE) {
+            return Decision::Deny(t!("Use veriport raise so the scheduler allocates a unique question ID", "请用 veriport raise，由调度器分配问题编号").into());
+        }
         self.rules
             .iter()
             .find(|rule| rule.applies(role, op, locked) && rule.matches(rel))
@@ -199,8 +208,8 @@ impl GuardConfig {
     pub fn decide_bash(&self, locked: bool, role: &str, command: &str) -> Decision {
         let subcommands = veriport_subcommands(command);
         let runs = |name: &str| subcommands.iter().any(|sub| sub == name);
-        if ["env", "recover", "worker", "worker-process", "hosted"].iter().any(|name| runs(name)) {
-            return Decision::Deny(t!("Environment, transfer and recovery controls are reserved for the researcher", "环境、传输与恢复操作由研究者控制").into());
+        if let Some(deny) = researcher_controls(&subcommands) {
+            return deny;
         }
         if runs("prepare") && role != "validator" && role != "main" {
             return Decision::Deny(t!("Only the validator may prepare evidence", "请由验证角色准备验收清单").into());
@@ -209,6 +218,10 @@ impl GuardConfig {
             return Decision::Deny(t!("Return the completed evidence manifest to the supervisor for sealing", "请把完成的验收清单交给主会话封存").into());
         }
         let flat = command.replace('\\', "/").to_ascii_lowercase();
+        if flat.contains(crate::rulings::QUEUE) && (flat.contains('>') ||
+            flat.split_whitespace().any(|word|matches!(word,"tee"|"set-content"|"add-content"|"out-file"|"remove-item"|"mv"|"rm"|"-i"))) {
+            return Decision::Deny(t!("Use veriport raise to submit a question","请用 veriport raise 登记问题").into());
+        }
         if flat.contains("veriport/.publisher.busy") || flat.contains("veriport/.validations.busy")
             || ((flat.contains("tests/oracle") || flat.contains("veriport/lock.json"))
                 && flat.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|term|
@@ -645,6 +658,10 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         }
     }
     let Some(root) = root else {
+        if matches!(tool, "Bash" | "PowerShell") {
+            let calls = veriport_subcommands(arg("command").unwrap_or(""));
+            report.decision = researcher_controls(&calls).unwrap_or(Decision::Allow);
+        }
         return report;
     };
     let project = Project { root };

@@ -115,7 +115,7 @@ fn seatbelt_profile(policy: &Policy) -> String {
 pub fn command(sandbox: Sandbox, policy: &Policy, script: &str) -> Command {
     match sandbox {
         Sandbox::None => {
-            let mut command = Command::new("sh");
+            let mut command = crate::shell_command();
             command.arg("-c").arg(script);
             command
         }

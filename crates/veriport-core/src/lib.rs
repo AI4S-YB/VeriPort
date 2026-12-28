@@ -43,8 +43,10 @@ pub mod eval;
 pub mod events;
 pub mod evidence;
 pub mod environment;
+pub mod panel;
 pub mod transport;
 pub mod inputs;
+pub mod hosted;
 pub mod jobs;
 pub mod isolation;
 pub mod proof;
@@ -98,6 +100,25 @@ fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Com
         command
     };
     command
+}
+
+/// Git for Windows normally adds only its cmd directory to PATH.
+/// Use the bundled POSIX shell for explicit local execution, never WSL.
+pub(crate) fn local_sh() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    if let Some(git) = history::find_git() {
+        if let Some(root) = git.parent().and_then(std::path::Path::parent) {
+            let path = root.join("bin/sh.exe");
+            if path.is_file() { return Some(path) }
+        }
+    }
+    launch::which("sh")
+}
+
+pub(crate) fn shell_command() -> std::process::Command {
+    #[cfg(windows)]
+    if let Some(shell)=local_sh(){return background_command(shell)}
+    background_command("sh")
 }
 
 /// 让命令行在输出管道被关闭时（例如接了 `| head`）安静退出，而不是报错崩溃。

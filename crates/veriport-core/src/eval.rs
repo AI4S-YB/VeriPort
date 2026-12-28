@@ -412,7 +412,7 @@ pub(crate) fn capture_into(root: &Path, input: &Path, staging: &Path, command: &
 /// 运行一次参考软件，输出留在 `out_dir`。返回用时和峰值内存；退出码不符时删掉输出目录。
 fn run_reference(root: &Path, script: &str, out_dir: &Path, expect_exit: i32) -> Result<(f64, u64)> {
     let started = Instant::now();
-    let child = std::process::Command::new("sh")
+    let child = crate::shell_command()
         .arg("-c")
         .arg(script)
         .current_dir(root)
@@ -511,7 +511,16 @@ fn wait_with_usage(mut child: Child) -> Result<(Option<i32>, u64)> {
 }
 
 pub(crate) fn sh_quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+    let value = path.to_string_lossy();
+    // Git Bash cannot open the verbatim paths returned by canonicalize()
+    // on Windows. Convert drive letters and UNC roots before shell quoting.
+    #[cfg(windows)]
+    let value = if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
+        format!("//{unc}").replace('\\', "/")
+    } else {
+        value.strip_prefix(r"\\?\").unwrap_or(&value).replace('\\', "/")
+    };
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 pub(crate) fn tail(path: &Path, limit: usize) -> String {

@@ -35,6 +35,11 @@ impl Lab {
         self.at(&self.root(), args, ok)
     }
     fn at(&self, dir: &Path, args: &[&str], ok: bool) -> String {
+        let (success, text) = self.invoke(dir, args);
+        assert_eq!(success, ok, "{args:?}: {text}");
+        text
+    }
+    fn invoke(&self, dir: &Path, args: &[&str]) -> (bool, String) {
         let out = Command::new(env!("CARGO_BIN_EXE_veriport"))
             .arg("-C")
             .arg(dir)
@@ -55,8 +60,7 @@ impl Lab {
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string()
             + &String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.success(), ok, "{args:?}: {text}");
-        text
+        (out.status.success(), text)
     }
     fn env(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.run(&[&["env"][..], args].concat(), true)).unwrap()
@@ -250,6 +254,38 @@ fn grants_are_scoped_to_project_host_role_and_reviewed_paths() {
     lab.env(&["use", "local"]);
     lab.run(&["env", "preview"], false);
 }
+
+#[test]
+fn new_project_inherits_only_the_profile_and_no_grants() {
+    let lab = Lab::new("seed");
+    lab.env(&["configure", "windows-linux", "--execution", "build"]);
+    let current = lab.env(&["preview"]);
+    lab.env(&["authorize", current["review"].as_str().unwrap()]);
+    let child = lab.root().join("child");
+    lab.at(&child, &["init"], true);
+    let read = |action: &str| {
+        serde_json::from_str::<Value>(&lab.at(&child, &["env", action], true)).unwrap()
+    };
+    assert_eq!(read("show")["execution"]["ssh"], "build");
+    assert_ne!(read("show")["project"], lab.env(&["show"])["project"]);
+    assert!(!read("preview")["pending"].as_array().unwrap().is_empty());
+    lab.at(&child, &["env", "use", "local"], true);
+    lab.at(&child, &["init"], true);
+    assert_eq!(read("show")["preset"], "local");
+    let hosted = lab.0.join("client");
+    fs::create_dir(&hosted).unwrap();
+    lab.at(
+        &hosted,
+        &["env", "configure", "hosted", "--scheduler", "server"],
+        true,
+    );
+    lab.at(&hosted, &["init"], false);
+    assert_eq!(fs::read_dir(hosted).unwrap().count(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[path = "environments/hosted.rs"]
+mod hosted;
 
 #[cfg(target_os = "linux")]
 #[test]

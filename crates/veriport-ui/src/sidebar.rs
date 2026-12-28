@@ -41,7 +41,11 @@ enum Hint {
 impl Dashboard {
     /// 环境是不是都装好了；还在检测时不知道。
     pub fn environment_ready(&self) -> Option<bool> {
-        self.detection.as_ref().map(|found| found.agent(&self.config.agent).path.is_some() && found.too_old(&self.config.agent).is_none() && found.cargo.path.is_some() && found.linker && found.git.path.is_some() && (cfg!(windows) || found.evaluator.is_some()) && found.veriport.path.is_some() && found.plugin.is_some())
+        if self.routing.view.is_err() {return Some(false)}
+        if self.routing.hosted() {return None}
+        self.detection.as_ref().map(|found| found.agent(&self.config.agent).path.is_some() && found.too_old(&self.config.agent).is_none()
+            && (!self.routing.local_build() || (found.cargo.path.is_some() && found.linker)) && found.git.path.is_some()
+            && (!self.routing.local_evaluator() || cfg!(windows) || found.evaluator.is_some()) && found.veriport.path.is_some() && found.plugin.is_some())
     }
 
     /// 模型能不能用了。

@@ -194,6 +194,7 @@ fn handle(request: Packet) -> Result<Packet> {
             Packet::ok(environment::capabilities(&probe)?)
         }
         "evaluate" => crate::proof::handle(request),
+        "hosted" => crate::hosted::handle(request),
         "enqueue" | "status" | "cancel" => crate::jobs::handle(request),
         _ => anyhow::bail!("unsupported worker operation"),
     }

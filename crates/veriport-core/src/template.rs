@@ -26,6 +26,11 @@ fn user_evaluator_config() -> Option<String> {
 
 /// 在 `dir` 中展开模板，返回新建的文件。已存在的文件一律不覆盖。
 pub fn init(dir: &Path, request: &str) -> Result<Vec<String>> {
+    if !dir.join(crate::project::GUARD).exists() {
+        fs::create_dir_all(dir)?;
+        crate::environment::seed(dir)?;
+    }
+    crate::environment::require_scheduler(dir)?;
     let mut all = Vec::new();
     files(&TEMPLATE, &mut all);
     all.sort_by_key(|file| file.path());

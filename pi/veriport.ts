@@ -38,7 +38,10 @@ const BASE_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const COMMAND_SECONDS = Number(process.env.VERIPORT_PI_COMMAND_SECONDS) > 0 ? Number(process.env.VERIPORT_PI_COMMAND_SECONDS) : 600;
 const TIMEOUT_NOTE =
 	`A command that gives no \`timeout\` is stopped after ${COMMAND_SECONDS} seconds. ` +
-	"Pass `timeout` (in seconds) to a command that needs longer, such as a build or a benchmark, and never start one that waits for input.";
+	"Pass `timeout` (in seconds) to a command that needs longer, such as a build or a benchmark, and never start one that waits for input. " +
+	"Use `veriport build`, `veriport test` and `veriport eval` in the project or milestone branch. Direct cargo commands run on the editing host. " +
+	"Check an interrupted job with `veriport jobs status <id>` before retrying. Request missing path permissions from the researcher. " +
+	"Use `veriport raise` for questions. Only the supervisor may run `veriport seal --milestone <id>` after validation returns.";
 
 /**
  * How long one call of a role agent may take, in minutes; 0 means no limit. `veriport guard` counts the time and then

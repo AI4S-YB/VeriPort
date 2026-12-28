@@ -410,11 +410,54 @@ fn a_question_numbered_by_milestone_is_answered_on_the_page_and_in_the_terminal(
     let ids: Vec<&str> = listed["desk"]["items"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["Q1", "QM3-1", "QM3-2"]);
 
-    let body = json!({"dir": listed["dir"], "id": "QM3-1", "decision": "B. change", "by": "Xu", "note": ""}).to_string();
+    let body = json!({"dir": listed["dir"], "id": "QM3-1", "revision": listed["desk"]["items"][1]["revision"], "decision": "B. change", "by": "Xu", "note": ""}).to_string();
+    let original=fs::read_to_string(&queue).unwrap();
+    fs::write(&queue,original.replace("| two |","| revised |")).unwrap();
+    assert_eq!(page.ask("POST","/api/decide","localhost",&token,&body).0,400);
+    fs::write(&queue,original).unwrap();
     let (status, said) = page.ask("POST", "/api/decide", "localhost", &token, &body);
     assert_eq!(status, 200, "{said}");
     assert!(run(&["decide", "QM3-2", "--decision", "A. keep.", "--by", "Xu"]));
+    assert_eq!(page.ask("POST","/api/decide","localhost",&token,&body).0,400);
     assert!(!run(&["decide", "QM3-3", "--decision", "A", "--by", "Xu"]), "没有的编号不能决定");
     let rulings = fs::read_to_string(port.join("decisions/rulings.json")).unwrap();
     assert!(rulings.contains("QM3-1") && rulings.contains("QM3-2") && !rulings.contains("QM3-3"), "{rulings}");
+}
+
+#[test]
+fn environment_changes_require_the_current_project_and_review() {
+    let page=Page::open("environment");
+    let token=page.enter().1["token"].as_str().unwrap().to_owned();
+    let work=page.home.join("work");
+    let port=work.join("port");
+    assert!(Command::new(VERIPORT).arg("-C").arg(&port).args(["init","--request","test"]).env("VERIPORT_HOME",page.home.join(".config/veriport")).stdout(Stdio::null()).status().unwrap().success());
+    fs::create_dir_all(port.join("src")).unwrap();
+    fs::write(port.join("src/main.rs"),"fn main() {}").unwrap();
+    let response=page.ask("POST","/api/workdir","localhost",&token,&json!({"path":port}).to_string());
+    assert_eq!(response.0,200,"{}",response.1);
+    let state=serde_json::from_str::<Value>(&response.1).unwrap()["state"].clone();
+    let invoke=|state:&Value, action:Value,expected:u16|{
+        let req=json!({"dir":state["dir"],"revision":state["environment"]["revision"],"action":action});
+        let (code,data)=page.ask("POST","/api/environment","localhost",&token,&req.to_string());
+        assert_eq!(code,expected,"{data}");
+        serde_json::from_str::<Value>(&data).unwrap()
+    };
+    let remote=invoke(&state,json!({"op":"configure","preset":{"preset":"windows-linux","execution":{"ssh":"linux-worker"}}}),200);
+    let after=&remote["state"];
+    assert_eq!(after["environment"]["local_build"],false);
+    assert_eq!(after["environment"]["local_evaluator"],false);
+    let preview=json!({"op":"preview","scope":"build"});
+    invoke(&state,preview.clone(),400);
+    let mut other=after.clone();
+    other["dir"]=json!("/not-the-open-project");
+    invoke(&other,preview.clone(),400);
+    let review=invoke(after,preview.clone(),200);
+    assert!(review["said"]["text"].as_str().unwrap().contains("src/main.rs"));
+    let authorize=|preview:&Value|json!({"op":"authorize","scope":"build","review":preview["said"]["review"][1]});
+    fs::write(port.join("src/main.rs"),"fn main(){ }").unwrap();
+    invoke(after,authorize(&review),400);
+    let fresh=invoke(after,preview.clone(),200);
+    invoke(after,authorize(&fresh),200);
+    assert_eq!(invoke(after,preview,200)["said"]["review"],Value::Null);
+    assert_eq!(page.ask("GET","/environment.js","localhost","","").0,200);
 }

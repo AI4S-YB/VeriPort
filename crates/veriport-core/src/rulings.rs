@@ -177,7 +177,17 @@ pub fn ask(project:&Project,milestone:Option<&str>,question:&str,options:&str,re
 
 /// 记下一条决定。编号是否存在由调用方检查。
 pub fn decide(project: &Project, id: &str, decision: &str, by: &str, note: &str) -> Result<Ruling> {
+    decide_reviewed(project,id,decision,by,note,None)
+}
+
+pub(crate) fn decide_reviewed(project:&Project,id:&str,decision:&str,by:&str,note:&str,revision:Option<&str>)->Result<Ruling>{
     let _writer=project.exclusive("decisions")?;
+    if let Some(seen)=revision {
+        let items=crate::decide::items(project)?;
+        let mut matching=items.iter().filter(|item|item.id==id);
+        anyhow::ensure!(matching.next().is_some_and(|item|item.revision()==seen) && matching.next().is_none(),
+            "{}",t!("The item changed or is ambiguous. Review it before deciding.","待决定事项已变更或编号重复，请重新核对。"));
+    }
     if matches!(by.trim(), "" | "auto") {
         bail!("{}", t!("a decision needs the researcher's own name (--by)", "决定需要研究者本人的姓名（--by）"));
     }

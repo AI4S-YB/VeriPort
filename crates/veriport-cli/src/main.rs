@@ -1,5 +1,6 @@
 mod branch;
 mod environment;
+mod hosted;
 mod jobs;
 mod history;
 #[cfg(unix)]
@@ -42,6 +43,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Connect to the server scheduler, exchange source files and run jobs
+    Hosted { #[command(subcommand)] action:hosted::Hosted },
     /// Select, probe or authorize an execution environment
     Env {
         #[command(subcommand)]
@@ -1004,6 +1007,7 @@ fn key_path(key: Option<PathBuf>) -> PathBuf {
 fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
     Some(match command {
         Command::Env { action } => environment::run(dir, action),
+        Command::Hosted { action } => hosted::run(dir, action),
         Command::Worker => veriport_core::transport::serve().map(|_| ExitCode::SUCCESS),
         Command::WorkerProcess { kind, id } => veriport_core::jobs::process(kind,id).map(|_| ExitCode::SUCCESS),
         Command::Doctor { gateway } => {
@@ -1342,6 +1346,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 
     let mut project = Project::discover(&cli.dir)?;
+    veriport_core::environment::require_scheduler(&project.root)?;
     // 和 `git -C`、`make -C` 一样：命令里的相对路径从 -C 给的目录算起。Agent 常从工作目录用
     // `veriport -C <项目> shadow ../<项目>-shadow`，按进程的当前目录算会落到工作目录之外。
     let beside = |path: PathBuf| -> PathBuf {
@@ -1387,7 +1392,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     match cli.command {
         Command::Init { .. }
-        | Command::Env { .. } | Command::Worker | Command::WorkerProcess { .. }
+        | Command::Env { .. } | Command::Hosted{..} | Command::Worker | Command::WorkerProcess { .. }
         | Command::Doctor { .. }
         | Command::Launch { .. }
         | Command::TtyHost

@@ -4,6 +4,9 @@ use crate::*;
 
 impl Dashboard {
     pub fn run_page(&self, cx: &mut Context<Self>) -> Div {
+        if self.routing.hosted() || self.routing.view.is_err(){
+            return div().flex().flex_col().gap_5().child(title(t!("Run","运行"),t!("Check jobs before resubmitting.","重新提交前请先核对原任务。"))).child(self.route_card(false,cx))
+        }
         let creating = self.runs.is_empty() || self.new_task;
         let mut head = div().flex().items_center().justify_between().gap_3().child(title(
             if creating { t!("New task", "新建任务") } else { t!("Tasks", "任务管理") },
@@ -19,7 +22,7 @@ impl Dashboard {
                     cx.notify();
                 })));
         }
-        let page = div().flex().flex_col().gap_5().child(head).children(self.removal_outcome(cx));
+        let page = div().flex().flex_col().gap_5().child(head).child(self.route_card(false,cx)).children(self.removal_outcome(cx));
         if !creating {
             let running = self.runs.iter().filter(|(_, state, ..)| *state == State::Running).count();
             let total = self.runs.len();
@@ -39,10 +42,10 @@ impl Dashboard {
                 .child(self.runs_card(cx));
         }
         #[cfg(windows)]
-        let page = page.child(note(t!(
-            "Windows preview · Use native Claude Code here. For evaluation and benchmarks, use Linux or WSL. Windows has no evaluation sandbox.",
-            "Windows 实验版支持原生 Claude Code。评估和性能测试请在 Linux 或 WSL 中运行，原生 Windows 暂无评估沙箱。"
-        ), AMBER));
+        let page = page.when(self.routing.local_build(), |page|page.child(note(t!(
+            "Use a Linux worker for shell commands, isolated evaluation and benchmarks. WSL is optional.",
+            "建议选择 Linux 执行机来运行 Shell 命令、隔离验收和性能测试。WSL 可选。"
+        ), AMBER)));
         page.child(self.start_card(cx))
     }
 
