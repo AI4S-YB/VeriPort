@@ -540,6 +540,8 @@ pub struct Capabilities {
     pub linker: bool,
     pub git: bool,
     pub shell: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_tools: Option<crate::host::ReferenceTools>,
     pub sandbox: String,
     /// The development service can have bwrap installed but still run jobs
     /// without it. Report the enforced worker policy separately.
@@ -602,6 +604,7 @@ pub(crate) fn capabilities(probe: &Probe) -> Result<Capabilities> {
             .map(|n| n / 1024)
     });
     let build = matches!(probe.role.as_str(), "execution" | "evaluation");
+    let linker = build && crate::setup::has_linker();
     let agents = if scheduling {
         launch::AGENTS
             .into_iter()
@@ -627,9 +630,10 @@ pub(crate) fn capabilities(probe: &Probe) -> Result<Capabilities> {
         free_mb,
         cargo: build.then(|| version("cargo")).flatten(),
         rustc: build.then(|| version("rustc")).flatten(),
-        linker: build && crate::setup::has_linker(),
+        linker,
         git: scheduling && crate::history::find_git().is_some(),
         shell: crate::local_sh().is_some(),
+        reference_tools: (probe.role == "execution").then(|| crate::host::ReferenceTools::detect(linker)),
         sandbox: if build {
             sandbox::detect("auto")?.label().into()
         } else {

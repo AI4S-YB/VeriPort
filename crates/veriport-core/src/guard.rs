@@ -642,6 +642,23 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         report.decision = key_denied();
         return report;
     }
+    // A Unix path in a native Windows tool can silently hit the wrong file on
+    // the current drive. Refuse it before execution, never rewrite a command
+    // or approve a different target than the one the user saw.
+    if cfg!(windows)
+        && !matches!(input.hook_event_name.as_deref(), Some("PostToolUse" | "PostToolUseFailure"))
+        && crate::host::ambiguous_path(tool, &input.tool_input)
+    {
+        let project = root.clone().or_else(|| Project::find_root(&cwd));
+        if project.is_some() || std::env::var_os(crate::events::RUN_ENV).is_some() {
+            report.root = project;
+            report.decision = Decision::Deny(t!(
+                "veriport: Windows native tools do not share Git Bash or WSL paths. Use a project-relative path in both tools, e.g. create target/veriport-tmp and use target/veriport-tmp/data.json. For an existing file, copy it there from the shell that created it.",
+                "veriport: Windows 原生工具与 Git Bash、WSL 的路径不同。请让两个工具都用项目相对路径，例如先创建 target/veriport-tmp，然后使用 target/veriport-tmp/data.json。已有文件可用创建它的 Shell 复制到该目录。"
+            ).into());
+            return report;
+        }
+    }
     // 审查的轮数有上限：用完之后不再启动审查 Agent。
     if matches!(tool, "Task" | "Agent") && input.hook_event_name.as_deref() != Some("PostToolUse") && role_from_agent_type(arg("subagent_type")) == REVIEWER {
         if let Some(mark) = root.as_deref().and_then(crate::branches::mark) {

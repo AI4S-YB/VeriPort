@@ -146,6 +146,7 @@ fn detection(found: &Detection) -> Value {
         "piTooOld": found.too_old("pi"),
         "cargo": tool(&found.cargo),
         "git": tool(&found.git),
+        "hostTools": found.host.summary(),
         "gitInstall": veriport_core::history::how_to_install(),
         "linker": found.linker,
         "curl": launch::which("curl").is_some(),

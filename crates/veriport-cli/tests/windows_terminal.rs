@@ -148,7 +148,7 @@ fn pi_installed_by_npm_is_detected_and_gets_the_task_unchanged() {
     fs::create_dir_all(script.parent().unwrap()).unwrap();
     fs::write(
         &script,
-        "if (process.argv[2] === '--version') console.log('9.8.7');\nelse console.log(JSON.stringify({ type: 'args', args: process.argv.slice(2) }));\n",
+        "if (process.argv[2] === '--version') console.log('9.8.7');\nelse console.log(JSON.stringify({ type: 'args', args: process.argv.slice(2), guide: process.env.VERIPORT_HOST_GUIDE }));\n",
     )
     .unwrap();
     let shim = dir.join("pi.cmd");
@@ -202,5 +202,7 @@ fn pi_installed_by_npm_is_detected_and_gets_the_task_unchanged() {
     assert_eq!(run.state(), State::Finished, "{:?}", fs::read_to_string(&run.errors));
     let log = fs::read_to_string(&run.log).unwrap();
     let event: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+    assert!(event["guide"].as_str().unwrap().contains("Authoring host: Windows"));
+    assert!(event["guide"].as_str().unwrap().contains("target/veriport-tmp"));
     assert_eq!((&event["args"][0], &event["args"][1]), (&"-p".into(), &format!("/skill:port {request}").into()), "{log}");
 }

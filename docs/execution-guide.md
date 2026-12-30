@@ -16,6 +16,20 @@ Choose the independent evaluator separately on the scheduling machine. For stric
 
 On Windows extract the entire ZIP, open `bin\veriport-ui.exe` or add its `bin` to PATH. Use Git for Windows, Windows OpenSSH and the selected coding agent for local authoring. A remote build needs no Windows Rust installation, linker or WSL. A direct terminal invocation of `cargo` still runs where that terminal is open.
 
+## Check where commands run
+
+Open **Setup → Local tools** or run `veriport doctor` for the authoring OS, architecture, shell, Python 3, uv, Windows WSL availability and proxy status. Python and uv get short startup probes. Store placeholders are skipped. Listing WSL distributions does not start one. These optional tools do not gate remote builds.
+
+Check the project's route with `veriport env show`. In `veriport env check`, the execution host reports `reference_tools` when supported. Check package and wheel compatibility separately. Direct shell and file tools run on the agent host. For Linux dependencies use an authorized worker or a separate checkout under the WSL home directory. Keep a single writer for each project.
+
+Create `target/veriport-tmp` for disposable files and share the same relative path between tools. Cleaning build caches removes this directory. Keep lasting metadata under `references/`. On Windows the guard flags ambiguous paths such as `/tmp`, `/mnt/c/…` and `/c/…` in native file tools and recognized inline Python and Node file accesses. Bash-only temporary files still work.
+
+Local agents inherit the proxy variables set when VeriPort starts. Setup displays only their presence. If neither spelling of `NO_PROXY` is set, loopback addresses bypass the proxy by default. If Windows snapshots fail with a batch wrapper, set `$env:VERIPORT_GIT = (Get-Command git.exe).Source` in the PowerShell window used to launch the app. This affects that shell and its children only.
+
+In the extracted Windows package, `scripts\start-native-git.cmd` ignores the custom Git override for that desktop instance only. Opening `bin\veriport-ui.exe` directly preserves it.
+
+On the desktop, **Retry succeeded** marks a failed command or read path only after the same operation starts again and succeeds within the same delegation. The original failure remains available. A different path or tool leaves the earlier entry unchanged.
+
 ## Provision Linux
 
 Install the matching CLI and its plugin directory. Building the CLI from source requires the repository's Rust toolchain and `cargo build --locked --release -p veriport-cli`. Give each service its own account and private workspace. On build and evaluation services provide Rust, Cargo, a linker, sh, offline dependencies and any approved reference executables. Verify that bubblewrap can actually create namespaces. For example, for a build service have the administrator install a wrapper like this in a protected location.

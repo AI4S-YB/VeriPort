@@ -55,6 +55,25 @@ fn file(path: &str) -> serde_json::Value {
 }
 
 #[test]
+fn cross_tool_paths_are_checked_on_the_host_that_will_open_them() {
+    let p = project("native-paths");
+    let shell = |command: &str| hook(&p, Some("profiler"), "Bash", serde_json::json!({ "command": command }));
+    let read = hook(&p, Some("profiler"), "Read", file("/tmp/gap_repo.json"));
+    let python = shell(r#"uv run --python 3.12 --no-project python -c "import json; json.load(open('/tmp/gap_repo.json'))""#);
+    for decision in [read, python] {
+        if cfg!(windows) {
+            assert!(matches!(decision, Decision::Deny(ref reason) if reason.contains("target/veriport-tmp")), "{decision:?}");
+        } else {
+            assert_eq!(decision, Decision::Allow);
+        }
+    }
+    assert_eq!(shell("cp /tmp/gap_repo.json target/veriport-tmp/data.json"), Decision::Allow);
+    assert_eq!(hook(&p, Some("profiler"), "Read", file("target/veriport-tmp/data.json")), Decision::Allow);
+    assert_eq!(shell(r#"python -c "print(open('target/veriport-tmp/data.json').read())""#), Decision::Allow);
+    assert!(denied(hook(&p, Some("implementer"), "Read", file("target/veriport-tmp/../../holdout/input"))));
+}
+
+#[test]
 fn approval_happens_once_and_tampering_is_detected() {
     // 这些断言核对的是中文输出；英文输出另有测试。
     veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);

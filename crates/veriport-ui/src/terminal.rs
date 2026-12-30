@@ -32,6 +32,8 @@ struct History {
     lines: Vec<Entry>,
     results: BTreeMap<usize, Entry>,
     pending: BTreeMap<(String, String), usize>,
+    failed: BTreeMap<activity::RetryKey, Vec<(usize, usize)>>,
+    retried: BTreeSet<usize>,
     expanded: BTreeSet<usize>,
     visible: Vec<usize>,
 }
@@ -134,9 +136,11 @@ impl Terminal {
                 if entry.kind == Kind::Call {
                     history.pending.insert(key.clone(), index);
                 } else if let Some(call) = history.pending.remove(key) {
-                    history.results.insert(call, entry);
-                    if let Some(row) = history.visible[..before].iter().position(|&i| i == call) {
-                        self.list.splice(row..row + 1, 1);
+                    let changed = history.record_result(call, entry);
+                    for id in changed {
+                        if let Some(row) = history.visible[..before].iter().position(|&i| i == id) {
+                            self.list.splice(row..row + 1, 1);
+                        }
                     }
                     continue;
                 }

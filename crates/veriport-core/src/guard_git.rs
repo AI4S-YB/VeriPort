@@ -17,7 +17,7 @@ const INTERPRETERS: [&str; 5] = ["python", "python3", "perl", "ruby", "node"];
 const DESTROYERS: [&str; 10] = ["rm", "rmdir", "mv", "unlink", "shred", "truncate", "trash", "chmod", "tee", "dd"];
 
 /// 把命令切成一条条简单命令，每条是一串词。引号里的内容是一个词。
-fn commands(text: &str) -> Vec<Vec<String>> {
+pub(crate) fn commands(text: &str) -> Vec<Vec<String>> {
     let mut all = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut current: Option<String> = None;
