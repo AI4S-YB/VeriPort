@@ -797,7 +797,10 @@ impl Render for Dashboard {
         if self.dir!=self.routing.dir {self.sync_route(cx);}
         // 终端、“决定”和“文档”页自己滚动，占满窗口剩下的高度；其他页整页滚动。每页各记各的滚动位置。
         let terminal = matches!(self.tab, Tab::Terminal | Tab::Decide | Tab::Documents);
-        let content = div().w_full().max_w(px(1040.)).px(px(30.)).pt(px(34.)).pb(px(30.)).flex().flex_col().map(|this| if terminal { this.h_full() } else { this.flex_none() });
+        let review = if self.tab == Tab::Decide { self.review_sidebar(cx) } else { None };
+        let content = div().w_full().max_w(px(1040.)).px(px(30.)).pt(px(34.)).pb(px(30.))
+            .when(review.is_some(), |content| content.p_4())
+            .flex().flex_col().map(|this| if terminal { this.h_full() } else { this.flex_none() });
         let content = content.children(self.project_bar(cx)).child(match self.tab {
             Tab::Setup => self.setup_page(cx),
             Tab::Models => self.models_page(cx),
@@ -821,7 +824,8 @@ impl Render for Dashboard {
             .items_center()
             .map(|this| if terminal { this.overflow_hidden() } else { this.overflow_y_scroll() })
             .child(content);
-        div().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).text_size(px(13.)).line_height(gpui::relative(1.5)).child(self.sidebar(cx)).child(page)
+        div().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).text_size(px(13.)).line_height(gpui::relative(1.5)).child(self.sidebar(cx))
+            .child(div().flex_1().min_w_0().flex().h_full().child(page).children(review))
     }
 }
 

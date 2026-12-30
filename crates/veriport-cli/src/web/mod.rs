@@ -234,7 +234,7 @@ impl Site {
             "/api/history" => Response::json(200, &history::list(&shared.history_project(None)?)),
             "/api/rollback" => Response::json(200, &history::preview(&shared.history_project(Some(request.query("dir")))?, request.query("id"))?),
             "/api/leftovers" => Response::json(200, &view::leftovers(&shared.leftovers(request.query("run"))?)),
-            "/api/source" => Response::json(200, &json!({"text": shared.source(request.query("id"))?})),
+            "/api/decision-review" => Response::json(200, &json!(shared.decision_review(request.query("dir"), request.query("id"), request.query("revision"))?)),
             "/api/document" => Response::json(200, &view::document(&shared.document(request.query("dir"), request.query("rel"))?)),
             "/api/dirs" if !app::server() => Response::json(200, &directories(request.query("path"))?),
             "/api/log" => {

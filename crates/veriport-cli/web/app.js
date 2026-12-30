@@ -102,7 +102,7 @@ const ui = {
   editing: false, viaLogin: null, url: null, key: "", keyTouched: false, picking: null, filter: "", provider: "",
   request: null, mode: "acceptEdits", hours: 3, confirm: false,
   target: null, waiting: false, question: "",
-  name: null, pick: null, answer: "", note: "", reading: null, outcome: null, asking: null, question: "",
+  name: null, pick: null, answer: "", note: "", reading: null, outcome: null, questions: new Map(),
   group: "", actor: "", newest: false, open: new Set(),
   folders: null,
   back: null, returned: null, remove: null, removed: null,
@@ -156,10 +156,12 @@ function accept(state) {
   if (!before || before.workdir !== S.workdir) {
     ui.request = S.config.request;
     if (!before) Object.assign(ui, { mode: S.config.permission_mode, hours: S.config.max_hours, confirm: S.config.confirm_contract, parallel: S.config.parallel, name: S.desk.researcher });
-    Object.assign(ui, { target: null, pick: null, reading: null, outcome: null, asking: null, question: "", remove: null, after: null });
+    Object.assign(ui, { target: null, pick: null, reading: null, outcome: null, questions: new Map(), question: "", remove: null, after: null });
   } else if (before.dir !== S.dir) {
-    Object.assign(ui, { pick: null, reading: null, outcome: null, asking: null, question: "", open: new Set() });
+    Object.assign(ui, { pick: null, reading: null, outcome: null, questions: new Map(), question: "", open: new Set() });
   }
+  if (ui.reading && (before.lang !== S.lang || !S.desk.items.some(isReading))) ui.reading = null;
+  if (ui.pick && !S.desk.items.some((item) => item.id === ui.pick.id && item.revision === ui.pick.revision)) ui.pick = null;
   if (ui.url === null || (before && before.connection.url !== S.connection.url && !ui.editing)) ui.url = S.connection.url;
   if (ui.tab === null) {
     ui.tab = location.hash.slice(1) in ICONS ? location.hash.slice(1) : S.summary ? "overview" : S.firstTime && !S.runs.length ? "setup" : "run";
@@ -1003,6 +1005,7 @@ function attach() {
 // ───────────── decisions ─────────────
 
 function pick(id, choice) {
+  if (ui.reading?.id !== id) ui.reading = null;
   const revision = S.desk.items.find((item) => item.id === id)?.revision;
   const other = ui.pick?.id !== id || ui.pick.revision !== revision;
   set({ pick: { id, choice, revision }, outcome: null, ...(other ? { answer: "", note: "" } : {}) });
@@ -1015,29 +1018,127 @@ async function settle(name, body) {
   if (said) set({ outcome: said, pick: null });
 }
 
-async function read(id) {
-  if (ui.reading?.id === id) return set({ reading: null });
-  try {
-    set({ reading: { id, text: (await call("/api/source?id=" + encodeURIComponent(id))).text } });
-  } catch (error) {
-    fail(error);
-  }
+const isReading = (item) => ui.reading?.id === item.id && ui.reading.revision === item.revision;
+const evidenceLabel = () => T("Code and output", "代码与输出");
+
+function closeReview() {
+  const opener = ui.reading?.opener;
+  set({ reading: null });
+  requestAnimationFrame(() => opener?.focus());
 }
 
-const readButton = (id) => pill(ui.reading?.id === id ? T("Hide the file", "收起原文") : T("Read the file", "看原文"), () => read(id));
-const source = (id) => ui.reading?.id === id && h("pre.source", ui.reading.text);
+function openReview(item, tab, opener) {
+  if (isReading(item) && ui.reading.tab === tab) return closeReview();
+  if (!isReading(item)) ui.reading = { id: item.id, revision: item.revision, index: 0 };
+  ui.reading.opener = opener;
+  reviewTab(tab, true);
+}
+
+function reviewTab(tab, fromCard = false) {
+  const reading = ui.reading;
+  reading.tab = tab;
+  // Asking only needs the conversation already in the desk, even if the file is unavailable.
+  if (tab !== "ask" && !reading.review && !reading.loading && !reading.error) loadReview(reading);
+  render();
+  requestAnimationFrame(() => {
+    if (ui.reading !== reading) return;
+    const pane = document.querySelector(".review-pane");
+    if (!pane) return;
+    if (fromCard) reading.opener.scrollIntoView({ block: "nearest" });
+    if (tab === "ask") pane.querySelector(".turn:last-child")?.scrollIntoView({ block: "start" });
+    if (fromCard || tab === "ask") (pane.querySelector("textarea") || pane).focus({ preventScroll: true });
+  });
+}
+
+async function loadReview(reading) {
+  reading.loading = true;
+  reading.error = "";
+  const query = new URLSearchParams({ dir: S.dir, id: reading.id, revision: reading.revision });
+  try {
+    const review = await call("/api/decision-review?" + query);
+    // The request can finish after the user has closed the pane or switched records.
+    if (reading !== ui.reading) return;
+    reading.review = review;
+    const source = review.snippets.findIndex((file) => file.kind === "source" && file.lines.length);
+    reading.index = source >= 0 ? source : Math.max(0, review.snippets.findIndex((file) => file.lines.length));
+  } catch (error) {
+    if (reading !== ui.reading) return;
+    if (error instanceof Refused) return gate();
+    reading.error = error.message || T("Could not load the record.", "无法读取这条记录。");
+  }
+  reading.loading = false;
+  render();
+}
+
+function readButton(item, tab) {
+  const active = isReading(item) && ui.reading.tab === tab;
+  const count = item.turns.length;
+  let text;
+  if (tab === "evidence") text = evidenceLabel();
+  else if (tab === "file") text = active ? T("Hide the file", "收起原文") : T("Read the file", "看原文");
+  else if (item.busy) text = T("Checking…", "正在查证…");
+  else text = count ? T(`Questions (${count})`, `追问记录（${count}）`) : T("Ask why", "追问原因");
+  return pill(text, (event) => openReview(item, tab, event.currentTarget), { class: active ? "on" : "", "aria-expanded": String(active), "aria-controls": active && "review-pane" });
+}
+
+function evidenceView(item, reading) {
+  const { snippets } = reading.review;
+  const askForEvidence = !item.busy && !S.desk.askProblem && pill(T("Ask for evidence", "追问证据"), () => {
+    if (!ui.questions.get(item.revision)) ui.questions.set(item.revision, T("Which input triggers this? Show the command, actual output and corresponding lines of code.", "什么输入会触发这个问题？请给出复现命令、实际输出和对应的源码行。"));
+    reviewTab("ask");
+  });
+  const file = snippets[reading.index];
+  if (!file) return h("div.review-missing",
+    h("div.strong", T("No preview available", "没有可预览的证据")),
+    h("div.gray", T("Check the original record for a file and line number or a saved output before deciding.", "请先核对原文，确认源码位置或实际输出后再决定。")), askForEvidence);
+  const { path, lines, notice } = file;
+  return [
+    h("div.review-files", snippets.map((one, index) => h("button", { title: one.path, "aria-pressed": String(index === reading.index),
+      onclick: () => { reading.index = index; render(); } },
+      h("span", one.kind === "source" ? T("Code", "代码") : T("Output", "输出")), h("span.cut", one.path.split(/[\\/]/).pop())))),
+    h("div.review-path.mono", path),
+    lines.some((line) => line.cited) && h("div.review-legend", T("Blue marks the cited lines", "蓝色标出记录引用的行")),
+    notice && h("div.review-warning", notice),
+    !lines.length ? h("div.review-missing", !notice && T("No text to preview.", "没有可预览的文本。"), askForEvidence)
+      : h("div.review-code", { "data-key": "snippet-" + reading.index, tabindex: 0 }, lines.map(({ number, text, cited }, index) => [
+        index > 0 && number > lines[index - 1].number + 1 && h("div.review-gap", T("… lines omitted …", "… 中间行省略 …")),
+        h("div.code-line", { class: cited ? "cited" : "" }, h("span", { "aria-hidden": "true" }, number), h("code", text)),
+      ])),
+  ];
+}
+
+function reviewPane(item) {
+  const reading = ui.reading;
+  const { review, error, tab } = reading;
+  let content;
+  if (tab === "ask") content = inquiry(item);
+  else if (error) content = h("div.review-missing", h("div.note.red", { role: "alert" }, error), pill(T("Retry", "重试"), () => { loadReview(reading); render(); }));
+  else if (!review) content = h("div.muted", { role: "status" }, T("Loading…", "正在读取…"));
+  else if (tab === "file") content = [h("div.review-path.mono", review.path), h("pre.whole", { tabindex: 0 }, review.text)];
+  else content = evidenceView(item, reading);
+  return h("aside.review-pane", { "data-key": item.revision, id: "review-pane", tabindex: -1, "aria-label": T("Review ", "核对 ") + item.id,
+    onkeydown: (event) => { if (event.key === "Escape" && !event.isComposing) closeReview(); } },
+    h("div.row.small", badge(item.id, "blue"), h("h2.grow.clamp", { title: item.title }, item.title), quiet(T("Close", "关闭"), closeReview)),
+    segments([["evidence", evidenceLabel()], ["file", T("Original record", "原文")], ["ask", T("Questions", "追问")]], tab, reviewTab),
+    content);
+}
+
 const factList = (facts) => facts.length > 0 && h("div.col.tight", facts.map(([name, text]) => h("div.fact", name && h("span", name), h("span.grow", text))));
 
 async function ask(item, question) {
   if (item.busy || !question.trim()) return;
-  if (await act("ask", { dir: S.dir, id: item.id, question })) set({ question: "" });
+  const drafts = ui.questions;
+  if (!await act("ask", { dir: S.dir, id: item.id, question })) return;
+  if (drafts.get(item.revision) === question) drafts.delete(item.revision);
+  render();
+  requestAnimationFrame(() => {
+    if (isReading(item)) document.querySelector(".review-pane .turn:last-child")?.scrollIntoView({ block: "start" });
+  });
 }
 
-/** Questions about a decision, answered by an agent that only reads. They come before the options: first understand, then choose. */
+/** Questions about a decision, answered by an agent that only reads. */
 function inquiry(item) {
-  const open = ui.asking === item.id;
-  if (!open && !item.turns.length) return null;
-  const question = open ? ui.question || "" : "";
+  const question = ui.questions.get(item.revision) || "";
   const ready = !item.busy && !S.desk.askProblem;
   const turns = item.turns.map((turn, index) => {
     const last = index === item.turns.length - 1;
@@ -1049,30 +1150,49 @@ function inquiry(item) {
       last && item.busy ? h("div.muted.cut", turn.looking ? T(`Looking into it: ${turn.looking}`, `正在查：${turn.looking}`) : T("Looking into it; this can take a few minutes…", "正在查，可能要几分钟…"))
         : h("div.row.wrap", h("span.muted.grow", facts), last && pill(T("Have the agents find out", "让 Agent 去查"), () => pass(turn.pass))));
   });
-  return h("div.inquiry", turns,
+  return h("div.inquiry",
+    h("div.conversation", { tabindex: 0 }, turns.length ? turns : [
+      h("h2", T("Ask about this record", "围绕这条记录追问")),
+      item.suggestions.map((text) => pill(text, () => ask(item, text), { disabled: !ready })),
+    ]),
     !item.busy && h("div.col.close",
-      !item.turns.length && h("div.row.wrap", item.suggestions.map((text) => pill(text, () => ask(item, text), { disabled: !ready }))),
-      h("div.row", h("div.grow", h("input", { type: "text", spellcheck: "false", autocomplete: "off", value: question, "data-key": "ask-" + item.id,
+      h("textarea", { rows: 3, maxlength: 2000, spellcheck: "false", value: question, "data-key": "ask-" + item.id,
         placeholder: item.turns.length ? T("Ask further…", "接着问…") : T("What do you need to know before you can decide?", "要弄清什么，才好决定？"),
-        "aria-label": T("Your question", "要问的问题"), oninput: (event) => set({ asking: item.id, question: event.target.value }), onkeydown: onEnter(() => ready && ask(item, question)) })),
-        primary(T("Ask", "提问"), () => ask(item, question), ready && !!question.trim())),
-      S.desk.askProblem ? h("div.note.amber", S.desk.askProblem)
-        : h("div.muted", T("Answered by an agent that only reads the files. It is a model's view, not a decision.", "由只读文件的 Agent 回答，是模型的看法，不算决定。"))));
+        "aria-label": T("Your question", "要问的问题"),
+        oninput: (event) => { ui.questions.set(item.revision, event.target.value); render(); },
+        onkeydown: (event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            if (ready) ask(item, event.target.value);
+          }
+        } }),
+      h("div.row", h("div.grow", S.desk.askProblem ? h("div.note.amber", S.desk.askProblem)
+        : h("div.muted", T("A read-only agent answers. You make the decision.", "Agent 只读文件，回答供你参考。决定由你记录。"))),
+        primary(T("Ask", "提问"), () => ask(item, question), ready && !!question.trim()))));
 }
 
 function itemCard(item) {
   const mine = ui.pick?.id === item.id && ui.pick.revision === item.revision ? ui.pick : null;
+  const evidence = item.facts[item.evidenceIndex];
+  const facts = item.facts.filter((_, index) => index !== item.evidenceIndex);
   const option = (key, label, means) => h("button.choice", { class: mine?.choice === key ? "on" : "", "aria-pressed": String(mine?.choice === key), onclick: () => pick(item.id, key) }, h("span.radio"), h("span.strong", label), h("span.grow.gray", means));
   const options = item.choices.map((choice) => option(choice.key, choice.label, choice.means));
   if (item.open) options.push(option("", options.length ? T("Something else", "都不选，自己写") : T("Write your decision", "写下你的决定"), ""));
   const answered = mine && (mine.choice || ui.answer.trim());
-  return h("div.card.wide", { "data-key": item.id },
-    h("div.row.top", badge(item.id, "amber"), h("div.grow", h("h2", item.title), h("div.muted", item.kind)), ui.asking !== item.id && !item.turns.length && pill(T("Ask why", "追问原因"), () => set({ asking: item.id, question: "" })), readButton(item.id)),
-    factList(item.facts), source(item.id), inquiry(item), h("div.col.close", options),
+  return h("div.card.wide.decision", { "data-key": item.id, class: isReading(item) ? "reading" : "" },
+    h("div.row.small", badge(item.id, "amber"), h("span.muted.grow", item.kind), readButton(item, "file")),
+    h("h2", item.title),
+    factList(facts),
+    (evidence || item.type === "issue" || item.type === "finding") && h("div.decision-evidence",
+      readButton(item, "evidence"),
+      evidence ? h("div.grow.mono", evidence[1]) : h("span.grow.muted", T("No evidence cited in this record.", "这条记录未注明证据。"))),
+    h("div.row.small", h("span.grow.strong", item.type === "issue" ? T("Should the port preserve this behavior?", "移植时要保留这种行为吗？") : T("Your decision", "你的决定")),
+      readButton(item, "ask")),
+    h("div.col.close", options),
     mine && h("div.col.close",
       !mine.choice && textInput("answer", T("Write what you decide", "写下你的决定")),
       textInput("note", T("Reason (optional)", "理由（可以不写）")),
-      h("div.row", primary(T("Record", "记录"), () => settle("decide", { id: item.id, revision: mine.revision, decision: mine.choice || ui.answer, note: ui.note }), named() && answered), pill(T("Cancel", "取消"), () => set({ pick: null })),
+      h("div.row.wrap", primary(T("Record", "记录"), () => settle("decide", { id: item.id, revision: mine.revision, decision: mine.choice || ui.answer, note: ui.note }), named() && answered), pill(T("Cancel", "取消"), () => set({ pick: null })),
         !named() ? h("span.note.amber", T("Write your name above first.", "先在上面写上你的名字。")) : !answered && h("span.note.amber", T("Write what you decide first.", "先写下你的决定。")))));
 }
 
@@ -1106,14 +1226,13 @@ function outcomeCard() {
 
 function decidePage() {
   const { items, draft, problem, waiting } = S.desk;
-  const head = title(T("Decisions", "决定"), T("Only you can decide these. No agent can do it for you, and nothing counts until it is recorded here.", "这些事只能由你决定，任何 Agent 都不能代做；在这里记下才算数。"));
+  const head = title(T("Decisions", "决定"), T("Review the evidence before choosing. Only you can record a decision, and your choice stays a draft until you do.", "先核对证据再选择，点击“记录”才会生效。只有你能记录决定。"));
   if (!items.length && !draft && !problem) {
     return [head, outcomeCard(), h("div.card.empty", avatar("researcher", 44), h("h2", T("Nothing to decide yet", "现在没有要你决定的事")), h("div.muted", T("When a port needs you, it appears here and is counted in the sidebar.", "移植过程中需要你的时候，会列在这里，左边也会显示数字。")))];
   }
   const decided = items.filter((item) => item.ruling);
-  return [head,
-    h("div.card", { style: "flex:none" }, h("div.row", avatar("researcher", 30), h("span.strong", T("Decided by", "决定人")), h("div", { style: "width:320px;max-width:50%" }, textInput("name", T("Your name, recorded with every decision", "你的名字，会和每个决定记在一起"))), h("div.grow"), h("span.muted.cut", S.dirShort))),
-    h("div.scroll", outcomeCard(), problem && h("div.note.red", problem),
+  const reading = items.find(isReading);
+  const list = h("div.scroll", outcomeCard(), problem && h("div.note.red", problem),
       h("h2", waiting ? T(`Waiting for you (${waiting})`, `等你决定（${waiting}）`) : T("Nothing is waiting for you", "没有在等你的事")),
       draft && contractCard(draft),
       items.filter((item) => !item.ruling).map(itemCard),
@@ -1124,7 +1243,10 @@ function decidePage() {
         const own = !item.choices.some((choice) => choice.key === decision);
         return h("div.line", { "data-key": item.id }, badge(item.id, "gray"), h("div.grow", h("div.cut", item.title), h("div.muted.cut", [by, at, note].filter(Boolean).join(" · "))), badge((item.decided || "").slice(0, 24), "green"),
           pill(T("Change", "更改"), () => { pick(item.id, own ? "" : decision); if (own) set({ answer: decision }); }));
-      })))];
+      })));
+  return [head,
+    h("div.card.decider", h("div.row.small", avatar("researcher", 30), h("span.strong", T("Decided by", "决定人")), h("div.grow", textInput("name", T("Your name, recorded with every decision", "你的名字，会和每个决定记在一起"))), h("span.muted.cut", S.dirShort))),
+    h("div.decision-layout", list, reading && reviewPane(reading))];
 }
 
 // ───────────── documents ─────────────
@@ -1480,7 +1602,7 @@ function render() {
     const fixed = ["terminal", "decide", "documents"].includes(ui.tab);
     const next = h("div", { id: "app" }, h("div.shell", sidebar(), h("main", { class: fixed ? "fixed" : "", "data-key": ui.tab },
       ui.offline && h("div.offline", S.server ? T("Connection lost. Reconnect from the desktop and check the job ID.", "连接中断，请从桌面重新连接并核对原任务编号。") : T("VeriPort has stopped. Start veriport web again in the terminal and open the new link.", "VeriPort 已经停了。在终端里重新运行 veriport web，再打开新的链接。")),
-      h("div.page", { class: ["overview", "timeline", "history"].includes(ui.tab) ? "tight" : "" }, projectBar(), PAGES[ui.tab]()))),
+      h("div.page", { class: ["overview", "timeline", "history"].includes(ui.tab) ? "tight" : ui.tab === "decide" && ui.reading ? "reviewing" : "" }, projectBar(), PAGES[ui.tab]()))),
       ui.folders && folderDialog(), ui.toast && h("div.toast", { role: "alert", onclick: () => set({ toast: "" }) }, ui.toast));
     patch(document.getElementById("app"), next);
     attach();

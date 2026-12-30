@@ -274,6 +274,14 @@ fn facts(facts: &[(&'static str, String)]) -> Vec<Value> {
 }
 
 fn item(item: &Item, asked: Option<&Inquiry>) -> Value {
+    use veriport_core::rulings::Kind;
+    let kind = match item.kind {
+        Kind::Issue => "issue",
+        Kind::Finding => "finding",
+        Kind::Advice => "advice",
+        Kind::Question => "question",
+        Kind::Worth => "worth",
+    };
     json!({
         "suggestions": inquiry::suggestions(item.kind),
         "busy": asked.is_some_and(|asked| asked.busy),
@@ -284,6 +292,8 @@ fn item(item: &Item, asked: Option<&Inquiry>) -> Value {
         "id": item.id,
         "revision": item.revision(),
         "kind": item.kind_label(),
+        "type": kind,
+        "evidenceIndex": item.evidence_index,
         // 只有待裁决事项可以不按选项、自己写答案。
         "open": item.kind == veriport_core::rulings::Kind::Question,
         "title": item.title,
