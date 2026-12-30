@@ -228,7 +228,7 @@ fn instructions(request: &str) -> String {
          - summary ({reader}, 2 to 4 short sentences): how far the round got, why it ended, and what took most of the time.\n\
          - lessons ({reader}, at most 4, one sentence each): what this round taught that changes how to go about the next one. Everyday words, no ids or file names.\n\
          - direction: \"narrow\" when, at the speed seen here, a round of this length cannot finish the scope; \"continue\" when what is left fits into another round; \
-         \"decide\" when the work cannot move until the researcher rules on something or supplies something.\n\
+         \"decide\" only when the next step truly requires a researcher ruling or authorization. Technical validation or Git failures need diagnosis. Evaluator setup and private data are needed for independent submission, not public development.\n\
          - why ({reader}, 1 to 2 sentences): the reason, with the numbers from <facts> or <timeline> that support it.\n\
          - prompt ({task}, 1 to 3 sentences, one paragraph): the request to start the next round with, written as the researcher would type it. Name the tool. \
          For \"narrow\", choose the part that people pick this tool for, not one that a common general tool already does as well, and make it as large as a round of this length can finish: \
@@ -319,11 +319,18 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// 几时做成了什么：看得出时间花在哪里。
 fn timeline(project: &Project) -> String {
-    const KINDS: [&str; 16] = ["init", "worth", "edit", "approve", "relock", "seal", "submit", "rejected", "crosscheck", "milestone", "branch", "review", "merge", "rollback", "delegate", "report"];
+    const KINDS: [&str; 18] = ["init", "worth", "edit", "approve", "relock", "seal", "submit", "rejected", "crosscheck", "milestone", "branch", "review", "merge", "rollback", "delegate", "report", "engineering", "evaluation"];
     let lines: Vec<String> = events::load(project)
         .iter()
         .filter(|event| KINDS.contains(&event.kind.as_str()))
-        .map(|event| format!("{} {} {}: {}\n", event.date().get(5..).unwrap_or_default(), event.clock().get(..5).unwrap_or_default(), if event.actor == "main" { "supervisor" } else { &event.actor }, clip(&event.title, 160)))
+        .map(|event| {
+            let title = if matches!(event.kind.as_str(), "engineering" | "evaluation") {
+                format!("{} · {}", event.title, event.detail)
+            } else {
+                event.title.clone()
+            };
+            format!("{} {} {}: {}\n", event.date().get(5..).unwrap_or_default(), event.clock().get(..5).unwrap_or_default(), if event.actor == "main" { "supervisor" } else { &event.actor }, clip(&title, 160))
+        })
         .collect();
     if lines.len() <= TIMELINE_HEAD + TIMELINE_TAIL {
         return lines.concat();

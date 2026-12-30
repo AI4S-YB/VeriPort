@@ -41,7 +41,8 @@ const TIMEOUT_NOTE =
 	"Pass `timeout` (in seconds) to a command that needs longer, such as a build or a benchmark, and never start one that waits for input. " +
 	"Use `veriport build`, `veriport test` and `veriport eval` in the project or milestone branch. Direct cargo commands run on the editing host. " +
 	"Check an interrupted job with `veriport jobs status <id>` before retrying. Request missing path permissions from the researcher. " +
-	"Use `veriport raise` for questions. Only the supervisor may run `veriport seal --milestone <id>` after validation returns." +
+	"Use plain `veriport raise` only for research choices. Log technical blockers with `veriport raise --kind engineering` or submission prerequisites with `--kind evaluation`. " +
+	"Only the supervisor may seal validated manifests after the validator returns." +
 	"\n" + (process.env.VERIPORT_HOST_GUIDE || (process.platform === "win32"
 		? "Windows host. Git Bash /tmp differs from native Python and file tools. Use project-relative paths such as target/veriport-tmp."
 		: "Use project-relative paths to share files between tools."));

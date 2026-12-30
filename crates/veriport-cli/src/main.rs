@@ -41,6 +41,72 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RaiseKind {
+    Research,
+    Engineering,
+    Evaluation,
+}
+
+impl RaiseKind {
+    fn record(self, project: &Project, milestone: Option<&str>, question: &str, options: &str, related: &str) -> Result<()> {
+        let (kind, title) = match self {
+            Self::Research => {
+                let id = veriport_core::rulings::ask(project, milestone, question, options, related)?;
+                println!("{id}");
+                return Ok(());
+            }
+            Self::Engineering => ("engineering", t!("Engineering follow-up", "工程排查")),
+            Self::Evaluation => ("evaluation", t!("Before independent submission", "独立评估前准备")),
+        };
+        if question.trim().is_empty() || !options.is_empty() {
+            bail!("{}", t!("Give the next action without --options. Decisions use --kind research.", "请说明下一步工作并去掉 --options。需要研究者决定时使用 --kind research。"));
+        }
+        if let Some(id) = milestone {
+            anyhow::ensure!(project.milestones()?.iter().any(|m| m.id == id), "invalid milestone {id}");
+        }
+        events::append(project, events::Event {
+            kind: kind.into(),
+            actor: events::current_actor(project),
+            title: milestone.map_or_else(|| title.to_owned(), |id| format!("[{id}] {title}")),
+            detail: [question.trim(), related.trim()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n"),
+            ..Default::default()
+        })?;
+        println!("{}", tf!("Recorded in the timeline ({title}). No ruling requested.", "已写入时间线（{title}），无需裁决。"));
+        Ok(())
+    }
+}
+
+/// A prepared handoff and any additional control manifests to review with it.
+#[derive(clap::Args)]
+struct Selection {
+    #[arg(long)]
+    milestone: Option<String>,
+    /// Include these prepared science-only milestones in the same validation and seal
+    #[arg(long, requires = "milestone", value_delimiter = ',', value_name = "ID,ID")]
+    with_controls: Vec<String>,
+}
+
+impl Selection {
+    fn ids(&self) -> Vec<String> {
+        self.milestone.iter().chain(&self.with_controls).cloned().collect()
+    }
+}
+
+fn suggest_controls(project: &Project, id: &str) {
+    match veriport_core::evidence::suggest_controls(project, id) {
+        Ok(ids) if !ids.is_empty() => {
+            let others = ids.join(",");
+            eprintln!("{}", tf!(
+                "Review the related controls with veriport validate --milestone {id} --with-controls {others}. If appropriate, seal with the same selection. This leaves their remaining acceptance work pending.",
+                "可用 veriport validate --milestone {id} --with-controls {others} 联合核验相关对照。核实后按相同范围封存，后续里程碑仍需补齐各自的验收。"
+            ));
+        }
+        Err(e) => eprintln!("{}", tf!("Cannot inspect related controls ({e})", "未能检查相关对照（{e}）")),
+        _ => {}
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Connect to the server scheduler, exchange source files and run jobs
@@ -88,18 +154,20 @@ enum Command {
         by: String,
     },
     /// Seal newly added reference results and acceptance checks
-    Seal {
-        #[arg(long)]
-        milestone: Option<String>,
-    },
+    Seal(Selection),
     /// Check the reference against metamorphic relations before sealing
-    Validate {
-        #[arg(long)]
-        milestone: Option<String>,
+    Validate(Selection),
+    /// Move an old question to the timeline or restore it, without recording a decision
+    RouteQuestion {
+        id: String,
+        #[arg(long, value_enum)]
+        kind: RaiseKind,
     },
-    /// Append a question for the researcher and reserve its ID atomically
+    /// Reserve a research question ID, or record work in the timeline without requesting a ruling
     Raise {
         question:String,
+        #[arg(long, value_enum, default_value = "research")]
+        kind: RaiseKind,
         #[arg(long)] milestone:Option<String>,
         #[arg(long,default_value="")] options:String,
         #[arg(long,default_value="")] related:String,
@@ -124,6 +192,9 @@ enum Command {
     },
     /// Preview or restore original bytes while keeping the existing lock
     Recover {
+        /// Complete an empty, interrupted Git for Windows initialization, keeping all existing files
+        #[arg(long, conflicts_with_all = ["milestone", "from"])]
+        git: bool,
         #[arg(long, conflicts_with = "apply")]
         dry_run: bool,
         #[arg(long)]
@@ -1058,6 +1129,10 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
             println!("{}", serde_json::to_string_pretty(&result)?);
             Ok(ExitCode::SUCCESS)
         })(),
+        Command::Recover { git: true, apply: false, .. } => (|| {
+            println!("{}", snapshots::recover_git(&Project::discover(dir)?, false)?);
+            Ok(ExitCode::SUCCESS)
+        })(),
         Command::Recover { apply: false, milestone, from, .. } => (|| {
             let project = Project::discover(dir)?;
             let source = from.as_ref().map(|path| dir.join(path));
@@ -1207,12 +1282,21 @@ fn standalone(command: &Command, dir: &Path) -> Option<Result<ExitCode>> {
                 other => parse_lang(other)?,
             };
             std::fs::create_dir_all(dir).with_context(|| tf!("cannot create directory {}", "无法创建目录 {}", dir.display()))?;
+            let fresh = !dir.join(veriport_core::project::GUARD).try_exists()?;
+            let check_git = fresh && snapshots::find_git().is_some();
+            if check_git {
+                snapshots::check_worktrees(&dir.canonicalize()?)?;
+            }
             let created = template::init(dir, request)?;
             if let (false, Ok(project)) = (created.is_empty(), Project::discover(dir)) {
                 project.set_report_lang(report_lang)?;
                 events::record(&project, "init", t!("Project created", "建立项目"), request.as_str());
                 let own = project.root.join(".git").exists();
-                snapshots::record(&project, Moment::Init, request, None);
+                if check_git && !own {
+                    snapshots::snapshot(&project, Moment::Init, request, None)?;
+                } else {
+                    snapshots::record(&project, Moment::Init, request, None);
+                }
                 if let Some(outer) = snapshots::surrounding(&project.root).filter(|_| !own) {
                     println!("{}", tf!("The project is inside the git repository {}. It keeps its history in its own repository; nothing is committed to the outer one", "项目在 git 仓库 {} 里面。它的历史存在自己的仓库里，不会往外层仓库提交任何东西", outer.display()));
                 }
@@ -1428,10 +1512,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
     events::current_actor(&project);
     if let Some(mark) = branches::mark(&project.root) {
         match &cli.command {
-            Command::Raise {question,milestone,options,related}=>{
+            Command::Raise {question,milestone,options,related,kind}=>{
                 if milestone.as_ref().is_some_and(|m|*m!=mark.milestone){bail!("wrong milestone for branch")}
-                let id=veriport_core::rulings::ask(&branches::home(&project),Some(&mark.milestone),question,options,related)?;
-                println!("{id}");
+                kind.record(&branches::home(&project),Some(&mark.milestone),question,options,related)?;
                 return Ok(ExitCode::SUCCESS);
             }
             // 记录只有一份，在主项目里；从分支里写也写到那里。
@@ -1773,6 +1856,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if outcome.created {
                 events::record(&project, "shadow", t!("Created the working copy for the shadow implementation", "建立对照实现的工作副本"), target.display().to_string());
                 println!("{}", tf!("Created the copy for the shadow implementation: {} ({} files)", "已建立对照实现的副本：{}（{} 个文件）", target.display(), outcome.copied));
+                if outcome.unsealed > 0 {
+                    println!("{}", tf!("Skipped {} unsealed evidence files. Sync again after sealing.", "已跳过 {} 个未封存的证据文件，后续封存后再同步。", outcome.unsealed));
+                }
                 if outcome.left_out > 0 {
                     println!("{}", tf!("{} implementation files were left out. The copy is best created before the first implementation is started", "没有带过去的实现文件 {} 个。副本最好在第一份实现动笔之前建立", outcome.left_out));
                 }
@@ -1832,30 +1918,54 @@ fn run(cli: Cli) -> Result<ExitCode> {
             snapshots::record(&project, Moment::Relock, &by, None);
             println!("{}", tf!("Relocked (approved by: {by}, {} evidence files)", "已重新锁定（批准人：{by}，证据文件 {} 个）", lock.evidence.len()));
         }
+        Command::Recover { git: true, apply, .. } => {
+            println!("{}", snapshots::recover_git(&project, apply)?);
+        }
         Command::Recover { apply, milestone, from, .. } => {
             let source = from.map(beside);
             let plan = veriport_core::evidence::recover(&project, milestone.as_deref(), source.as_deref(), apply)?;
             println!("{}", serde_json::to_string_pretty(&plan)?);
             if apply { lock::require_intact(&project)?; }
         }
-        Command::Raise{question,milestone,options,related}=>{
-            let id=veriport_core::rulings::ask(&project,milestone.as_deref(),&question,&options,&related)?;
-            println!("{id}");
+        Command::RouteQuestion { id, kind } => {
+            use veriport_core::rulings::{route_question, WorkKind};
+            let route = match kind {
+                RaiseKind::Engineering => Some(WorkKind::Engineering),
+                RaiseKind::Evaluation => Some(WorkKind::Evaluation),
+                RaiseKind::Research => None,
+            };
+            route_question(&project, &id, route)?;
+            println!("{}", tf!("Updated category for {id}. Queue and rulings unchanged.", "已更新 {id} 的分类，原问题和裁决保持不变。"));
         }
-        Command::Validate { milestone } => {
+        Command::Raise{question,milestone,options,related,kind}=>{
+            kind.record(&project,milestone.as_deref(),&question,&options,&related)?;
+        }
+        Command::Validate(selection) => {
             use veriport_core::eval::validation;
-            let selected=validation::declarations(&project,milestone.as_deref())?;
-            let audit=validation::inspect(&project,&selected)?;
+            let audit = if selection.with_controls.is_empty() {
+                let selected = validation::declarations(&project, selection.milestone.as_deref())?;
+                validation::inspect(&project, &selected)?
+            } else {
+                validation::inspect_prepared(&project, &selection.ids())?
+            };
             println!("{}",serde_json::to_string_pretty(&audit)?);
+            if !audit.conflicts.is_empty() {
+                if let Some(id) = &selection.milestone {
+                    suggest_controls(&project, id);
+                }
+            } else if !audit.reference_alerts.is_empty() {
+                eprintln!("{}", t!("The reference failed controls. Check their basis. These alerts alone do not block sealing.", "参考软件未通过部分对照。请核实依据，这些异常本身不阻止封存。"));
+            }
             return Ok(if audit.conflicts.is_empty() && audit.reference_alerts.is_empty(){ExitCode::SUCCESS}else{ExitCode::FAILURE});
         }
         Command::Prepare { milestone, files } => {
             let n = veriport_core::evidence::prepare(&project, &milestone, &files)?;
             println!("{}", tf!("Prepared {n} files for {milestone}", "已为 {milestone} 准备 {n} 个文件"));
         }
-        Command::Seal { milestone } => {
-            let (added, survey) = match milestone {
-                Some(id) => veriport_core::evidence::seal(&project, &id)?,
+        Command::Seal(selection) => {
+            let (added, survey) = match selection.milestone.as_deref() {
+                Some(_) if !selection.with_controls.is_empty() => veriport_core::evidence::seal_many(&project, &selection.ids())?,
+                Some(id) => veriport_core::evidence::seal(&project, id)?,
                 None => steady::seal(&project)?,
             };
             if !added.is_empty() {
@@ -1864,6 +1974,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 events::record(&project, "seal", tf!("Sealed {} evidence files", "封存 {} 个证据文件", added.len()), format!("{}{more}", shown.join(t!(", ", "、"))));
             }
             println!("{}", tf!("Sealed {} new files", "新封存 {} 个文件", added.len()));
+            if !selection.with_controls.is_empty() {
+                let ids = selection.with_controls.join(", ");
+                println!("{}", tf!("Included controls for {ids}. Prepare their remaining cases in new files.", "本次包含 {ids} 的科学对照。请另增文件补齐各阶段剩余用例。"));
+            }
             for rel in added {
                 println!("  {rel}");
             }

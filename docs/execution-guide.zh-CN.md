@@ -20,6 +20,8 @@ Agent 进程继承启动 VeriPort 时已有的代理环境变量。界面只显�
 
 Windows 解压包也可双击 `scripts\start-native-git.cmd`，仅为这次桌面启动忽略自定义 Git 路径，使用本机 Git。正常双击 `bin\veriport-ui.exe` 会保留已有设置。
 
+新建项目时，`veriport init` 会用找到的 Git 在项目上级目录临时创建一次提交和里程碑工作树。预检失败时，先确认上级目录可写、Git 支持 worktree，再重试。若未找到 Git，仍能建立项目文件，快照和分支需安装 Git 后才能使用。运行 `veriport history` 确认首份快照。仅用于去掉 Windows 长路径前缀并转发参数的旧批处理脚本会直接使用其中的 `git.exe`。包含其他操作的自定义脚本保留原行为。
+
 桌面“Agent 活动”保留原始失败记录。只有同一次派工中，同一个命令或读取路径在失败之后重新发起并成功，才会显示“重试成功”。换路径或换工具后成功不会回改原来的失败记录。
 
 ## 选择环境
@@ -98,7 +100,35 @@ build 与 test 在干净的工作目录运行 candidate.yaml 的 build 和 unit 
 
 ## 准备、发布与恢复
 
-验证角色一次处理一个里程碑，完成后运行 `veriport prepare M1 --file tests/acceptance/cases/m1.yaml`，每份用例或探测清单各用一次 `--file`。主管在角色交回后执行 `veriport seal --milestone M1`。清单需明确属于该里程碑。发布时再次核对哈希。新参考结果只能采集到未使用过的目录。全局 seal 只适用于没有并发准备任务的兼容流程。
+验证角色一次处理一个里程碑，完成后运行 `veriport prepare M1 --file tests/acceptance/cases/m1.yaml`，每份用例或探测清单各用一次 `--file`。新参考结果只能采集到未使用过的目录。交回后，主管用 `veriport validate --milestone M1` 核验，确认后用 `veriport seal --milestone M1` 封存。无参数的全局封存会纳入所有未封存的验收材料，仅适用于无并发准备任务且全部材料已核对的兼容流程。
+
+### 跨里程碑科学对照
+
+例如，M1 的结果依赖 M4 和 M6 的科学对照。保留用例原有归属。验证角色分别准备 M4 和 M6 的对照清单，每份清单只能包含带 `science` 的公开用例，输入放在 `tests/fixtures/`，参考结果放在 `tests/oracle/`。普通用例、留出声明和探测另存，等相应阶段再准备。其他里程碑仅做过 `prepare` 不会自动参与 M1 的核验。
+
+```powershell
+veriport prepare M4 --file tests/acceptance/cases/m4-controls.yaml
+veriport prepare M6 --file tests/acceptance/cases/m6-controls.yaml
+veriport validate --milestone M1 --with-controls M4,M6
+```
+
+若使用远端执行机，核验前用相同的 `--milestone M1 --with-controls M4,M6` 参数执行 `veriport env preview --for validate` 和相应授权。查看核验输出中的 `conflicts` 与 `reference_alerts`。前者会阻止封存。仅有后者时，`validate` 也会返回非零退出码。核对原始定义、手算期望值和参考输出，确认参考软件确有偏差后，保留对照和差异记录。主管可单独运行 `veriport seal --milestone M1 --with-controls M4,M6`。同批封存会重新核对文件和归属。M4、M6 仍需另增文件补齐各自的验收用例。
+
+### 先完成公开验证
+
+旧项目如果把工程故障排进待裁决列表，研究者可用 `veriport route-question Q5 --kind engineering` 把该条转到时间线。独立评估准备事项选 `--kind evaluation`。用 `--kind research` 可恢复显示。操作保留原文与编号，不写入裁决。已裁决的问题和控制暂停状态的问题不能转出。原文变更或编号重复时，界面会重新显示问题。
+
+程序发生超时，先用有时限的隔离测试区分运行缓慢与确实无法终止。确认死循环后，移植版应在触发条件下返回明确的非零错误，避免输出无效结果。验收用例应检查该错误、相邻的正常输入和无成功输出。保留参考超时记录供审核，超时本身不能作为移植成功的依据。已锁定的行为约定如需调整，先由研究者审核差异。
+
+独立验收环境尚未就绪时，继续公开用例开发、`veriport eval`、合并和交叉检验。把私有数据需求汇总在 `validation/holdout-request.md`。工程故障用 `veriport raise --kind engineering "构建错误、证据路径和下一步" --milestone M1`，独立提交前的准备事项用 `veriport raise --kind evaluation "请验收方确认留出数据版本"`。两者都只写时间线，不加 `--options`，不产生待裁决编号。可用 `veriport log` 查阅。
+
+公开检查通过后再核对受信公钥、隔离环境和留出数据，运行 `veriport submit`。仅在当前代码的签名结果覆盖该里程碑所需用例并满足契约后，才可标为通过。若须修改已锁定的验收方配置，由研究者先核对全部待锁定材料，亲自重新锁定并同步验收方，复查受影响的结果。
+
+### 恢复初始化中断的 Git 仓库
+
+旧版 Windows 项目若提示缺少 `.git/objects`，先停下写入、备份项目，在项目内运行 `veriport recover --git --dry-run`。只有确认残留来自空仓库初始化中断后，才由研究者运行 `veriport recover --git --apply`。它保留原有 HEAD、配置和项目文件，补建对象目录及排除规则，将当前状态记为 `veriport-snapshots` 上的第一份快照。用 `veriport history` 核对。已有引用、索引、非默认配置或其他 Git 元数据时会拒绝修复。此功能无法还原遗失的提交，请保留原目录并从备份核查。
+
+### 恢复验收材料
 
 `veriport recover --dry-run` 列出损坏路径、当前和预期哈希、可用快照。也可以加 `--from <备份根目录>` 提供原有相对目录结构。研究者确认后使用 `--apply`，可选 `--milestone M1` 只恢复有归属登记的文件。原有损坏字节和恢复日志保存在用户目录的 vault 中。最后执行 `veriport check`。找不到完全匹配的原件时保留阻塞状态，不要用重新封存或重锁替代恢复。
 

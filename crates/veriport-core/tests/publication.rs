@@ -1,6 +1,6 @@
 //! Capture and seal invariants exercised by the M9 / M10 regression.
 use std::fs;
-use veriport_core::{effort, eval, lock, storage, template, Project};
+use veriport_core::{branches, effort, eval, eval::validation, evidence, lock, storage, template, Project};
 
 fn fixture(name: &str) -> Project {
     let root = std::env::temp_dir()
@@ -80,6 +80,151 @@ fn milestone_seal_uses_only_the_finished_manifest() {
     assert!(!added.iter().any(|s| s.contains("later")));
     assert!(seal(&p, "M1").unwrap().0.is_empty());
     assert!(lock::load(&p).unwrap().milestones["M1"].contains("tests/fixtures/input/a"));
+}
+
+// The first milestone has a passing control. The reference's recorded
+// discrepancy can only be exposed by a different milestone's API.
+const FIRST: &str = "tests/acceptance/cases/first.yaml";
+const CONTROL: &str = "tests/acceptance/cases/control.yaml";
+const EXTRA: &str = "tests/acceptance/cases/extra.yaml";
+const SHARED: &str = "tests/fixtures/input/n";
+const RESULT: &str = "tests/oracle/two.txt";
+
+fn scientific_fixture(name: &str) -> Project {
+    let p = fixture(name);
+    fs::create_dir_all(p.path("tests/acceptance/cases")).unwrap();
+    fs::create_dir_all(p.path("decisions/reference")).unwrap();
+    fs::write(p.path("decisions/reference/R0001.md"), "---\nid: R0001\ntitle: sign error\nkind: inconsistency\naffects_results: yes\nhandling: reproduced\nevidence: ref.py:2\nimpact: sign\n---\n").unwrap();
+    fs::write(p.path(SHARED), "1").unwrap();
+    for (id, milestone, path, value, issues) in [
+        ("one", "M1", FIRST, 1, ""),
+        ("two", "M2", CONTROL, -1, "R0001"),
+    ] {
+        fs::write(p.path(&format!("tests/oracle/{id}.txt")), format!("n {value}\n")).unwrap();
+        fs::write(p.path(path), format!(r#"cases:
+- id: {id}
+  milestone: {milestone}
+  input: tests/fixtures/input
+  run: cat
+  outputs: [{{path: n.txt, oracle: tests/oracle/{id}.txt}}]
+  science:
+    - id: sign
+      output: n.txt
+      source: one minus zero
+      expected: ["n 1"]
+      mutations: [negate]
+      issues: [{issues}]
+"#)).unwrap();
+    }
+    p
+}
+
+#[test]
+fn controls_are_verified_together_and_owned_separately() {
+    let p = scientific_fixture("combined");
+    let group = ["M1".into(), "M2".into()];
+    assert_eq!(branches::plan(&p, 3).unwrap().prepare, ["M1", "M2"]);
+    evidence::prepare(&p, "M1", &[FIRST.into()]).unwrap();
+    let plan = branches::plan(&p, 3).unwrap();
+    assert_eq!(plan.review, ["M1"]);
+    assert!(plan.prepare.is_empty());
+    fs::write(p.path(EXTRA), "cases: [unfinished").unwrap();
+    fs::write(p.path("tests/oracle/unrelated.txt"), "in progress").unwrap();
+    assert!(evidence::seal_many(&p, &[]).is_err());
+    assert!(evidence::seal_many(&p, &["M1".into(), "M1".into()]).is_err());
+    assert!(evidence::seal_many(&p, &group).is_err());
+    assert!(evidence::suggest_controls(&p, "M1").unwrap().is_empty());
+    evidence::prepare(&p, "M2", &[CONTROL.into()]).unwrap();
+    assert_eq!(evidence::suggest_controls(&p, "M1").unwrap(), ["M2"]);
+    assert!(evidence::seal(&p, "M1").is_err()); // a handoff alone never grants coverage
+    assert_eq!(validation::declarations_many(&p, &group).unwrap(), [CONTROL, FIRST]);
+    let audit = validation::inspect_prepared(&p, &group).unwrap();
+    assert!(audit.conflicts.is_empty(), "{audit:?}");
+    assert_eq!((audit.passed.len(), audit.reference_alerts.len()), (1, 1));
+    assert!(lock::load(&p).unwrap().evidence.is_empty());
+    let (added, survey) = evidence::seal_many(&p, &group).unwrap();
+    assert_eq!(survey.relations.reference_alerts, audit.reference_alerts);
+    let locked = lock::load(&p).unwrap();
+    assert!(locked.milestones["M1"].contains(FIRST) && !locked.milestones["M1"].contains(RESULT));
+    assert!(locked.milestones["M2"].contains(RESULT) && !locked.milestones["M2"].contains(FIRST));
+    assert!(locked.milestones.values().all(|owned| owned.contains(SHARED)));
+    assert_eq!(added.iter().filter(|path| *path == SHARED).count(), 1);
+    assert!(!locked.evidence.contains_key(EXTRA));
+    assert!(!locked.evidence.contains_key("tests/oracle/unrelated.txt"));
+    assert!(locked.control_only.contains("M2") && !locked.control_only.contains("M1"));
+    let plan = branches::plan(&p, 3).unwrap();
+    assert!(plan.review.is_empty());
+    assert_eq!(plan.prepare, ["M2"]);
+    assert!(evidence::seal_many(&p, &group).unwrap().0.is_empty());
+    assert!(evidence::suggest_controls(&p, "M1").unwrap().is_empty());
+    assert!(evidence::seal(&p, "M2").unwrap().0.is_empty());
+    assert!(lock::load(&p).unwrap().control_only.contains("M2"));
+
+    // Only new primary case declarations finish the preparation step.
+    fs::write(p.path(EXTRA), "cases:\n- id: extra\n  milestone: M2\n  input: tests/fixtures/input\n  run: cat\n  outputs: [{path: n.txt, oracle: tests/oracle/two.txt}]\n").unwrap();
+    evidence::prepare(&p, "M2", &[EXTRA.into()]).unwrap();
+    evidence::seal(&p, "M2").unwrap();
+    assert!(lock::load(&p).unwrap().control_only.is_empty());
+    assert!(branches::plan(&p, 3).unwrap().prepare.is_empty());
+    evidence::prepare(&p, "M2", &[CONTROL.into()]).unwrap();
+    evidence::seal_many(&p, &group).unwrap();
+    assert!(lock::load(&p).unwrap().control_only.is_empty());
+}
+
+#[test]
+fn active_stale_or_invalid_controls_never_publish_the_primary() {
+    let p = scientific_fixture("control-guards");
+    let group = ["M1".into(), "M2".into()];
+    let before = fs::read(p.path("veriport/lock.json")).unwrap();
+    let refused = || {
+        assert!(validation::inspect_prepared(&p, &group).is_err());
+        assert!(evidence::seal_many(&p, &group).is_err());
+        assert!(evidence::suggest_controls(&p, "M1").unwrap().is_empty());
+        assert_eq!(fs::read(p.path("veriport/lock.json")).unwrap(), before);
+    };
+    effort::validation_hook(&p, "prepare M2", "running", false).unwrap();
+    evidence::prepare(&p, "M1", &[FIRST.into()]).unwrap();
+    evidence::prepare(&p, "M2", &[CONTROL.into()]).unwrap();
+    refused();
+    effort::validation_hook(&p, "prepare M2", "running", true).unwrap();
+    fs::write(p.path(RESULT), "n 1\n").unwrap();
+    refused();
+    evidence::prepare(&p, "M2", &[CONTROL.into()]).unwrap();
+    // This handoff is fresh, but the control does not expose the issue.
+    assert!(evidence::suggest_controls(&p, "M1").unwrap().is_empty());
+    assert!(!validation::inspect_prepared(&p, &group).unwrap().conflicts.is_empty());
+    assert!(evidence::seal_many(&p, &group).is_err());
+    assert_eq!(fs::read(p.path("veriport/lock.json")).unwrap(), before);
+    fs::remove_file(p.path(RESULT)).unwrap();
+    refused();
+}
+
+#[test]
+fn extra_handoffs_must_contain_only_public_scientific_cases() {
+    let p = scientific_fixture("controls-only");
+    let group = ["M1".into(), "M2".into()];
+    evidence::prepare(&p, "M1", &[FIRST.into()]).unwrap();
+    let extra = "cases:\n- id: extra\n  milestone: M2\n  input: tests/fixtures/input\n  run: cat\n  outputs: [{path: n.txt, oracle: tests/oracle/two.txt}]\n";
+    let probe = "tests/acceptance/probes/probe.yaml";
+    fs::create_dir_all(p.path("tests/acceptance/probes")).unwrap();
+    for (file, text) in [
+        (probe, extra.replace("cases:", "probes:").replace(", oracle: tests/oracle/two.txt", "")),
+        (EXTRA, extra.into()),
+        (EXTRA, extra.replace("tests/fixtures/input", "holdout/private")),
+    ] {
+        fs::write(p.path(file), text).unwrap();
+        evidence::prepare(&p, "M2", &[CONTROL.into(), file.into()]).unwrap();
+        assert!(validation::declarations_many(&p, &group).is_err());
+        assert!(evidence::seal_many(&p, &group).is_err());
+        assert!(evidence::suggest_controls(&p, "M1").unwrap().is_empty());
+    }
+    // Duplicate case IDs across two individually valid handoffs.
+    let control = fs::read_to_string(p.path(CONTROL)).unwrap();
+    fs::write(p.path(CONTROL), control.replace("id: two", "id: one")).unwrap();
+    evidence::prepare(&p, "M2", &[CONTROL.into()]).unwrap();
+    assert!(evidence::suggest_controls(&p, "M1").unwrap().is_empty());
+    assert!(evidence::seal_many(&p, &group).is_err());
+    assert!(lock::load(&p).unwrap().evidence.is_empty());
 }
 
 #[test]

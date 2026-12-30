@@ -168,12 +168,15 @@ fn veriport_calls(command: &str) -> Vec<(String, Vec<String>)> {
 
 // These commands also control transfers from uninitialized directories.
 fn researcher_controls(commands: &[String]) -> Option<Decision> {
-    commands.iter().any(|s| matches!(s.as_str(), "env" | "audit" | "backup-evidence" | "recover" | "worker" | "worker-process" | "hosted"))
+    commands.iter().any(|s| matches!(s.as_str(), "env" | "audit" | "backup-evidence" | "recover" | "worker" | "worker-process" | "hosted" | "route-question"))
         .then(|| Decision::Deny(t!("Environment, transfer and recovery controls are reserved for the researcher", "环境、传输与恢复操作由研究者控制").into()))
 }
 
 impl GuardConfig {
     pub fn decide(&self, locked: bool, role: &str, op: Op, rel: &str) -> Decision {
+        if op == Op::Write && rel.eq_ignore_ascii_case(crate::rulings::ROUTES) {
+            return Decision::Deny(t!("Only the researcher may reroute an existing question", "已有问题只能由研究者重新分类").into());
+        }
         if op==Op::Write && rel.eq_ignore_ascii_case(crate::rulings::QUEUE) {
             return Decision::Deny(t!("Use veriport raise so the scheduler allocates a unique question ID", "请用 veriport raise，由调度器分配问题编号").into());
         }
@@ -359,6 +362,9 @@ impl GuardConfig {
             return key_denied();
         }
         // 研究者的决定只能由 veriport decide 追加。编辑工具由规则拦，这里拦 shell 命令。
+        if mentions_path(command, "question-routes.json") {
+            return Decision::Deny(t!("Only the researcher may reroute an existing question", "已有问题只能由研究者重新分类").into());
+        }
         if mentions_path(command, RULINGS_FILE) {
             return Decision::Deny(
                 t!(
