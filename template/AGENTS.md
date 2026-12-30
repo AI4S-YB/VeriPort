@@ -26,7 +26,7 @@ and its result is signed; the holdout data exists only there.
 | `veriport/ledger.md` | Progress ledger, append-only | The main session |
 | `veriport/events.jsonl` | Event log, for looking back over the timeline | **May only be appended to by veriport commands and hooks** |
 | `specs/` | Specs of algorithms and formats; `specs/performance.md` is the performance design (which kernels process in batches, how memory is laid out, the direction for SIMD), and the implementation follows its structure from the first version on | The spec-writer |
-| `decisions/` | Design decision records; `queue.md` holds the pending decisions for the researcher; `reference/` holds issues in the reference software itself (`veriport issue new`); `advice/` holds advice for after reproduction (`veriport advice new`); `rulings.json` holds the researcher's decisions (only the researcher may run `veriport decide`) | Submit questions with `veriport raise`. Leave rulings to the researcher. |
+| `decisions/` | Design decision records; `queue.md` holds the pending decisions for the researcher; `reference/` holds issues in the reference software itself (`veriport issue new`); `advice/` holds advice for after reproduction (`veriport advice new`); `rulings.json` holds the researcher's decisions (only the researcher may run `veriport decide`) | Only unresolved scientific or scope choices use `veriport raise`. The researcher alone records rulings. |
 | `references/` | Reference software source code, papers | The profiler |
 | `src/`, `Cargo.toml`, `tests/unit/` | The Rust implementation and its own tests | The implementer, the perf agent |
 | `vendor/veriport-trace/` | Stage counts library; the implementation must use it | Must not be modified |
@@ -59,9 +59,17 @@ and its result is signed; the holdout data exists only there.
 
 ## Execution environment
 
-Use the commands below inside the active project or branch. They honor the researcher's choice of build machine. Raw Cargo and shell commands run on the editing host. A Windows checkout may have no WSL or Rust installation. Keep paths relative and use approved reference resources with `{input}` and `{out}`. If an operation needs new path grants, hand the affected paths and scope to the researcher. If connectivity fails, check the existing job ID before retrying. Keep working on unrelated branches while waiting for a decision.
+Use the commands below inside the active project or branch. They honor the researcher's choice of build machine. Raw Cargo and shell commands run on the editing host. A Windows checkout may have no WSL or Rust installation. Keep paths relative and use approved reference resources with `{input}` and `{out}`. If an operation needs new path grants, hand the affected paths and scope to the researcher. If connectivity fails, check the existing job ID before retrying. While waiting for a ruling, continue work that is independent of it.
 
-Never change the environment, SSH targets, isolation, trust policy, snapshots or upload grants. Stop on an integrity error and ask the researcher to preview recovery. Never allocate question IDs by hand. The validator returns its manifest to the supervisor. The supervisor validates and seals that milestone only.
+Never change the environment, SSH targets, isolation, trust policy, snapshots or upload grants. Stop on an integrity error and ask the researcher to preview recovery. Never allocate question IDs by hand. The validator returns its manifest to the supervisor. Only the supervisor seals validated manifests. By default seal one milestone. A validation gap can require other prepared controls in the same explicitly named batch.
+
+## Handling blockers and decisions
+
+- Prioritize the first usable milestone. If it stalls, isolate the first failure and assign the smallest repair with a verification command. Pause downstream preparation that shares the blocker. Retry only after a concrete change. Treat the preparation window as a limit.
+- Report build, capture, manifest or environment problems with `veriport raise --kind engineering "failure and next action" --milestone M1`. Use `--kind evaluation` for an independent submission prerequisite. These events create no pending decision. Include the error, evidence, owner and next test in the handoff. The supervisor logs them in `veriport/ledger.md`. Request researcher-only setup or access directly when needed.
+- Reserve the decision queue for scientific interpretation, result changes and scope choices. Cite actual input, file and line references, observed output and the consequences of each option. Reuse an existing issue or finding when it already asks for the ruling. Silence and defaults cannot authorize a change.
+- Never copy a hang into the port. Use a bounded reference probe. A timeout alone does not prove nontermination. For a confirmed loop, fail explicitly and finitely without emitting a fabricated result. Record the reference evidence and the port's behavioral difference, test the boundary and leave acceptance to the researcher.
+- Seal and test public cases first. Declare holdout cases and document data requirements in `validation/holdout-request.md` without accessing private data. Defer private provisioning and the signing environment until submission. Only the researcher can change and relock evaluator settings. Require current, independently signed results covering the required holdout before recording a pass.
 
 ## Common commands
 
@@ -73,7 +81,7 @@ veriport build           # build from declared sources on the selected execution
 veriport test            # run the declared unit command there
 veriport eval            # unsigned development evaluation of the current scope
 veriport jobs status ID  # reconcile a remote job
-veriport raise "Question" --options "A. First B. Second"   # allocate the ID centrally
+veriport raise "Scientific choice" --options "A. First B. Second"   # researcher ruling
 veriport history         # snapshots the tool takes at each evaluation, passed milestone and approval; with an id, the files changed in it; --regressions: checks that used to pass and what changed since
 veriport submit          # submit to the independent evaluation environment: the holdout data runs there, results are signed
 veriport shadow <dir>    # set up a working copy for the shadow implementation; if it already exists, sync the additions to the acceptance evidence
@@ -87,6 +95,9 @@ veriport finding new     # create a new finding
 veriport prepare M1 --file tests/acceptance/cases/m1.yaml  # validator, repeat --file as needed
 veriport validate --milestone M1   # check the reference and relations first
 veriport seal --milestone M1   # supervisor, after the validator returns
+# Only for prepared public science controls in separate manifests, no probes or holdout
+veriport validate --milestone M1 --with-controls M4,M5,M6
+veriport seal --milestone M1 --with-controls M4,M5,M6  # after checking conflicts is empty and reviewing reference_alerts
 veriport check           # verify that the sealed content has not been altered
 veriport report          # generate validation/REPORT.md
 ```

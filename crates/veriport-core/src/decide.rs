@@ -178,7 +178,7 @@ fn cells(line: &str) -> Vec<String> {
 fn questions(project: &Project) -> Vec<Item> {
     let duplicates=rulings::duplicates(project);
     let mut items = Vec::new();
-    for (id,line) in rulings::rows(project) {
+    for (id,line) in rulings::decision_rows(project) {
         let row=cells(&line);
         // 格数比表头多，说明正文里有没转义的竖线，分不清哪格是选项：整行原样给人看。
         let (question, choices, related) = if row.len() > 5 {

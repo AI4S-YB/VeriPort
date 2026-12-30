@@ -30,6 +30,9 @@ use crate::owners::{self, canonical, Survey};
 use crate::project::{self, Project, State};
 use crate::{attest, branches, checks, launch, lock, shadow};
 
+mod bootstrap;
+pub use bootstrap::{check_worktrees, recover_git};
+
 /// 快照所在的分支。
 pub const BRANCH: &str = "veriport-snapshots";
 const REF: &str = "refs/heads/veriport-snapshots";
@@ -50,7 +53,12 @@ const LEDGER: &str = "veriport/ledger.md";
 /// 能用的 git。macOS 上 `/usr/bin/git` 总是在，没装命令行工具时它只会弹窗，所以先问一声。
 pub fn find_git() -> Option<PathBuf> {
     if let Some(given) = std::env::var_os(GIT_ENV).filter(|given| !given.is_empty()) {
-        return Some(PathBuf::from(given)).filter(|path| path.is_file());
+        let path = PathBuf::from(given);
+        #[cfg(windows)]
+        if let Some(git) = bootstrap::path_shim(&path) {
+            return Some(git);
+        }
+        return path.is_file().then_some(path);
     }
     default_git()
 }
@@ -107,22 +115,39 @@ impl Git {
     pub(crate) fn open(root: &Path) -> Result<Option<Git>> {
         let program = find_git().with_context(|| tf!("git is not installed; {}", "没有安装 git；{}", how_to_install()))?;
         let reference = branches::mark(root).map_or_else(|| REF.to_string(), |mark| branches::reference(&mark.milestone));
-        Ok(root.join(".git").exists().then(|| Git { program, root: root.to_path_buf(), reference }))
+        let dir = root.join(".git");
+        if dir.is_dir() && !dir.join("objects").try_exists()? && !dir.join("commondir").try_exists()? {
+            bail!("{}", t!(
+                "Incomplete Git repository (.git/objects missing). Inspect with veriport recover --git --dry-run before starting a milestone.",
+                "Git 仓库不完整，缺少 .git/objects。开始里程碑前请运行 veriport recover --git --dry-run 检查。"
+            ));
+        }
+        Ok(dir.try_exists()?.then(|| Git { program, root: root.to_path_buf(), reference }))
     }
 
     pub(crate) fn open_or_create(root: &Path) -> Result<Git> {
         if let Some(git) = Self::open(root)? {
             return Ok(git);
         }
+        // Prepare the entire .git directory in isolation. A failed git init
+        // must not leave a partial repository that all later snapshots inherit.
+        let stage = crate::storage::Scratch::new(root)?;
+        let mut git = Self::initialize(&stage.0)?;
+        if let Err(error) = fs::rename(stage.0.join(".git"), root.join(".git")) {
+            // Another command may have finished creating the repository.
+            return Self::open(root)?.ok_or_else(|| error.into());
+        }
+        git.root = root.to_path_buf();
+        Ok(git)
+    }
+
+    fn initialize(root: &Path) -> Result<Git> {
         let program = find_git().context("git")?;
         let git = Git { program, root: root.to_path_buf(), reference: REF.to_string() };
         // 空模板：不带示例钩子。HEAD 指向快照分支，`git log`、`git diff` 和图形客户端直接就能用。
         git.run(&["init", "-q", "--template="], None)?;
         git.run(&["symbolic-ref", "HEAD", REF], None)?;
-        // 谁在这里 `git add -A` 再提交，也不会把留出数据和密钥带进历史：看历史不受读写防护的限制。
-        let info = root.join(".git/info");
-        fs::create_dir_all(&info)?;
-        fs::write(info.join("exclude"), format!("holdout/\n/references/\n/{}/\n{}\n", launch::RUNS_DIR, guard::KEY_FILE))?;
+        bootstrap::exclude(&root.join(".git"))?;
         Ok(git)
     }
 
@@ -135,8 +160,8 @@ impl Git {
         let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
         command
             .current_dir(git_path(&self.root))
-            .env("GIT_DIR", git_path(&self.root.join(".git")))
-            .env("GIT_WORK_TREE", git_path(&self.root))
+            .env("GIT_DIR", ".git")
+            .env("GIT_WORK_TREE", ".")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", nowhere)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -146,6 +171,8 @@ impl Git {
             command.env(format!("GIT_{role}_NAME"), name).env(format!("GIT_{role}_EMAIL"), EMAIL);
         }
         // 仓库自己的配置里可以写要运行的程序（钩子、fsmonitor），这里一律不用。
+        #[cfg(windows)]
+        command.args(["-c", "core.longpaths=true"]);
         for setting in [
             format!("core.hooksPath={nowhere}"),
             format!("core.excludesFile={nowhere}"),
@@ -253,6 +280,14 @@ impl Scope {
         let mut kept = owned(&["veriport/**", "decisions/**", "validation/**", "specs/**", "holdout/**", "references/**", "target/**"]);
         kept.extend(rules.lock.contract.iter().chain(&rules.lock.evidence).cloned());
         let mut private = owned(&["holdout/**", "references/**", "target/**", events::ACTOR_MARK, "veriport/.*.busy", branches::MARK, crate::effort::FILE]);
+        for entry in fs::read_dir(&project.root)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && shadow::is_venv(&entry.path()) {
+                let pattern = format!("{}/**", globset::escape(&entry.file_name().to_string_lossy()));
+                kept.push(pattern.clone());
+                private.push(pattern);
+            }
+        }
         private.push(format!("{}/**", crate::inquiry::DIR));
         private.push(format!("{}/**", launch::RUNS_DIR));
         // 评估方的密钥，以及建在项目里面的评估方目录（里面有留出数据），任何角色都不能看。

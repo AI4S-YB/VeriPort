@@ -20,7 +20,7 @@ Nothing else is a reason to say "unmet". Style, naming, structure you would have
 1. `veriport branch diff <id>` lists what the branch changed. Read those files; do not read the whole repository.
 2. Run `veriport eval` once. A failing check of this milestone is an unmet requirement.
 3. Go through the requirements one by one and find the code that fulfils each: every option, format, boundary condition and error path the specs name for this milestone. The acceptance cases sample them; you look for the ones that are written in the specs and simply not there, only partly there, or special-cased for the test data.
-4. When you suspect something, try it: run the program and, where possible, the reference software on a small input of your own in a temporary directory. Report only what you confirmed.
+4. Check a suspected failure on a small public input with a finite timeout. Never require an implementation to hang. For confirmed reference nontermination, verify the port returns a clear bounded error, does not invent scientific output and preserves nearby valid behavior. Report the difference for triage. You cannot grant acceptance or override a failing check.
 
 In the second round, check whether the points of the first round are fixed and whether the fixes broke something. Do not open new topics that were already there in the first round unless a requirement is plainly not met.
 

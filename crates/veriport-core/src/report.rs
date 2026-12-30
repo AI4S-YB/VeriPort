@@ -656,7 +656,7 @@ pub fn summarize_with(project: &Project, check: CheckReport) -> Result<Summary> 
     let advice = advice::load_all(project).unwrap_or_default();
     // 待裁决事项只有研究者用 veriport decide 记下决定才算处理过；写在文件里的不算。
     let decided = rulings::load(project);
-    let questions = rulings::questions(project);
+    let questions: Vec<_> = rulings::decision_rows(project).into_iter().map(|(id, _)| id).collect();
     let decided_questions: Vec<Ruling> = questions.iter().filter_map(|id| decided.get(id).cloned()).collect();
     let pending_decisions = questions.len() - decided_questions.len();
 

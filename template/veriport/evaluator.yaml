@@ -12,7 +12,9 @@ ssh: ""
 remote: ""
 
 # For a restricted Linux evaluation service, configure an SSH alias and a plain
-# project name as remote. Pin the evaluator's public key before approval.
+# project name as remote. Pin the evaluator's public key before submission.
+# Public development can proceed with empty settings. If already locked, only
+# the researcher may review the change, relock and update the evaluator's copy.
 # policy_version: 2
 # sandbox: required
 # platform: linux-x86_64

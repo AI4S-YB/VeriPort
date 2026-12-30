@@ -224,6 +224,8 @@ Excluded models are greyed out in the list, and neither the command line nor the
 
 ## 3. Set up the independent evaluator
 
+You can develop, test and merge using public cases first. Have the independent environment and holdout data ready for submission. If you change evaluator settings after contract approval, review the lock scope and sync the evaluator as described in the [execution guide](execution-guide.md).
+
 The verdict "meets the contract" only counts results signed by the evaluator. The evaluator holds the signing key and the holdout data, where the agents that write code cannot reach them. Without this step the workflow still runs, but the verdict cannot reach "meets the contract".
 
 For a first test, **another directory on the same machine** is enough:

@@ -30,6 +30,8 @@ pub struct Outcome {
     pub copied: usize,
     /// 新建时没有带过去的实现文件数。
     pub left_out: usize,
+    /// Unpublished evidence is intentionally absent even on the first copy.
+    pub unsealed: usize,
 }
 
 /// 属于“这一份实现的工作成果”的东西，不带进副本。
@@ -46,6 +48,13 @@ fn private(rel: &str) -> bool {
         || rel.ends_with(".busy")
 }
 
+/// Platform-local Python environments can contain non-portable symlinks and
+/// large dependency trees. A similarly named source folder must still travel.
+pub(crate) fn is_venv(dir: &Path) -> bool {
+    dir.file_name().and_then(|s| s.to_str()).is_some_and(|s| s == ".venv" || s.starts_with(".venv-"))
+        && dir.join("pyvenv.cfg").is_file()
+}
+
 pub(crate) fn files(root: &Path) -> Result<Vec<String>> {
     fn visit(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
         for entry in fs::read_dir(dir).with_context(|| tf!("Cannot read {}", "无法读取 {}", dir.display()))? {
@@ -53,7 +62,7 @@ pub(crate) fn files(root: &Path) -> Result<Vec<String>> {
             let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
             if fs::symlink_metadata(&path)?.file_type().is_symlink() { continue; }
             if path.is_dir() {
-                if !matches!(rel.as_str(), "target" | ".git") {
+                if !matches!(rel.as_str(), "target" | ".git") && !(dir == root && is_venv(&path)) {
                     visit(root, &path, out)?;
                 }
             } else {
@@ -122,7 +131,9 @@ pub fn prepare(project: &Project, target: &Path) -> Result<Outcome> {
     let evidence = lock::glob_set(&project.guard()?.lock.evidence)?;
     let sealed = lock::load(project)?.evidence;
     for rel in files(root)? {
-        if own.contains(&rel) || (evidence.is_match(&rel) && !sealed.contains_key(&rel)) {
+        if evidence.is_match(&rel) && !sealed.contains_key(&rel) {
+            outcome.unsealed += 1;
+        } else if own.contains(&rel) {
             outcome.left_out += 1;
         } else if !private(&rel) {
             copy(root, &target, &rel)?;

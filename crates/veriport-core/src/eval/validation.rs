@@ -39,13 +39,41 @@ pub fn declarations(project: &Project, milestone: Option<&str>) -> Result<Vec<St
             .collect::<Vec<_>>(),
         None => lock::evidence_files(project)?,
     };
-    Ok(selected
-        .into_iter()
+    Ok(case_files(selected.into_iter()))
+}
+
+fn case_files(selected: impl Iterator<Item = String>) -> Vec<String> {
+    selected
         .filter(|s| {
             s.starts_with("tests/acceptance/cases/")
                 && (s.ends_with(".yaml") || s.ends_with(".yml"))
         })
-        .collect())
+        .collect()
+}
+
+/// Determine the same explicit scope for a remote transfer preview as for
+/// validation. An unrelated prepared or still-changing case never enters it.
+pub fn declarations_many(project: &Project, milestones: &[String]) -> Result<Vec<String>> {
+    lock::require_intact(project)?;
+    let prepared = evidence::batch(project, milestones, &lock::load(project)?)?;
+    Ok(case_files(prepared.files.into_keys()))
+}
+
+/// Validate the primary handoff together with additional scientific controls.
+/// Publication repeats every check. A successful preview is never a permit.
+pub fn inspect_prepared(project: &Project, milestones: &[String]) -> Result<Audit> {
+    let _gate = project.exclusive("validation-gate")?;
+    let snapshot = || -> Result<_> {
+        let _writer = project.exclusive("lock")?;
+        lock::require_intact(project)?;
+        let locked = lock::load(project)?;
+        Ok((serde_json::to_vec(&locked)?, evidence::batch(project, milestones, &locked)?))
+    };
+    let before = snapshot()?;
+    let selected = case_files(before.1.files.keys().cloned());
+    let audit = inspect(project, &selected)?;
+    ensure!(snapshot()? == before, "evidence changed during validation");
+    Ok(audit)
 }
 
 fn pinned(project: &Project, case: &Case) -> Result<ReferenceRun> {
@@ -119,14 +147,8 @@ pub fn inspect(project: &Project, selected: &[String]) -> Result<Audit> {
     let known = checks::load_where(&project.root, |rel| {
         sealed.contains_key(rel) && !selected.iter().any(|s| s == rel)
     })?;
-    let mut rules = vec![];
-    for case in cases.iter().chain(&known) {
-        for rule in &case.science {
-            rules.push((rule, reference_discrepancy(project, case, rule)?.is_none()));
-        }
-    }
     let issues = crate::refissue::load_all(project)?;
-    let unexposed = science::unexposed(&issues, &rules);
+    let unexposed = unexposed(project, &issues, cases.iter().chain(&known))?;
     for case in &cases {
         for rule in &case.science {
             let id = format!("{}/science/{}", case.id, rule.name());
@@ -156,6 +178,20 @@ pub fn inspect(project: &Project, selected: &[String]) -> Result<Audit> {
     audit.conflicts.extend(conflicts);
     audit.unverified.extend(unverified);
     Ok(audit)
+}
+
+pub(crate) fn unexposed<'a, 'c>(
+    project: &Project,
+    issues: &'a [crate::refissue::Issue],
+    cases: impl Iterator<Item = &'c Case>,
+) -> Result<Vec<&'a crate::refissue::Issue>> {
+    let mut rules = vec![];
+    for case in cases {
+        for rule in &case.science {
+            rules.push((rule, reference_discrepancy(project, case, rule)?.is_none()));
+        }
+    }
+    Ok(science::unexposed(issues, &rules))
 }
 
 fn reference_discrepancy(project: &Project, case: &Case, rule: &science::Rule) -> Result<Option<String>> {

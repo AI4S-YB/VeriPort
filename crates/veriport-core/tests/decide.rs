@@ -99,6 +99,33 @@ fn a_contract_can_be_approved_only_when_it_is_complete_and_past_the_gate() {
 }
 
 #[test]
+fn technical_handoffs_stay_on_the_timeline_without_waiving_decisions() {
+    use rulings::{route_question, WorkKind};
+    let p = project(&empty_dir("handoffs"));
+    let queue = p.path(rulings::QUEUE);
+    for question in ["Which quantity?", "Fix the staging error", "Supply the holdout"] {
+        rulings::ask(&p, None, question, "", "").unwrap();
+    }
+    let original = fs::read_to_string(&queue).unwrap();
+    route_question(&p, "Q2", Some(WorkKind::Engineering)).unwrap();
+    route_question(&p, "Q3", Some(WorkKind::Evaluation)).unwrap();
+    assert_eq!(fs::read_to_string(&queue).unwrap(), original);
+    assert!(rulings::load(&p).is_empty());
+    assert_eq!(report::summarize(&p).unwrap().pending_decisions, 1);
+    assert!(decide::record(&p, "terminal", "Q2", "x", "researcher", "").is_err());
+    assert_eq!(decide::items(&p).unwrap()[0].id, "Q1");
+    assert_eq!(rulings::ask(&p, None, "Next decision", "", "").unwrap(), "Q4");
+    route_question(&p, "Q2", None).unwrap();
+    assert_eq!(decide::items(&p).unwrap().len(), 3);
+    decide::record(&p, "terminal", "Q1", "x", "researcher", "").unwrap();
+    assert!(route_question(&p, "Q1", Some(WorkKind::Engineering)).is_err());
+    let text = fs::read_to_string(&queue).unwrap().replace("Supply the holdout", "A new question");
+    fs::write(queue, text).unwrap();
+    assert_eq!(decide::items(&p).unwrap().len(), 4);
+    assert_eq!(report::summarize(&p).unwrap().pending_decisions, 3);
+}
+
+#[test]
 fn questions_numbered_by_milestone_are_listed_counted_and_answered() {
     let dir = empty_dir("milestone-ids");
     let project = project(&dir);

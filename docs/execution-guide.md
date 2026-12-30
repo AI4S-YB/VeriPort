@@ -28,6 +28,8 @@ Local agents inherit the proxy variables set when VeriPort starts. Setup display
 
 In the extracted Windows package, `scripts\start-native-git.cmd` ignores the custom Git override for that desktop instance only. Opening `bin\veriport-ui.exe` directly preserves it.
 
+For a new project, `veriport init` tests the selected Git executable with a temporary commit and worktree in the project's parent directory. If the check fails, verify write access to the parent and Git worktree support before retrying. If Git is missing, initialization can still create the project files. Install Git for snapshots and milestone branches. Use `veriport history` to confirm the first snapshot. VeriPort recognizes old Windows wrappers that only strip extended path prefixes and forward arguments to a literal `git.exe` path. It runs that executable directly and preserves custom wrappers with other behavior.
+
 On the desktop, **Retry succeeded** marks a failed command or read path only after the same operation starts again and succeeds within the same delegation. The original failure remains available. A different path or tool leaves the earlier entry unchanged.
 
 ## Provision Linux
@@ -79,6 +81,28 @@ Run `veriport prepare M1 --file tests/acceptance/cases/m1.yaml` with one `--file
 
 Use `veriport eval` for development. Merge checks, `crosscheck` and `bench` follow the execution profile. For disputed checks use `veriport finding checks`, `veriport finding link F0001 --check "<id>"` and `veriport raise "question"`. Only the researcher can decide. An accepted review finding does not accept every linked failure.
 
+### Scientific controls from other milestones
+
+If M1 needs controls from M4 and M6, keep the original milestone on each case. The validator prepares separate public control manifests for M4 and M6. Each additional case must include `science`, use an input under `tests/fixtures/` and reference results under `tests/oracle/`. Save ordinary cases, holdout declarations and probes for each milestone's regular handoff. Prepared manifests only participate when explicitly selected.
+
+```powershell
+veriport prepare M4 --file tests/acceptance/cases/m4-controls.yaml
+veriport prepare M6 --file tests/acceptance/cases/m6-controls.yaml
+veriport validate --milestone M1 --with-controls M4,M6
+```
+
+For remote validation, first include the same `--milestone M1 --with-controls M4,M6` selection in `veriport env preview --for validate` and the corresponding authorization. Inspect the validation output. Any `conflicts` block sealing. Even without conflicts, `reference_alerts` produce a nonzero exit code. Check the original definition, hand calculation and recorded output. Preserve genuine reference discrepancies. After review, the supervisor can separately run `veriport seal --milestone M1 --with-controls M4,M6`. Sealing rechecks and publishes the selected evidence together, retaining its original ownership. M4 and M6 still need their remaining cases in new files.
+
+### Public checks and independent acceptance
+
+Researchers can move a technical question from an older project to the timeline with `veriport route-question Q5 --kind engineering`. Use `--kind evaluation` for submission prerequisites and `--kind research` to restore a question. The original row and ID remain intact. This records no ruling. Decided questions and questions controlling a paused implementation cannot be moved. Edited or duplicated rows resurface for review.
+
+Use bounded probes to distinguish a slow reference from a confirmed loop. Preserve the original timeout capture. For a confirmed loop, test for a prompt, explicit error in the port, no successful output and normal behavior on nearby inputs. A watchdog timeout is a failure of the port. Have the researcher review any change to locked behavior before adopting it.
+
+While provisioning the independent evaluator, continue public development, `veriport eval`, merges and cross-checks. Collect requirements for private data in `validation/holdout-request.md`. Use `veriport raise --kind engineering "build failure, evidence path and next action" --milestone M1` for technical work and `veriport raise --kind evaluation "evaluator to confirm holdout version"` for a submission prerequisite. Both write timeline events visible in `veriport log` without creating pending decisions. Omit `--options`.
+
+Before marking a milestone passed, check that the signed submission covers the current code and required holdouts and satisfies the contract. If locked evaluator settings need to change, the researcher reviews all material that would be locked, runs `veriport relock` in person and synchronizes the evaluator. Repeat affected checks.
+
 For v2 acceptance the researcher sets `veriport/evaluator.yaml` **before approval**. The following names are examples.
 
 ```yaml
@@ -120,5 +144,7 @@ Use `--milestone M1` for checkout and scheduling on an open branch. Use separate
 ## Existing projects
 
 Run `veriport audit --json` and `veriport recover --dry-run` first. Both are read-only. A non-zero audit status signals a migration blocker. Inspect `evaluation_only` and `review` even when the status is zero. Preserve the original project, Git refs, all open worktrees, original lock, reports, signed records, settings, vault, job history and scheduler state in protected backups.
+
+If a Windows project reports a missing `.git/objects`, stop writers, back up the project and run `veriport recover --git --dry-run`. Only after confirming an interrupted initialization of an empty repository should the researcher run `veriport recover --git --apply`. It preserves HEAD, configuration and existing project files, adds an object directory and exclusion rules, and records the current state as the first snapshot on `veriport-snapshots`. Check it with `veriport history`. Recovery refuses existing refs, indexes, custom configuration or other Git metadata. To recover lost commits, preserve the original checkout and consult your backups.
 
 `veriport backup-evidence --to ../public-backup` requires a new directory and exports verified public objects plus a manifest. It excludes private holdouts and does not replace a full backup. Use `veriport audit --from ../public-backup --json` to check coverage. On a disposable copy, preview and then deliberately apply `veriport recover --from ../public-backup --apply`. Only byte-identical originals can be restored. Run `veriport check` and compare the lock and reports with the originals. If any original is missing, keep the blocker and consult the researcher. Never relock to repair damage. To roll back restore the pre-upgrade backup into a separate location with one designated writer.

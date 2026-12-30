@@ -18,7 +18,7 @@ fn empty_dir(name: &str) -> PathBuf {
 /// 运行一条命令，返回状态码、标准输出和标准错误。
 fn veriport(dir: &Path, git: Option<&str>, args: &[&str]) -> (i32, String, String) {
     let mut command = Command::new(VERIPORT);
-    command.arg("-C").arg(dir).args(args).env("VERIPORT_LANG", "en").env_remove("VERIPORT_GIT");
+    command.arg("-C").arg(dir).args(args).env("VERIPORT_LANG", "en").env("VERIPORT_HOME", dir.join("target/test-home")).env_remove("VERIPORT_GIT");
     if let Some(git) = git {
         command.env("VERIPORT_GIT", git);
     }
@@ -133,4 +133,90 @@ fn a_broken_repository_does_not_fail_the_command() {
     let (code, _, err) = veriport(&dir, None, &["init", "--request", "rewrite upper"]);
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("no snapshot of the project was made"), "{err}");
+}
+
+fn interrupted(dir: &Path) {
+    let result = veriport(dir, Some("/nonexistent/git"), &["init", "--request", "rewrite upper"]);
+    assert_eq!(result.0, 0, "{result:?}");
+    fs::create_dir_all(dir.join(".git/refs/heads")).unwrap();
+    fs::create_dir_all(dir.join(".git/refs/tags")).unwrap();
+    write(dir, ".git/HEAD", "ref: refs/heads/master\n");
+    write(dir, ".git/config", "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = false\n\tlogallrefupdates = true\n\tsymlinks = false\n\tignorecase = true\n");
+}
+
+#[test]
+fn recover_interrupted_init_then_open_a_real_milestone() {
+    let root = empty_dir("recover");
+    let dir = root.join("工具 with spaces");
+    interrupted(&dir);
+    fill(&dir);
+    write(&dir, ".venv-wsl/pyvenv.cfg", "home = /usr/bin");
+    write(&dir, ".venv-wsl/lib/pkg.py", "private dependency");
+    write(&dir, ".venv-source/README", "source directory");
+    let read = || [".git/HEAD", ".git/config", "src/tool.sh", "veriport/contract.yaml"].map(|rel| fs::read(dir.join(rel)).unwrap());
+    let original = read();
+    let ok = |args: &[&str]| {
+        let (code, out, err) = veriport(&dir, None, args);
+        assert_eq!(code, 0, "{args:?}: {out}{err}");
+        out
+    };
+    assert!(veriport(&dir, None, &["history"]).2.contains("recover --git --dry-run"));
+    assert!(ok(&["recover", "--git", "--dry-run"]).contains("No changes made"));
+    assert!(!dir.join(".git/objects").exists() && !dir.join(".git/info").exists());
+    ok(&["recover", "--git", "--apply"]);
+    assert_eq!(read(), original);
+    assert_eq!(listed(&dir).len(), 1);
+    assert_ne!(veriport(&dir, None, &["recover", "--git", "--apply"]).0, 0);
+    assert_eq!(listed(&dir).len(), 1);
+    let files = ok(&["history", &listed(&dir)[0].0]);
+    assert!(files.contains(".venv-source/README") && !files.contains(".venv-wsl/"), "{files}");
+    ok(&WORTH);
+    ok(&["approve", "--by", "tester"]);
+    ok(&["seal"]);
+    ok(&["branch", "start", "M1"]);
+    let branch = root.join("工具 with spaces-M1");
+    assert!(branch.join(".git").is_file());
+    assert!(branch.join(".venv-source/README").is_file());
+    assert!(!branch.join(".venv-wsl").exists());
+    write(&branch, "src/tool.sh", "changed on M1\n");
+    assert!(ok(&["branch", "diff", "M1"]).contains("src/tool.sh"));
+    assert_eq!(read(), original);
+    assert!(!listed(&branch).is_empty());
+}
+
+#[test]
+fn git_recovery_refuses_existing_metadata() {
+    for (n, rel) in [".git/refs/heads/old", ".git/index", ".git/hooks/test", ".git/config", ".git/HEAD", ".git/objects/a"].iter().enumerate() {
+        let dir = empty_dir(&format!("refuse-{n}"));
+        interrupted(&dir);
+        write(&dir, rel, "mine");
+        let (code, _, err) = veriport(&dir, None, &["recover", "--git", "--apply"]);
+        assert_ne!(code, 0, "{rel}");
+        assert!(err.contains("Recovery refused"), "{err}");
+        assert_eq!(fs::read(dir.join(rel)).unwrap(), b"mine");
+        assert!(!dir.join(".git/info").exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn obsolete_windows_path_shim_uses_its_native_git_and_other_wrappers_are_respected() {
+    let root = empty_dir("shim");
+    let cmd = root.join("custom.cmd");
+    let exe = veriport_core::launch::which("git").unwrap();
+    let script = format!("@echo off\r\nsetlocal\r\nset \"GIT_OBJECT_DIRECTORY=%GIT_OBJECT_DIRECTORY:\\\\?\\=%\"\r\n\"{}\" %*\r\nexit /b %errorlevel%\r\n", exe.display());
+    fs::write(&cmd, script).unwrap();
+    let project = root.join("项目 with spaces");
+    let run = |dir: &Path| veriport(dir, cmd.to_str(), &["init", "--request", "test"]);
+    let (code, _, err) = run(&project);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(listed(&project).len(), 1);
+
+    // This wrapper really does have extra behavior and must never be unwrapped.
+    fs::write(&cmd, format!("@echo off\r\necho %* | findstr /C:\"worktree\" >NUL && exit /b 1\r\n\"{}\" %*\r\n", exe.display())).unwrap();
+    let refused = root.join("refused");
+    let (code, _, err) = run(&refused);
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("milestone worktrees"), "{err}");
+    assert!(!refused.join(".git").exists() && !refused.join("veriport/guard.json").exists());
 }

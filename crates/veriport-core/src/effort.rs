@@ -469,8 +469,8 @@ pub(crate) fn perf_done(project: &Project) -> Option<String> {
     }
     (perf.idle >= PERF_PATIENCE).then(|| {
         tf!(
-            "veriport: {} calls of the perf agent in a row did not make the program measurably faster, so it stops here. Do not change the implementation. Write which kernel the gap is in, its cause and what was tried into benchmarks/DIAGNOSIS.md and decisions/queue.md, for the researcher to decide",
-            "veriport：性能 Agent 连续 {} 次调用都没有让程序明显变快，到此为止。不要再改实现。把差距在哪个内核、原因是什么、试过什么写进 benchmarks/DIAGNOSIS.md 和 decisions/queue.md，由研究者决定",
+            "veriport: {} calls of the perf agent in a row did not make the program measurably faster. Stop changing the implementation. Record the bottleneck, cause and attempted fixes in benchmarks/DIAGNOSIS.md. Log next steps with veriport raise --kind engineering.",
+            "veriport：性能 Agent 连续 {} 次调用都没有让程序明显变快。暂停改实现，把瓶颈、原因和试过的方法写进 benchmarks/DIAGNOSIS.md。用 veriport raise --kind engineering 记录排查计划。",
             perf.idle
         )
     })

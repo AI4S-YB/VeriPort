@@ -55,9 +55,8 @@ pub enum Env {
 
 #[derive(Args)]
 pub struct What {
-    /// Prepared milestone when reviewing reference validation
-    #[arg(long)]
-    milestone: Option<String>,
+    #[command(flatten)]
+    selection: crate::Selection,
     #[arg(long = "for", default_value = "development")]
     scope: String,
     /// Public fixture directory for a capture
@@ -66,6 +65,9 @@ pub struct What {
 }
 impl What {
     fn scope(&self, project: &Project) -> Result<Scope> {
+        if self.scope != "validate" && !self.selection.with_controls.is_empty() {
+            bail!("--with-controls requires --for validate")
+        }
         Ok(match self.scope.as_str() {
             "development" => Scope::Development,
             "build" => Scope::Build,
@@ -83,7 +85,11 @@ impl What {
             "hosted" => Scope::Sources,
             "validate" => {
                 use veriport_core::eval::validation;
-                let selected = validation::declarations(project, self.milestone.as_deref())?;
+                let selected = if self.selection.with_controls.is_empty() {
+                    validation::declarations(project, self.selection.milestone.as_deref())?
+                } else {
+                    validation::declarations_many(project, &self.selection.ids())?
+                };
                 Scope::Validate(validation::files(project, &selected)?)
             }
             other => bail!("unknown operation {other}"),

@@ -27,6 +27,10 @@ pub struct LockFile {
     pub evidence: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub milestones: BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Only supporting science controls have been sealed for these milestones.
+    /// Their own acceptance suites are still due when their turn comes.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub control_only: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -249,6 +253,7 @@ pub fn relock(project: &Project, by: &str) -> Result<LockFile> {
         let hash = hash_file(&project.path(&rel))?;
         evidence.insert(rel, hash);
     }
+    let previous = load(project)?;
     let lock = LockFile {
         version: 1,
         contract: Some(ContractLock {
@@ -257,7 +262,8 @@ pub fn relock(project: &Project, by: &str) -> Result<LockFile> {
             files: hash_contract_group(project)?,
         }),
         evidence,
-        milestones: load(project)?.milestones,
+        milestones: previous.milestones,
+        control_only: previous.control_only,
     };
     crate::evidence::preserve(project, &lock)?;
     save(project, &lock)?;

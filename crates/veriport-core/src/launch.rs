@@ -224,7 +224,7 @@ impl Detection {
         }
         if self.evaluator.is_none() {
             warnings.push(
-                t!("no evaluator is configured: the verdict cannot reach \"meets the contract\"", "没有配置评估方：结论到不了“满足契约”").to_string(),
+                t!("Development can start. Configure the independent evaluator and holdout before submission to obtain a verified verdict.", "可以先开发。正式提交前请配置独立评估环境和留出数据，完成独立验证后才能确认满足契约。").to_string(),
             );
         }
         warnings

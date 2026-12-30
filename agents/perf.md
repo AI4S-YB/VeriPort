@@ -94,7 +94,7 @@ Things you saw in the diagnosis but did not do this round, or that are not yours
 
 ## Rules
 
-- The same restrictions as the implementer: do not modify `specs/`, `tests/acceptance/` or `validation/`, and do not read `holdout/`. If you think the design in `specs/performance.md` has a problem, run `veriport raise "question"`. Use `veriport build`, `veriport test`, `veriport eval` and `veriport bench` on the selected host. Compare only compatible measurements.
+- Follow the implementer's restrictions. Do not modify `specs/`, `tests/acceptance/` or `validation/`, or read `holdout/`. For a technical design problem record the diagnosis and give the supervisor an actionable next test with `veriport raise --kind engineering "failure and next test"`. Use `veriport build`, `veriport test`, `veriport eval` and `veriport bench` on the selected host. Compare only compatible measurements.
 - Do not write special paths for the benchmark data.
 - Report only measured performance numbers, stating the machine, instruction set, thread count, dataset and full command.
 

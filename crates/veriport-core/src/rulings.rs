@@ -17,6 +17,7 @@ use crate::project::Project;
 
 pub const RULINGS: &str = "decisions/rulings.json";
 pub const QUEUE: &str = "decisions/queue.md";
+pub(crate) const ROUTES: &str = "decisions/question-routes.json";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -141,6 +142,70 @@ pub fn questions(project:&Project)->Vec<String>{
     rows(project).into_iter().map(|(id,_)|id).collect()
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkKind {
+    Engineering,
+    Evaluation,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Route {
+    kind: WorkKind,
+    row_hash: String,
+}
+
+fn routes(project: &Project) -> Result<BTreeMap<String, Route>> {
+    let path = crate::storage::check_path(&project.root, ROUTES)?;
+    match fs::read(&path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Keep the original rows and IDs forever. If a row changes or a duplicate is
+/// added, surface it again. A routing note can never serve as a ruling.
+pub fn decision_rows(project: &Project) -> Vec<(String, String)> {
+    let mut rows = rows(project);
+    let Ok(routes) = routes(project) else { return rows };
+    if routes.is_empty() { return rows; }
+    let decided = load(project);
+    let mut counts = BTreeMap::new();
+    for (id, _) in &rows {
+        *counts.entry(id.clone()).or_insert(0) += 1;
+    }
+    rows.retain(|(id, line)| counts[id] != 1 || decided.contains_key(id)
+        || routes.get(id).is_none_or(|r| r.row_hash != crate::lock::hash_bytes(line.as_bytes())));
+    rows
+}
+
+/// Reclassify an old handoff without editing the queue or answering it.
+pub fn route_question(project: &Project, id: &str, kind: Option<WorkKind>) -> Result<()> {
+    let _writer = project.exclusive("decisions")?;
+    let rows = rows(project);
+    let mut matching = rows.iter().filter(|(known, _)| known == id);
+    let (_, line) = matching.next().filter(|_| matching.next().is_none())
+        .with_context(|| format!("missing or duplicate question {id}"))?;
+    let mut routes = routes(project)?;
+    let (key, title) = if let Some(kind) = kind {
+        anyhow::ensure!(!read(project)?.rulings.iter().any(|r| r.id == id), "{id} already has a ruling");
+        anyhow::ensure!(!crate::effort::all(project).values().any(|effort| effort.halted == id),
+            "{id} controls a blocked implementation");
+        routes.insert(id.to_owned(), Route { kind, row_hash: crate::lock::hash_bytes(line.as_bytes()) });
+        match kind {
+            WorkKind::Engineering => ("engineering", t!("Engineering follow-up", "工程排查")),
+            WorkKind::Evaluation => ("evaluation", t!("Before independent submission", "独立评估前准备")),
+        }
+    } else {
+        routes.remove(id);
+        ("question", t!("Returned to decisions", "放回待裁决事项"))
+    };
+    crate::storage::atomic(&crate::storage::check_path(&project.root, ROUTES)?, &serde_json::to_vec_pretty(&routes)?)?;
+    crate::events::record(project, key, format!("{id} · {title}"), line);
+    Ok(())
+}
+
 pub fn duplicates(project:&Project)->BTreeMap<String,Vec<String>>{
     let mut groups:BTreeMap<String,Vec<String>>=BTreeMap::new();
     for (id,text) in rows(project){groups.entry(id).or_default().push(text);}
@@ -203,8 +268,8 @@ pub(crate) fn decide_reviewed(project:&Project,id:&str,decision:&str,by:&str,not
     let decision = decision.trim();
     let allowed = choices(id);
     if kind == Kind::Question {
-        anyhow::ensure!(questions(project).iter().filter(|s|s.as_str()==id).count()==1,
-            "missing or duplicate question {id}, inspect every matching row in {QUEUE} before deciding");
+        anyhow::ensure!(decision_rows(project).iter().filter(|(known, _)| known == id).count() == 1,
+            "missing, reclassified or duplicate question {id}, inspect every matching row in {QUEUE} before deciding");
         if decision.is_empty() {
             bail!(
                 "{}",

@@ -30,6 +30,20 @@ fn manifest(project: &Project, milestone: &str) -> PathBuf {
     ))
 }
 
+fn handoff(project: &Project, id: &str) -> Result<Ready> {
+    let bytes = fs::read(manifest(project, id))
+        .with_context(|| format!("run veriport prepare {id} --file <case-or-probe.yaml> first"))?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Scheduling hint only. Even a stale manifest needs attention. Never use
+/// this check instead of reconstructing and verifying the handoff to seal.
+pub(crate) fn pending_handoff(project: &Project, id: &str, locked: &LockFile) -> bool {
+    handoff(project, id).is_ok_and(|ready| {
+        ready.milestone == id && ready.declarations.iter().any(|path| !locked.evidence.contains_key(path))
+    })
+}
+
 fn include_tree(project: &Project, input: &str, names: &mut BTreeSet<String>) -> Result<()> {
     let path = storage::check_path(&project.root, input)?;
     ensure!(path.is_dir(), "missing input directory {input}");
@@ -44,6 +58,7 @@ fn scope(
     milestone: &str,
     declarations: &BTreeSet<String>,
     locked: &LockFile,
+    controls_only: bool,
 ) -> Result<BTreeSet<String>> {
     ensure!(
         project.milestones()?.iter().any(|m| m.id == milestone),
@@ -73,6 +88,19 @@ fn scope(
             !cases.is_empty() || !probes.is_empty(),
             "empty declaration {rel}"
         );
+        if controls_only {
+            ensure!(
+                probes.is_empty() && cases.iter().all(|case| {
+                    case.input.starts_with("tests/fixtures/")
+                        && !case.science.is_empty()
+                        && case.references().all(|path| path.starts_with("tests/oracle/"))
+                }),
+                "{}", tf!(
+                    "{milestone}: prepare only public scientific controls in separate case files before including them ({rel})",
+                    "{milestone}：请先单独准备只含公开科学对照的用例文件，再随另一里程碑一起校验（{rel}）"
+                )
+            );
+        }
         for case in cases {
             ensure!(
                 case.milestone == milestone,
@@ -114,13 +142,7 @@ fn scope(
             include_tree(project, &probe.input, &mut names)?;
         }
     }
-    let select = |rel: &str| declarations.contains(rel) || locked.evidence.contains_key(rel);
-    let cases = checks::load_where(&project.root, select)?;
-    checks::validate(&checks::Checks {
-        cases,
-        ..Default::default()
-    })?;
-    crosscheck::load_where(&project.root, select)?;
+    validate_declarations(project, locked, |rel| declarations.contains(rel))?;
     // Shared template files have fixed names, never take unrelated hand-written files.
     for rel in [
         checks::CANDIDATE_FILE,
@@ -138,6 +160,14 @@ fn scope(
         ensure!(allowed.is_match(rel), "outside configured evidence: {rel}");
     }
     Ok(names)
+}
+
+fn validate_declarations(project: &Project, locked: &LockFile, selected: impl Fn(&str) -> bool) -> Result<()> {
+    let select = |rel: &str| selected(rel) || locked.evidence.contains_key(rel);
+    let cases = checks::load_where(&project.root, select)?;
+    checks::validate(&checks::Checks { cases, ..Default::default() })?;
+    crosscheck::load_where(&project.root, select)?;
+    Ok(())
 }
 
 fn digests(project: &Project, files: &BTreeSet<String>) -> Result<Files> {
@@ -160,7 +190,7 @@ pub fn prepare(project: &Project, milestone: &str, paths: &[String]) -> Result<u
         .iter()
         .map(|p| storage::relative(p))
         .collect::<Result<_>>()?;
-    let names = scope(project, milestone, &declarations, &locked)?;
+    let names = scope(project, milestone, &declarations, &locked, false)?;
     let ready = Ready {
         milestone: milestone.into(),
         declarations,
@@ -172,20 +202,86 @@ pub fn prepare(project: &Project, milestone: &str, paths: &[String]) -> Result<u
 }
 
 pub(crate) fn selection(project: &Project, id: &str, locked: &LockFile) -> Result<Files> {
-    let ready: Ready =
-        serde_json::from_slice(&fs::read(manifest(project, id)).with_context(|| {
-            format!("run veriport prepare {id} --file <case-or-probe.yaml> first")
-        })?)?;
+    verified(project, id, locked, false)
+}
+
+fn verified(project: &Project, id: &str, locked: &LockFile, controls_only: bool) -> Result<Files> {
+    let ready = handoff(project, id)?;
     ensure!(
         ready.milestone == id && ready.contract == attest::contract_hash(project)?,
         "stale manifest for {id}"
     );
-    let names = scope(project, id, &ready.declarations, locked)?;
+    let names = scope(project, id, &ready.declarations, locked, controls_only)?;
     ensure!(
         digests(project, &names)? == ready.files,
         "evidence changed since prepare {id}, inspect and prepare again"
     );
     Ok(ready.files)
+}
+
+/// Compare both the bytes and their ownership across validation. A shared
+/// fixture is published once but belongs to every manifest that cites it.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct Batch {
+    pub(crate) files: Files,
+    owners: BTreeMap<String, BTreeSet<String>>,
+}
+
+pub(crate) fn batch(project: &Project, ids: &[String], locked: &LockFile) -> Result<Batch> {
+    ensure!(!ids.is_empty(), "expected a primary milestone");
+    let mut batch = Batch::default();
+    for (index, id) in ids.iter().enumerate() {
+        ensure!(!batch.owners.contains_key(id), "duplicate milestone {id}");
+        effort::require_idle_validators(project, Some(id))?;
+        let files = verified(project, id, locked, index > 0)?;
+        batch.owners.insert(id.clone(), files.keys().cloned().collect());
+        for (path, hash) in files {
+            if let Some(old) = batch.files.insert(path, hash.clone()) {
+                ensure!(old == hash, "inconsistent shared evidence for {id}");
+            }
+        }
+    }
+    if ids.len() > 1 {
+        // Separate manifests can each be valid yet reuse the same case ID.
+        validate_declarations(project, locked, |rel| batch.files.contains_key(rel))?;
+    }
+    Ok(batch)
+}
+
+/// Suggestions confer no trust. Only explicitly selected, verified handoffs
+/// can participate in validation. No commands or remote jobs are run here.
+pub fn suggest_controls(project: &Project, milestone: &str) -> Result<Vec<String>> {
+    lock::require_intact(project)?;
+    let locked = lock::load(project)?;
+    let primary = selection(project, milestone, &locked)?;
+    let cases = checks::load_where(&project.root, |rel| primary.contains_key(rel) || locked.evidence.contains_key(rel))?;
+    let issues = crate::refissue::load_all(project)?;
+    let missing = crate::eval::validation::unexposed(project, &issues, cases.iter())?;
+    let mut suggested = Vec::new();
+    if missing.is_empty() {
+        return Ok(suggested);
+    }
+    let mut names: BTreeSet<_> = cases.into_iter().map(|case| case.id).collect();
+    for id in project.milestones()?.into_iter().map(|m| m.id) {
+        if id == milestone || !pending_handoff(project, &id, &locked)
+            || effort::require_idle_validators(project, Some(&id)).is_err()
+        {
+            continue;
+        }
+        let Ok(files) = verified(project, &id, &locked, true) else { continue };
+        let controls = checks::load_where(&project.root, |rel| files.contains_key(rel) && !locked.evidence.contains_key(rel))?;
+        if controls.iter().any(|case| names.contains(&case.id)) {
+            continue;
+        }
+        // Merely naming the issue is not enough: the reference must actually
+        // fail a control that cites it. The combined audit still checks basis.
+        let remaining = crate::eval::validation::unexposed(project, &issues, controls.iter())?;
+        if missing.iter().any(|issue| !remaining.iter().any(|other| other.id == issue.id)) {
+            names.extend(controls.into_iter().map(|case| case.id));
+            suggested.push(id);
+        }
+    }
+    Ok(suggested)
 }
 
 /// Versioned private store. The host keeps its own vault, outside every
@@ -253,7 +349,14 @@ fn receipt(home: &Path, locked: &LockFile) -> Result<()> {
 }
 
 pub fn seal(project: &Project, milestone: &str) -> Result<(Vec<String>, steady::Survey)> {
-    publish(project, Some(milestone), true)
+    seal_many(project, &[milestone.to_owned()])
+}
+
+/// Seal one milestone with explicitly named, prepared scientific controls.
+/// All checks finish before the single lock replacement, including those for
+/// any additional controls. An empty list never implies whole-project mode.
+pub fn seal_many(project: &Project, milestones: &[String]) -> Result<(Vec<String>, steady::Survey)> {
+    publish(project, Some(milestones), true)
 }
 
 /// An independent evaluation receives all public evidence in one archive.
@@ -294,14 +397,16 @@ fn require_transferable(project: &Project, locked: &LockFile, files: &BTreeMap<S
 
 pub(crate) fn publish(
     project: &Project,
-    milestone: Option<&str>,
+    milestones: Option<&[String]>,
     validate: bool,
 ) -> Result<(Vec<String>, steady::Survey)> {
     let _validation = project.exclusive("validation-gate")?;
-    effort::require_idle_validators(project, milestone)?;
+    if milestones.is_none() {
+        effort::require_idle_validators(project, None)?;
+    }
     // A scoped seal can only see complete inputs that have already been
     // handed off. In-flight runs write outside the project.
-    let _gate = milestone
+    let _gate = milestones
         .is_none()
         .then(|| storage::capture_gate(project, true))
         .transpose()?;
@@ -309,18 +414,22 @@ pub(crate) fn publish(
     lock::require_intact(project)?;
     let mut locked = lock::load(project)?;
     let previous = serde_json::to_vec(&locked)?;
-    let files = match milestone {
-        Some(id) => selection(project, id, &locked)?,
-        None => digests(
-            project,
-            &lock::evidence_files(project)?
-                .into_iter()
-                .filter(|p| !locked.evidence.contains_key(p))
-                .collect(),
-        )?,
+    let prepared = match milestones {
+        Some(ids) => batch(project, ids, &locked)?,
+        None => Batch {
+            files: digests(
+                project,
+                &lock::evidence_files(project)?
+                    .into_iter()
+                    .filter(|p| !locked.evidence.contains_key(p))
+                    .collect(),
+            )?,
+            ..Default::default()
+        },
     };
+    let files = &prepared.files;
     let survey = if validate {
-        require_transferable(project, &locked, &files)?;
+        require_transferable(project, &locked, files)?;
         let mut survey = steady::survey_where(project, |rel| files.contains_key(rel))?;
         steady::require_stable(&survey)?;
         let selected = files
@@ -344,22 +453,37 @@ pub(crate) fn publish(
         previous == serde_json::to_vec(&lock::load(project)?)?,
         "lock changed during validation"
     );
-    if let Some(id) = milestone {
+    let mut changed = false;
+    if let Some(ids) = milestones {
         ensure!(
-            selection(project, id, &locked)? == files,
+            batch(project, ids, &locked)? == prepared,
             "ready manifest changed during validation"
         );
-    }
-    let mut changed = false;
-    if let Some(id) = milestone {
-        let group = locked.milestones.entry(id.into()).or_default();
-        let before = group.len();
-        group.extend(files.keys().cloned());
-        changed = group.len() != before;
+        // A secondary control never completes a milestone's ordinary list.
+        // Account also for earlier global seals which did not track owners.
+        let existing: BTreeSet<_> = if ids.len() > 1 {
+            checks::load_where(&project.root, |rel| locked.evidence.contains_key(rel))?
+                .into_iter().map(|case| case.milestone).collect()
+        } else {
+            BTreeSet::new()
+        };
+        for (id, owned) in prepared.owners {
+            if id != ids[0] {
+                if !existing.contains(&id) {
+                    changed |= locked.control_only.insert(id.clone());
+                }
+            } else if owned.iter().any(|rel| rel.starts_with("tests/acceptance/cases/") && !locked.evidence.contains_key(rel)) {
+                changed |= locked.control_only.remove(&id);
+            }
+            let group = locked.milestones.entry(id).or_default();
+            let before = group.len();
+            group.extend(owned);
+            changed |= group.len() != before;
+        }
     }
     let mut added = Vec::new();
     let home = vault(project);
-    for (path, hash) in files {
+    for (path, hash) in prepared.files {
         if let Some(old) = locked.evidence.get(&path) {
             ensure!(*old == hash, "sealed evidence changed: {path}");
             continue;

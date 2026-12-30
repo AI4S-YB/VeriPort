@@ -214,6 +214,8 @@ pub struct Plan {
     pub waiting: Vec<Waiting>,
     /// 接下来要做、还没有封存任何验收用例的里程碑：验证 Agent 现在就可以准备。
     pub prepare: Vec<String>,
+    /// First review these pending handoffs before preparing dependent stages.
+    pub review: Vec<String>,
     /// 现在还能再开几个。
     pub free: usize,
 }
@@ -257,27 +259,35 @@ pub fn plan(project: &Project, limit: usize) -> Result<Plan> {
     }
     plan.free = limit.saturating_sub(occupied);
     // 只为可开始的工作和下一层依赖准备验收。并行度不能让这条边界一直向后移动。
-    let sealed = sealed_cases(project)?;
-    let window = preparation_window(&plan, crate::environment::route(&project.root)?.profile.validation_lookahead);
-    plan.prepare = plan.ready.iter().chain(plan.waiting.iter().map(|waiting| &waiting.milestone))
-        .map(|m| m.id.clone()).filter(|id| window.contains(id) && !sealed.contains(id)).take(limit).collect();
+    let locked = lock::load(project)?;
+    let sealed = sealed_cases(project, &locked)?;
+    let ahead = crate::environment::route(&project.root)?.profile.validation_lookahead;
+    let window = preparation_window(&plan, ahead);
+    let pending = plan.ready.iter().chain(plan.waiting.iter().map(|w| &w.milestone))
+        .map(|m| m.id.clone()).filter(|id| window.contains(id) && !sealed.contains(id)).collect::<Vec<_>>();
+    plan.review = pending.iter().filter(|id| crate::evidence::pending_handoff(project, id, &locked)).cloned().collect();
+    // A dependent may already have been prepared by an earlier version.
+    // Preserve that handoff, but only offer it when its prerequisites clear.
+    let window = preparation_window(&plan, ahead);
+    plan.review.retain(|id| window.contains(id));
+    plan.prepare = pending.into_iter().filter(|id| window.contains(id) && !plan.review.contains(id)).take(limit).collect();
     Ok(plan)
 }
 
-/// 已经封存了验收用例的里程碑。清单正在编写、暂时读不懂时算作没有。
+/// A validator may still repair the handoff itself. Do not spend the
+/// lookahead budget on its dependents until it has actually been sealed.
 pub(crate) fn preparation_window(plan: &Plan, ahead: usize) -> BTreeSet<String> {
     let mut available: BTreeSet<_> = plan.open.iter().map(|(m, _)| m.id.clone())
         .chain(plan.ready.iter().chain(&plan.merged).map(|m| m.id.clone())).collect();
     for _ in 0..ahead {
-        let more: Vec<_> = plan.waiting.iter().filter(|w| w.on.iter().all(|id| available.contains(id)))
+        let more: Vec<_> = plan.waiting.iter().filter(|w| w.on.iter().all(|id| available.contains(id) && !plan.review.contains(id)))
             .map(|w| w.milestone.id.clone()).collect();
         available.extend(more);
     }
     available
 }
 
-fn sealed_cases(project: &Project) -> Result<BTreeSet<String>> {
-    let locked = lock::load(project)?;
+fn sealed_cases(project: &Project, locked: &lock::LockFile) -> Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
     for rel in locked.evidence.keys().filter(|rel| rel.starts_with(checks::CASES_DIR)) {
         let Ok(text) = fs::read_to_string(project.path(rel)) else { continue };
@@ -285,6 +295,7 @@ fn sealed_cases(project: &Project) -> Result<BTreeSet<String>> {
         let cases = value.get("cases").and_then(|cases| cases.as_array()).cloned().unwrap_or_default();
         ids.extend(cases.iter().filter_map(|case| case.get("milestone")?.as_str().map(str::to_string)));
     }
+    ids.retain(|id| !locked.control_only.contains(id));
     Ok(ids)
 }
 
@@ -307,6 +318,12 @@ pub fn start(project: &Project, id: &str, limit: usize) -> Result<PathBuf> {
     main_only(project)?;
     if !lock::is_locked(project) {
         bail!("{}", t!("the contract is not approved yet", "契约尚未批准"));
+    }
+    let locked = lock::load(project)?;
+    if locked.control_only.contains(id) || (crate::evidence::pending_handoff(project, id, &locked)
+        && !sealed_cases(project, &locked)?.contains(id)) {
+        bail!("{}", tf!("Finish validating and sealing the acceptance cases for {id} before starting its branch (veriport branch).",
+            "请先按 veriport branch 的提示完成 {id} 自身验收用例的验证和封存，再创建分支。"));
     }
     if let Some(reason) = effort::over_budget(project)?.map_or_else(|| effort::halted(project, id), |reason| Ok(Some(reason)))? {
         bail!("{reason}");

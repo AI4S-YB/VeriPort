@@ -73,6 +73,12 @@ fn show(project: &Project) -> Result<()> {
             row(&waiting.milestone, &tf!("  (needs {})", "（等 {}）", waiting.on.join(t!(", ", "、"))));
         }
     }
+    if reviewed && !plan.review.is_empty() {
+        for id in &plan.review {
+            println!("{}", tf!("Review {id} first (veriport validate --milestone {id}). Preparation of dependent milestones is paused until sealing.", "先核验 {id}（veriport validate --milestone {id}）。封存前暂停准备依赖它的后续里程碑。"));
+            crate::suggest_controls(project, id);
+        }
+    }
     if !plan.prepare.is_empty() && reviewed {
         println!();
         println!("{}", tf!("No sealed acceptance cases yet, the validator can prepare them now: {}", "还没有封存验收用例、验证 Agent 现在就可以准备的：{}", plan.prepare.join(t!(", ", "、"))));
