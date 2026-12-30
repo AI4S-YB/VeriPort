@@ -13,6 +13,9 @@ use veriport_core::rulings::Kind;
 
 use crate::*;
 
+mod review;
+use review::{Pane, Section};
+
 /// 正在做的决定。
 #[derive(Clone, PartialEq, Eq)]
 struct Pick {
@@ -34,13 +37,13 @@ pub struct Desk {
     note: Entity<TextInput>,
     /// 追问过什么（按编号），连同排好版的回答。
     asked: BTreeMap<String, (Inquiry, Vec<Vec<Block>>)>,
-    /// 正在给哪一件事写问题。
-    asking: Option<String>,
+    /// 按事项版本保留尚未发送的问题，换页签不清空。
+    drafts: BTreeMap<String, String>,
     question: Entity<TextInput>,
     /// 问题没能提出去的原因，和是哪一件事。
     refused: Option<(String, String)>,
-    /// 展开了原文的记录，和它的内容。
-    reading: Option<(String, SharedString)>,
+    reading: Option<Pane>,
+    list: gpui::ScrollHandle,
     /// 上一次点“记录”或“批准”的结果。
     outcome: Option<Result<String, String>>,
 }
@@ -54,23 +57,27 @@ impl Desk {
             cx.subscribe(input, |_, _, _, cx| cx.notify()).detach();
         }
         let question = cx.new(|cx| TextInput::new("", false, || t!("What do you need to know before you can decide?", "要弄清什么，才好决定？"), cx));
-        cx.subscribe(&question, |this, input, event, cx| match event {
-            InputEvent::Submitted => {
-                let text = input.read(cx).text().to_string();
-                if let Some(id) = this.desk.asking.clone() {
-                    this.ask(&id, &text, cx);
+        cx.subscribe(&question, |this, input, event, cx| {
+            let Some(pane) = this.desk.reading.as_ref().filter(|pane| pane.section == Section::Ask) else { return };
+            let text = input.read(cx).text().to_string();
+            match event {
+                InputEvent::Submitted => this.ask(&pane.id.clone(), &text, cx),
+                InputEvent::Edited => {
+                    this.desk.drafts.insert(pane.revision.clone(), text);
+                    cx.notify();
                 }
             }
-            InputEvent::Edited => cx.notify(),
         })
         .detach();
-        Self { items: Vec::new(), draft: None, drafting: false, problem: String::new(), pick: None, name, answer, note, asked: BTreeMap::new(), asking: None, question, refused: None, reading: None, outcome: None }
+        Self { items: Vec::new(), draft: None, drafting: false, problem: String::new(), pick: None, name, answer, note, asked: BTreeMap::new(), drafts: BTreeMap::new(), question, refused: None, reading: None, list: Default::default(), outcome: None }
     }
 
     /// 换了项目：没做完的选择不带过去。
     pub fn clear(&mut self) {
         (self.pick, self.reading, self.outcome) = (None, None, None);
-        (self.asking, self.refused) = (None, None);
+        self.refused = None;
+        self.drafts.clear();
+        self.list = Default::default();
     }
 
     /// 还有几件事等着决定。
@@ -88,10 +95,19 @@ impl Dashboard {
 
     pub fn read_decisions(&mut self) {
         (self.desk.items, self.desk.draft, self.desk.problem) = (Vec::new(), None, String::new());
-        let Ok(project) = Project::discover(&self.dir) else { return };
+        let Ok(project) = Project::discover(&self.dir) else {
+            self.desk.reading = None;
+            return;
+        };
         match core::items(&project) {
             Ok(items) => self.desk.items = items,
             Err(error) => self.desk.problem = format!("{error:#}"),
+        }
+        if self.desk.reading.as_ref().is_some_and(|pane| !self.desk.items.iter().any(|item| pane.matches(item))) {
+            self.desk.reading = None;
+        }
+        if self.desk.pick.as_ref().is_some_and(|pick| !self.desk.items.iter().any(|item| item.id == pick.id && item.revision() == pick.revision)) {
+            self.desk.pick = None;
         }
         let mut before = std::mem::take(&mut self.desk.asked);
         for item in &self.desk.items {
@@ -145,6 +161,9 @@ impl Dashboard {
     fn pick(&mut self, id: &str, choice: &str, cx: &mut Context<Self>) {
         // 换了一件事，上一件写的理由和答案不带过来。
         let Some(revision) = self.desk.items.iter().find(|item| item.id==id).map(Item::revision) else { return };
+        if self.desk.reading.as_ref().is_some_and(|pane| pane.revision != revision) {
+            self.desk.reading = None;
+        }
         if self.desk.pick.as_ref().is_none_or(|pick| pick.id != id || pick.revision != revision) {
             for input in [&self.desk.answer, &self.desk.note] {
                 input.update(cx, |input, cx| input.set_text("", cx));
@@ -152,15 +171,6 @@ impl Dashboard {
         }
         self.desk.pick = Some(Pick { id: id.to_string(), revision, choice: choice.to_string() });
         self.desk.outcome = None;
-        cx.notify();
-    }
-
-    fn start_asking(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.desk.asking.as_deref() != Some(id) {
-            self.desk.question.update(cx, |input, cx| input.set_text("", cx));
-            self.desk.asking = Some(id.to_string());
-            self.desk.refused = None;
-        }
         cx.notify();
     }
 
@@ -172,8 +182,10 @@ impl Dashboard {
             return;
         }
         let (Ok(project), Some(detection)) = (Project::discover(&self.dir), self.detection.clone()) else { return };
-        self.start_asking(id, cx);
-        self.desk.question.update(cx, |input, cx| input.set_text("", cx));
+        if let Some(pane) = self.desk.reading.as_ref().filter(|pane| pane.id == id && self.desk.question.read(cx).text().trim() == question.trim()) {
+            self.desk.drafts.remove(&pane.revision);
+            self.desk.question.update(cx, |input, cx| input.set_text("", cx));
+        }
         self.desk.refused = None;
         let before = inquiry::of(&project, id).turns.len();
         // 还没有写进记录之前先显示出来，不会以为没点上。
@@ -181,6 +193,9 @@ impl Dashboard {
             asked.turns.push(inquiry::Turn { question: question.trim().to_string(), ..Default::default() });
             asked.busy = true;
             laid_out.push(Vec::new());
+            if let Some(pane) = &self.desk.reading {
+                pane.conversation.scroll_to_top_of_item(asked.turns.len() - 1);
+            }
         }
         let (workdir, config, id, question) = (self.workdir.clone(), self.config.clone(), id.to_string(), question.to_string());
         cx.spawn(async move |this, cx| {
@@ -223,30 +238,26 @@ impl Dashboard {
             .child(foot)
     }
 
-    /// 先问清楚，再选：问答排在选项前面。
-    fn inquiry_area(&self, item: &Item, cx: &mut Context<Self>) -> Option<Div> {
-        let open = self.desk.asking.as_deref() == Some(item.id.as_str());
+    /// 问答单独滚动，输入框留在右栏底部。
+    fn inquiry_area(&self, item: &Item, pane: &Pane, cx: &mut Context<Self>) -> Div {
         let asked = self.desk.asked.get(&item.id);
         let count = asked.map_or(0, |(asked, _)| asked.turns.len());
-        if !open && count == 0 {
-            return None;
-        }
         let busy = asked.is_some_and(|(asked, _)| asked.busy);
         let turns: Vec<Div> = asked.into_iter().flat_map(|(asked, laid_out)| asked.turns.iter().zip(laid_out).enumerate()).map(|(index, (turn, blocks))| self.turn(&item.id, index, index + 1 == count, busy, turn, blocks, cx)).collect();
         let problem = inquiry::problem(&self.config, self.detection.as_ref());
+        let suggestions = (count == 0).then(|| {
+            div().flex().flex_col().gap_2()
+                .child(heading(t!("Questions to check", "决定前可以先核对")))
+                .children(inquiry::suggestions(item.kind).into_iter().enumerate().map(|(index, text)| {
+                    let id = item.id.clone();
+                    pill(("suggestion", index), text, false)
+                        .when(problem.is_empty(), |button| button.on_click(cx.listener(move |this, _, _, cx| this.ask(&id, text, cx))))
+                        .when(!problem.is_empty(), |button| button.cursor(gpui::CursorStyle::Arrow).text_color(rgb(MUTED)))
+                }))
+        });
         let write = (!busy).then(|| {
-            if !open {
-                let id = item.id.clone();
-                return div().flex().child(pill(SharedString::from(format!("ask-more-{id}")), t!("Ask further", "接着问"), false).on_click(cx.listener(move |this, _, _, cx| this.start_asking(&id, cx))));
-            }
             let ready = problem.is_empty() && !self.desk.question.read(cx).text().trim().is_empty();
             let id = item.id.clone();
-            let suggestions = (count == 0 && problem.is_empty()).then(|| {
-                div().flex().flex_wrap().gap_2().children(inquiry::suggestions(item.kind).into_iter().enumerate().map(|(index, text)| {
-                    let id = item.id.clone();
-                    pill(("suggestion", index), text, false).on_click(cx.listener(move |this, _, _, cx| this.ask(&id, text, cx)))
-                }))
-            });
             let refused = self.desk.refused.as_ref().filter(|(about, _)| *about == item.id).map(|(_, why)| tf!("Not answered: {why}", "没有答成：{why}"));
             let hint = match (problem.is_empty(), refused) {
                 (false, _) => note(problem.clone(), AMBER),
@@ -256,8 +267,11 @@ impl Dashboard {
             div()
                 .flex()
                 .flex_col()
+                .flex_none()
                 .gap_2()
-                .children(suggestions)
+                .pt_3()
+                .border_t_1()
+                .border_color(rgb(BORDER))
                 .child(
                     div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(self.desk.question.clone())).child(primary("ask", t!("Ask", "提问"), ready).when(ready, |this| {
                         this.on_click(cx.listener(move |this, _, _, cx| {
@@ -268,7 +282,11 @@ impl Dashboard {
                 )
                 .child(hint)
         });
-        Some(div().flex().flex_col().gap_3().p_3().rounded(px(8.)).bg(rgb(BG)).children(turns).children(write))
+        div().flex_1().min_h_0().flex().flex_col().gap_3()
+            .child(div().id(SharedString::from(format!("turns-{}", item.id))).flex_1().min_h_0().overflow_y_scroll()
+                .track_scroll(&pane.conversation).flex().flex_col().gap_3()
+                .children(suggestions.map(|choices| choices.flex_none())).children(turns.into_iter().map(|turn| turn.flex_none())))
+            .children(write)
     }
 
     /// 再启动一次，让它按记下的决定接着做：只把那句话填好（`more` 是还要说的），启动仍由用户点。
@@ -283,25 +301,6 @@ impl Dashboard {
         self.config.request = request;
         self.new_task = true;
         self.go(Tab::Launch, cx);
-    }
-
-    /// 原文：展开就在页面里看，不用另找编辑器。
-    fn source_link(&self, id: &str, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let open = self.desk.reading.as_ref().is_some_and(|(shown, _)| shown == id);
-        let id = id.to_string();
-        pill(SharedString::from(format!("read-{id}")), if open { t!("Hide the file", "收起原文") } else { t!("Read the file", "看原文") }, false).on_click(cx.listener(move |this, _, _, cx| {
-            let open = this.desk.reading.as_ref().is_some_and(|(shown, _)| *shown == id);
-            this.desk.reading = (!open).then(|| {
-                let text = paths.iter().map(|path| fs::read_to_string(path).unwrap_or_else(|error| error.to_string())).collect::<Vec<_>>().join("\n\n");
-                (id.clone(), text.into())
-            });
-            cx.notify();
-        }))
-    }
-
-    fn source(&self, id: &str) -> Option<Div> {
-        let (_, text) = self.desk.reading.as_ref().filter(|(shown, _)| shown == id)?;
-        Some(div().w_full().p_3().rounded(px(7.)).bg(rgb(BG)).border_1().border_color(rgb(BORDER)).text_xs().font_family(MONO).child(text.clone()))
     }
 
     fn fact(name: &'static str, text: String) -> Div {
@@ -374,24 +373,29 @@ impl Dashboard {
             let label = if options.is_empty() { t!("Write your decision", "写下你的决定") } else { t!("Something else", "都不选，自己写") };
             options.push(self.option(item, options.len(), "", label.to_string(), String::new(), cx));
         }
+        let reviewing = self.desk.reading.as_ref().is_some_and(|pane| pane.matches(item));
+        let evidence = item.evidence_index.map(|i| item.facts[i].1.clone());
+        let details = item.facts.iter().enumerate().filter(|(i, _)| Some(*i) != item.evidence_index)
+            .map(|(_, (name, text))| Self::fact(name, text.clone()));
+        let question = if item.kind == Kind::Issue { t!("Should the port preserve this behavior?", "移植时要保留这种行为吗？") } else { t!("Your decision", "你的决定") };
         card()
+            .flex_none()
             .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_3()
-                    .child(badge(item.id.clone(), AMBER).mt(px(2.)))
-                    .child(div().flex_1().min_w_0().child(heading(item.title.clone())).child(muted(item.kind_label())))
-                    .children((self.desk.asking.as_ref() != Some(&item.id) && self.desk.asked.get(&item.id).is_none_or(|(asked, _)| asked.turns.is_empty())).then(|| {
-                        let id = item.id.clone();
-                        pill(SharedString::from(format!("ask-{id}")), t!("Ask why", "追问原因"), false).on_click(cx.listener(move |this, _, _, cx| this.start_asking(&id, cx)))
-                    }))
-                    .child(self.source_link(&item.id, vec![item.path.clone()], cx)),
-            )
-            .children((!item.facts.is_empty()).then(|| div().flex().flex_col().gap_1().children(item.facts.iter().map(|(name, text)| Self::fact(name, text.clone())))))
-            .children(self.source(&item.id))
-            .children(self.inquiry_area(item, cx))
+            .when(reviewing, |card| card.border_color(rgb(BLUE)))
+            .child(div().flex().items_center().gap_2()
+                .child(badge(item.id.clone(), AMBER))
+                .child(muted(item.kind_label()).flex_1().min_w_0())
+                .child(self.inspection_button(item, Section::Record, cx)))
+            .child(heading(item.title.clone()).text_size(px(16.)))
+            .children((!item.facts.is_empty()).then(|| div().flex().flex_col().gap_1().children(details)))
+            .children((evidence.is_some() || matches!(item.kind, Kind::Issue | Kind::Finding)).then(|| {
+                div().flex().items_center().gap_3().p_2().bg(rgb(BG)).rounded(px(8.))
+                    .child(self.inspection_button(item, Section::Evidence, cx))
+                    .child(mono(evidence.unwrap_or_else(|| t!("No evidence cited.", "记录未注明证据。").to_string())).flex_1().min_w_0().text_color(rgb(GRAY)))
+            }))
+            .child(div().flex().items_center().gap_2()
+                .child(heading(question).flex_1().min_w_0())
+                .child(self.inspection_button(item, Section::Ask, cx)))
             .child(div().flex().flex_col().gap(px(6.)).children(options))
             .children(pick.map(|pick| self.confirm(pick, cx)))
     }
@@ -464,9 +468,9 @@ impl Dashboard {
     pub fn decide_page(&self, cx: &mut Context<Self>) -> Div {
         let desk = &self.desk;
         // 标题和名字留在上面不动，下面的事项自己滚动：选到哪一条都看得见是以谁的名义。
-        let page = div().flex_1().min_h_0().flex().flex_col().gap_4().child(title(
+        let page = div().flex_1().min_h_0().flex().flex_col().gap_3().child(title(
             t!("Decisions", "决定"),
-            t!("Only you can decide these. No agent can do it for you, and nothing counts until it is recorded here.", "这些事只能由你决定，任何 Agent 都不能代做；在这里记下才算数。"),
+            t!("Check the evidence and ask questions first. Only you can record a decision.", "先核对证据，有疑问可以追问。只有你点“记录”后，决定才生效。"),
         ));
         let (decided, pending): (Vec<&Item>, Vec<&Item>) = desk.items.iter().partition(|item| item.ruling.is_some());
         let empty = desk.items.is_empty() && desk.draft.is_none();
@@ -488,21 +492,21 @@ impl Dashboard {
             .py_3()
             .child(cast::avatar("researcher", 30.))
             .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(t!("Decided by", "决定人")))
-            .child(div().flex_none().w(px(320.)).child(desk.name.clone()))
-            .child(div().flex_1())
-            .child(muted(short_path(&self.dir)).min_w_0().truncate());
+            .child(div().flex_1().min_w_0().max_w(px(320.)).child(desk.name.clone()))
+            .when(desk.reading.is_none(), |row| row.child(muted(short_path(&self.dir)).flex_1().min_w_0().text_right().truncate()));
         let count = self.desk.waiting();
         let page = page.child(who.flex_none());
-        let mut body = div()
+        let intro = div()
             .flex()
             .flex_col()
             .flex_none()
             .gap_4()
-            .pb_4()
             .children(self.outcome_card(cx))
             .children((!desk.problem.is_empty()).then(|| note(desk.problem.clone(), RED)))
             .child(heading(if count == 0 { t!("Nothing is waiting for you", "没有在等你的事").to_string() } else { tf!("Waiting for you ({count})", "等你决定（{count}）") }))
-            .children(desk.draft.as_ref().map(|draft| self.contract_card(draft, cx)))
+            .children(desk.draft.as_ref().map(|draft| self.contract_card(draft, cx)));
+        let mut body = div().id("decisions").track_scroll(&desk.list).flex_1().min_h_0().flex().flex_col().gap_3().pb_4().overflow_y_scroll()
+            .child(intro)
             .children(pending.into_iter().map(|item| self.pending_card(item, cx)));
         if !decided.is_empty() {
             let mut list = panel();
@@ -531,19 +535,20 @@ impl Dashboard {
                         }))),
                 );
             }
-            body = body.child(heading(t!("Decided", "已经决定"))).child(list);
+            body = body.child(heading(t!("Decided", "已经决定")).flex_none()).child(list.flex_none());
         }
-        page.child(div().id("decisions").flex_1().min_h_0().flex().flex_col().overflow_y_scroll().child(body))
+        page.child(body)
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
-    /// 整个窗口真的画出来：打开追问、写问题按回车、看到回答。
+    /// 先核对三种视图和草稿，在 Unix 上还用脚本模拟一次完整问答。
     #[gpui::test]
     fn a_question_is_typed_and_its_answer_shown(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!("veriport-ui-ask-{}", std::process::id()));
@@ -556,9 +561,12 @@ mod tests {
         fs::write(dir.join("home/connection.json"), r#"{"base_url":"http://127.0.0.1:9","model":"some/model"}"#).unwrap();
         fs::write(dir.join("pi/veriport.ts"), "").unwrap();
         veriport_core::template::init(&root, "rewrite tool in Rust").unwrap();
-        fs::write(root.join("validation/findings/F0001.md"), "---\nid: F0001\ntitle: t\nclass: acceptable\nstatus: open\nevidence: e\n---\n").unwrap();
+        fs::create_dir_all(root.join("references/upstream")).unwrap();
+        fs::write(root.join("references/upstream/a.py"), "return_value = 1\n").unwrap();
+        fs::write(root.join("validation/findings/F0001.md"), "---\nid: F0001\ntitle: t\nclass: acceptable\nstatus: open\nevidence: a.py:1\n---\n").unwrap();
         let agent = dir.join("agent");
         fs::write(&agent, "#!/bin/sh\necho '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The **check** is wrong.\"}]}}'\n").unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
         let tool = || launch::Tool { path: Some(agent.clone()), version: "fake".into() };
         let detection = Detection {
@@ -577,13 +585,35 @@ mod tests {
             .update(cx, |this, window, cx| {
                 this.detection = Some(detection);
                 assert_eq!(this.desk.waiting(), 1);
-                assert!(this.inquiry_area(&this.desk.items[0].clone(), cx).is_none());
-                this.start_asking("F0001", cx);
+                assert!(this.review_sidebar(cx).is_none());
+                this.show_review("F0001", &this.desk.items[0].revision(), Section::Ask, cx);
+                assert!(this.review_sidebar(cx).is_some());
                 window.focus(&gpui::Focusable::focus_handle(this.desk.question.read(cx), cx), cx);
             })
             .unwrap();
         cx.run_until_parked();
         cx.simulate_input(window.into(), "why?");
+        cx.run_until_parked();
+        window.update(cx, |this, _, cx| {
+            let revision = this.desk.items[0].revision();
+            this.pick("F0001", "bug", cx);
+            this.show_review("F0001", &revision, Section::Record, cx);
+        }).unwrap();
+        cx.run_until_parked();
+        window.update(cx, |this, window, cx| {
+            let revision = this.desk.items[0].revision();
+            assert_eq!(this.desk.reading.as_ref().unwrap().section, Section::Record);
+            this.show_review("F0001", &revision, Section::Evidence, cx);
+            this.show_review("F0001", &revision, Section::Ask, cx);
+            assert_eq!(this.desk.pick.as_ref().unwrap().choice, "bug");
+            assert_eq!(this.desk.question.read(cx).text(), "why?");
+            window.focus(&gpui::Focusable::focus_handle(this.desk.question.read(cx), cx), cx);
+        }).unwrap();
+        cx.run_until_parked();
+        if !cfg!(unix) {
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
         cx.simulate_keystrokes(window.into(), "enter");
         cx.run_until_parked();
         window

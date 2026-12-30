@@ -117,6 +117,43 @@ fn a_decision_goes_only_to_the_project_on_the_page() {
 }
 
 #[test]
+fn decision_review_opens_only_the_cited_files_for_the_shown_revision() {
+    let page = Page::open("decision-review");
+    let port = page.home.join("work/port");
+    assert!(Command::new(VERIPORT).arg("-C").arg(&port).args(["init", "--request", "rewrite tool"])
+        .env("HOME", &page.home).stdout(Stdio::null()).status().unwrap().success());
+    fs::create_dir_all(port.join("references/upstream/parser")).unwrap();
+    fs::create_dir_all(port.join("decisions/reference")).unwrap();
+    fs::write(port.join("references/upstream/parser/Parser.py"), "def parse():\n    return None\n").unwrap();
+    let path = port.join("decisions/reference/R0002.md");
+    let record = "---\nid: R0002\ntitle: Missing value\nevidence: Parser.py:2\nimpact: No output\n---\n\nOriginal text\n";
+    fs::write(&path, record).unwrap();
+    let token = page.enter().1["token"].as_str().unwrap().to_owned();
+    let get = |url: &str| page.ask("GET", url, "localhost", &token, "");
+    let state = (0..60).find_map(|_| {
+        let state: Value = serde_json::from_str(&get("/api/state").1).unwrap();
+        if state["desk"]["items"][0]["id"] == "R0002" { return Some(state); }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        None
+    }).expect("decision missing");
+    let item = &state["desk"]["items"][0];
+    assert_eq!(item["type"], "issue");
+    assert_eq!(item["facts"][item["evidenceIndex"].as_u64().unwrap() as usize][1], "Parser.py:2");
+    let url = format!("/api/decision-review?dir={}&id=R0002&revision={}", state["dir"].as_str().unwrap(), item["revision"].as_str().unwrap());
+    let (status, body) = get(&url);
+    assert_eq!(status, 200, "{body}");
+    let review: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(review["text"], record);
+    assert_eq!(review["path"], "decisions/reference/R0002.md");
+    assert_eq!(review["snippets"][0]["lines"][1], json!({"number": 2, "text": "    return None", "cited": true}));
+    assert_eq!(get(&url.replace("dir=", "dir=/elsewhere")).0, 400);
+    assert_eq!(get(&url.replace("R0002", "R0003")).0, 400);
+    fs::write(&path, record.replace("Parser.py:2", "Parser.py:1")).unwrap();
+    assert_eq!(get(&url).0, 400);
+    assert!(!port.join("decisions/rulings.json").exists());
+}
+
+#[test]
 fn a_document_is_opened_and_changed_only_in_the_project_on_the_page() {
     let page = Page::open("documents");
     let port = page.home.join("work/port");

@@ -133,7 +133,12 @@ pub fn suggestions(kind: Kind) -> Vec<&'static str> {
             t!("What does each option lead to?", "选每一项分别会怎样？"),
         ],
         Kind::Worth => vec![t!("What is this assessment based on, and how solid is it?", "这个判断的依据是什么，可靠吗？"), t!("What would a rewrite still bring?", "如果仍然重写，能得到什么？")],
-        Kind::Issue | Kind::Advice => vec![
+        Kind::Issue => vec![
+            t!("Which input triggers this? Walk me through the code and actual output.", "什么输入会触发？请对照源码和实际输出解释。"),
+            t!("Does this change the results or prevent output?", "会改变结果，还是导致无法输出？"),
+            t!("What would each option change, and how could we verify a fix?", "各选项有什么后果？改正后怎么验证？"),
+        ],
+        Kind::Advice => vec![
             t!("What is the evidence, and how solid is it?", "依据是什么，可靠吗？"),
             t!("Who runs into this, and what goes wrong for them?", "谁会遇到，会有什么后果？"),
             t!("What does each option lead to?", "选每一项分别会怎样？"),

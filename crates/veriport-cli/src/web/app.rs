@@ -727,14 +727,10 @@ impl Shared {
         Ok(saved)
     }
 
-    /// 一件事项的原文。
-    pub fn source(&self, id: &str) -> Result<String> {
-        let app = self.app();
-        let path = match app.items.iter().find(|item| item.id == id) {
-            Some(item) => item.path.clone(),
-            None => bail!("{}", t!("no such record", "没有这条记录")),
-        };
-        Ok(std::fs::read_to_string(path).unwrap_or_else(|error| error.to_string()))
+    /// 先核对项目，读取记录与证据时不占用应用锁。
+    pub fn decision_review(&self, shown: &str, id: &str, revision: &str) -> Result<decide::Review> {
+        let project = self.app().project_shown(shown)?;
+        decide::review(&project, id, revision)
     }
 
     /// 把按键或窗口大小送给一次运行。

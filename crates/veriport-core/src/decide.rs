@@ -3,6 +3,7 @@
 //! 能做什么决定、谁能做，规则都在 [`crate::rulings`] 和 [`crate::lock`]；这里只负责列出来，
 //! 以及在记下决定时核对编号确实存在、写一条事件。
 
+use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{bail, Result};
@@ -12,6 +13,17 @@ use crate::project::Project;
 use crate::rulings::{self, Kind, Ruling};
 use crate::worth::{self, Gate};
 use crate::{advice, findings, lock, refissue};
+
+mod snippets;
+pub use snippets::{Line, Snippet};
+
+/// 按需打开的一份记录及其引用的项目文件。列表刷新时不扫描源码。
+#[derive(Debug, serde::Serialize)]
+pub struct Review {
+    pub path: String,
+    pub text: String,
+    pub snippets: Vec<Snippet>,
+}
 
 /// 一个可以选的决定。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +43,8 @@ pub struct Item {
     pub title: String,
     /// 做决定要看的内容：名称和正文，空的已经去掉。
     pub facts: Vec<(&'static str, String)>,
+    /// 证据在 facts 中的位置，界面无需根据译文判断。
+    pub evidence_index: Option<usize>,
     /// 空表示选项没有写成能识别的样子，要研究者自己写。
     pub choices: Vec<Choice>,
     pub ruling: Option<Ruling>,
@@ -39,6 +53,14 @@ pub struct Item {
 }
 
 impl Item {
+    fn with_evidence(mut self, label: &'static str, evidence: String) -> Self {
+        if !evidence.trim().is_empty() {
+            self.evidence_index = Some(self.facts.len());
+            self.facts.push((label, evidence));
+        }
+        self
+    }
+
     /// An opaque token for the exact item, available options and last ruling
     /// shown when an editor was opened. It never serves as authorization.
     pub fn revision(&self) -> String {
@@ -67,9 +89,9 @@ fn choices(id: &str) -> Vec<Choice> {
     let text = |key: &str| match key {
         "proceed" => (t!("Rewrite anyway", "仍然重写"), t!("the workflow may go on to the contract", "流程可以继续到起草契约")),
         "stop" => (t!("Do not rewrite", "不重写"), t!("the project ends here", "项目到此为止")),
-        "keep" => (t!("Keep as is", "保持一致"), t!("the port goes on behaving like the reference software", "移植的实现继续和参考软件一样")),
-        "fix" => (t!("Correct it", "改正"), t!("this spot no longer follows the reference; you will have to supply new reference results", "这一处不再以参考软件为准，需要你另外给出参考结果")),
-        "upstream" => (t!("Keep and report", "保持并上报"), t!("behaves like the reference software; you report the issue to its authors", "行为和参考软件一样，由你把问题报告给原作者")),
+        "keep" => (t!("Keep as is", "保持一致"), t!("Use the reference behavior as the target, including this limitation.", "继续以参考软件的行为为准，保留这项限制。")),
+        "fix" => (t!("Correct it", "改正"), t!("Depart from the reference here. Supply a new expected result to test the fix.", "允许这里与参考软件不同。你需要提供新的预期结果来验证修复。")),
+        "upstream" => (t!("Keep and report", "保持并上报"), t!("Keep the behavior and contact the authors yourself. Nothing is sent automatically.", "保留这一行为，由你向原作者报告。系统不会自动发送。")),
         "accept" => (t!("Accept", "采纳"), t!("recorded as work to do; nothing is changed by itself", "记为要做的事，不会自动改动实现")),
         "decline" => (t!("Decline", "不采纳"), t!("recorded as not to be done", "记为不做")),
         "acceptable" => (t!("Acceptable difference", "可接受的差异"), t!("the difference may stay", "这个差异可以保留")),
@@ -176,6 +198,7 @@ fn questions(project: &Project) -> Vec<Item> {
             kind: Kind::Question,
             title: if duplicates.contains_key(&id){tf!("Duplicate ID {id} · {title}","重复编号 {id} · {title}")}else if title.is_empty() { id.clone() } else { title },
             facts: facts([("", detail), (t!("Options", "选项"), shown), (t!("Related", "相关"), related)]),
+            evidence_index: None,
             choices: parsed,
             ruling: None,
             path: project.path(rulings::QUEUE),
@@ -210,6 +233,7 @@ pub fn items(project: &Project) -> Result<Vec<Item>> {
                     (t!("Note", "备注"), worth.note.clone()),
                 ]),
                 choices: choices(worth::RULING_ID),
+                evidence_index: None,
                 ruling,
                 path: project.path(worth::FILE),
             });
@@ -222,39 +246,42 @@ pub fn items(project: &Project) -> Result<Vec<Item>> {
             facts: facts([
                 (t!("Proposed", "拟归为"), finding.declared.label().to_string()),
                 (t!("Affected", "影响"), if finding.affected == 0 { String::new() } else { finding.impact() }),
-                (t!("Evidence", "证据"), finding.evidence.clone()),
                 (t!("Reproduce", "复现"), finding.repro.clone()),
                 (t!("Separate decisions","需分别裁定"),finding.related_checks.iter().map(|(key,id)|format!("{id} = {key}")).collect::<Vec<_>>().join("\n")),
             ]),
             choices: choices(&finding.id),
+            evidence_index: None,
             title: finding.title,
             ruling: finding.ruling,
             path: finding.path,
             id: finding.id,
-        });
+        }.with_evidence(t!("Evidence", "证据"), finding.evidence));
     }
     for issue in refissue::load_all(project)? {
         items.push(Item {
             kind: Kind::Issue,
             facts: facts([
-                (t!("Evidence", "证据"), issue.evidence.clone()),
-                (t!("Impact", "影响"), issue.impact.clone()),
+                (t!("Who is affected", "影响范围"), issue.impact.clone()),
                 (
-                    t!("Results", "结果"),
+                    t!("Results", "科学结果"),
                     match issue.affects_results.as_str() {
-                        "yes" => t!("affects scientific results in normal use", "正常使用时会影响科学结果"),
-                        "no" => t!("does not affect scientific results in normal use", "正常使用时不影响科学结果"),
-                        _ => t!("not known whether it affects scientific results", "不清楚是否影响科学结果"),
+                        "yes" | "true" => t!("Reported to affect results in normal use", "记录指出，正常使用时会影响结果"),
+                        "no" | "false" => t!("Reported to have no effect in normal use", "记录指出，正常使用时不影响结果"),
+                        _ => t!("Effect on results is unknown", "是否影响结果尚不清楚"),
                     }
                     .to_string(),
                 ),
+                (t!("Handling", "当前处理"), format!("{} · {}", issue.kind_label(), issue.handling_label())),
+                (t!("Related", "关联事项"), issue.related.clone()),
+                (t!("Check record", "记录待核对"), issue.problems.join("\n")),
             ]),
+            evidence_index: None,
             choices: choices(&issue.id),
             title: issue.title,
             ruling: None,
             path: issue.path,
             id: issue.id,
-        });
+        }.with_evidence(t!("Evidence", "证据"), issue.evidence));
     }
     // 做完了的、不改变结果而已经安排上的，不用再决定。
     for advice in advice::load_all(project)?.into_iter().filter(|advice| advice.status == "proposed" || !advice.decided_by.is_empty()) {
@@ -264,20 +291,35 @@ pub fn items(project: &Project) -> Result<Vec<Item>> {
                 (t!("Output", "输出"), advice.effect.label().to_string()),
                 (t!("Gain", "收益"), advice.gain.clone()),
                 (t!("Cost", "代价"), advice.cost.clone()),
-                (t!("Basis", "依据"), advice.basis.clone()),
             ]),
+            evidence_index: None,
             choices: choices(&advice.id),
             title: advice.title,
             ruling: None,
             path: advice.path,
             id: advice.id,
-        });
+        }.with_evidence(t!("Basis", "依据"), advice.basis));
     }
     let mut decided = rulings::load(project);
     for item in items.iter_mut().filter(|item| item.kind != Kind::Worth && item.ruling.is_none()) {
         item.ruling = decided.remove(&item.id);
     }
     Ok(items)
+}
+
+/// Only the selected item's own record and citations may be read. The caller
+/// supplies an ID and a revision, never a path or a search expression.
+pub fn review(project: &Project, id: &str, revision: &str) -> Result<Review> {
+    let mut matches = items(project)?.into_iter().filter(|item| item.id == id && item.revision() == revision);
+    let Some(item) = matches.next().filter(|_| matches.next().is_none()) else {
+        bail!("{}", t!("The record changed or is ambiguous. Reopen it from the list.", "记录已变更或编号重复，请从列表重新打开。"));
+    };
+    let path = item.path.strip_prefix(&project.root)?.to_string_lossy().replace('\\', "/");
+    let file = crate::storage::check_path(&project.root, &path)?;
+    anyhow::ensure!(file == item.path && file.is_file(), "{}", t!("Cannot open this record.", "无法打开这份记录。"));
+    let text = fs::read_to_string(file)?;
+    let snippets = item.evidence_index.map(|i| snippets::load(project, &item.facts[i].1)).unwrap_or_default();
+    Ok(Review { path, text, snippets })
 }
 
 /// 记下研究者的决定，并写进时间线。返回事项的标题和记下的内容。
