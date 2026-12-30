@@ -144,9 +144,12 @@ fn preflight_separates_agent_advice_from_worker_and_evaluator_errors() {
     let check: Value = serde_json::from_str(&lab.run(&["env", "check"], false)).unwrap();
     assert_eq!(check[0]["role"], "authoring");
     assert!(check[0]["detected"]["cargo"].is_null());
+    assert!(check[0]["detected"]["reference_tools"].is_null());
     assert!(check[0]["agent_problems"].is_array());
     assert_eq!(check[1]["host"], "build");
     assert_eq!(check[1]["detected"]["worker_sandbox"], "invalid");
+    let runtimes = &check[1]["detected"]["reference_tools"];
+    assert!(runtimes["python3"].is_boolean() && runtimes["uv"].is_boolean());
     assert!(check[1]["problems"]
         .to_string()
         .contains("unknown worker sandbox policy"));

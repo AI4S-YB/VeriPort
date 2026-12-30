@@ -52,6 +52,18 @@ pub fn find_git() -> Option<PathBuf> {
     if let Some(given) = std::env::var_os(GIT_ENV).filter(|given| !given.is_empty()) {
         return Some(PathBuf::from(given)).filter(|path| path.is_file());
     }
+    default_git()
+}
+
+pub(crate) fn default_git() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let path = launch::which("git").or_else(|| {
+        [("ProgramFiles", "Git/cmd/git.exe"), ("LOCALAPPDATA", "Programs/Git/cmd/git.exe")]
+            .into_iter()
+            .filter_map(|(base, rel)| std::env::var_os(base).map(|dir| PathBuf::from(dir).join(rel)))
+            .find(|path| path.is_absolute() && path.is_file())
+    })?;
+    #[cfg(not(windows))]
     let path = launch::which("git")?;
     let placeholder = cfg!(target_os = "macos") && path == Path::new("/usr/bin/git") && !crate::setup::has_linker();
     (!placeholder).then_some(path)
@@ -122,7 +134,7 @@ impl Git {
         }
         let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
         command
-            .current_dir(&self.root)
+            .current_dir(git_path(&self.root))
             .env("GIT_DIR", git_path(&self.root.join(".git")))
             .env("GIT_WORK_TREE", git_path(&self.root))
             .env("GIT_CONFIG_NOSYSTEM", "1")

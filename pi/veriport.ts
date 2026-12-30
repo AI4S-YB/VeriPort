@@ -41,7 +41,10 @@ const TIMEOUT_NOTE =
 	"Pass `timeout` (in seconds) to a command that needs longer, such as a build or a benchmark, and never start one that waits for input. " +
 	"Use `veriport build`, `veriport test` and `veriport eval` in the project or milestone branch. Direct cargo commands run on the editing host. " +
 	"Check an interrupted job with `veriport jobs status <id>` before retrying. Request missing path permissions from the researcher. " +
-	"Use `veriport raise` for questions. Only the supervisor may run `veriport seal --milestone <id>` after validation returns.";
+	"Use `veriport raise` for questions. Only the supervisor may run `veriport seal --milestone <id>` after validation returns." +
+	"\n" + (process.env.VERIPORT_HOST_GUIDE || (process.platform === "win32"
+		? "Windows host. Git Bash /tmp differs from native Python and file tools. Use project-relative paths such as target/veriport-tmp."
+		: "Use project-relative paths to share files between tools."));
 
 /**
  * How long one call of a role agent may take, in minutes; 0 means no limit. `veriport guard` counts the time and then

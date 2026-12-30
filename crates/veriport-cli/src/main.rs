@@ -588,6 +588,7 @@ fn print_detection(detection: &launch::Detection) {
     tool("Claude Code", &detection.claude);
     tool("veriport", &detection.veriport);
     tool("git", &detection.git);
+    println!("  {:<12} {}", t!("Local tools", "本机工具"), detection.host.summary());
     if detection.git.path.is_none() {
         println!("{}", tf!("    needed for the project's history: {}", "    项目的历史版本要用它：{}", snapshots::how_to_install()));
     }

@@ -334,6 +334,13 @@ pub fn execute(dir: &Path, revision: &str, action: Action) -> Result<Reply> {
                                 d.gateway_reachable
                             ));
                         }
+                        if let Some(tools) = d.reference_tools {
+                            line.push_str(&tf!(
+                                "\nOptional reference tools · Python 3={} · uv={}",
+                                "\n参考软件可选工具 · Python 3={} · uv={}",
+                                tools.python3, tools.uv
+                            ));
+                        }
                         if c.role == "execution" && current.route.execution.is_some() {
                             line.push_str(&tf!(
                                 "\nWorker sandbox policy · {}",

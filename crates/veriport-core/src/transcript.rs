@@ -58,6 +58,8 @@ pub struct Entry {
     pub tool: String,
     pub summary: String,
     pub key: Option<(String, String)>,
+    /// 同一份日志中可能有多个同名角色并发工作。
+    pub delegation: String,
     /// 做第二个实现的那个 Agent 留下的。两个实现 Agent 的角色名一样，只能这样分开。
     pub second: bool,
     limit: usize,
@@ -65,7 +67,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn note(kind: Kind, text: String) -> Self {
-        Self { kind, text, who: String::new(), at: String::new(), timestamp: 0, tool: String::new(), summary: String::new(), key: None, second: false, limit: 1 }
+        Self { kind, text, who: String::new(), at: String::new(), timestamp: 0, tool: String::new(), summary: String::new(), key: None, delegation: String::new(), second: false, limit: 1 }
     }
 
     /// 网页的逐行记录继续使用原有的显示上限。
@@ -179,6 +181,7 @@ impl Follower {
             entry.at = at.clone();
             entry.timestamp = timestamp;
             entry.second = second;
+            entry.delegation = value["parent_tool_use_id"].as_str().unwrap_or_default().to_string();
             entry.limit = limit;
             if let Some(block) = block {
                 let key = if kind == Kind::Call { "id" } else { "tool_use_id" };
@@ -336,7 +339,8 @@ impl Follower {
                 let Some(role) = details.get("role").and_then(Value::as_str) else { return true };
                 self.pi_clock(details.get("at").and_then(Value::as_i64));
                 let field = |key: &str| details.get(key).and_then(Value::as_str).unwrap_or_default();
-                let key = (file, format!("{role}:{}", field("id")));
+                let delegation = value["toolCallId"].as_str().unwrap_or_default();
+                let key = (file, format!("{delegation}:{role}:{}", field("id")));
                 match details.get("kind").and_then(Value::as_str) {
                     Some("say") => {
                         self.pi_model(role, field("model"), out);
@@ -356,7 +360,10 @@ impl Follower {
                     // 早先的扩展只转述“工具: 参数”一行。
                     _ => self.pi_push(out, Kind::Call, role, field("call").to_string(), OUTPUT_LINES, None),
                 }
-                out[before..].iter_mut().for_each(|entry| entry.second = second);
+                for entry in &mut out[before..] {
+                    entry.second = second;
+                    entry.delegation = delegation.to_string();
+                }
             }
             _ => {
                 let replies: Vec<&Value> = value.get("messages").and_then(Value::as_array).into_iter().flatten()

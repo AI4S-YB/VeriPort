@@ -104,6 +104,8 @@ pub struct Detection {
     pub cargo: Tool,
     /// git：项目的快照靠它，见 [`crate::history`]。
     pub git: Tool,
+    /// 本地可选工具。远程执行机另行检测。
+    pub host: crate::host::HostTools,
     /// 有没有 C 链接器（macOS 上是命令行开发者工具）。
     pub linker: bool,
     /// 默认评估方的位置；空表示还没有配置。
@@ -285,6 +287,20 @@ fn version_of(path: &Path) -> String {
 
 fn tool(path: Option<PathBuf>) -> Tool {
     path.map(|path| Tool { version: version_of(&path), path: Some(path) }).unwrap_or_default()
+}
+
+fn git_tool() -> Tool {
+    let path = crate::history::find_git();
+    // A user-selected Git wrapper is not an npm shim. Keep the override and
+    // make it visible instead of reporting a misleading Node.js error.
+    if cfg!(windows) && path.as_deref().and_then(Path::extension).is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")) {
+        let warning = t!(
+            "VERIPORT_GIT uses a batch script. If snapshots fail, select git.exe.",
+            "VERIPORT_GIT 使用批处理脚本。若快照失败，请改用 git.exe。"
+        );
+        return Tool { path, version: warning.into() };
+    }
+    tool(path)
 }
 
 /// 插件目录：环境变量指定的，或者从本程序所在位置向上找（源码目录里构建出来的程序）。
@@ -491,6 +507,7 @@ fn request(url: &str, key: &str, auth: Auth, body: Option<&str>, seconds: u32) -
         config += &format!("header = \"content-type: application/json\"\ndata-binary = \"{escaped}\"\n");
     }
     let mut command = crate::background_command(curl);
+    crate::host::inherit_proxy(&mut command);
     command.args(["-s", "-S", "--max-time", &seconds.to_string(), "-w", "\n%{http_code}", "-K", "-"]);
     let run = || -> std::io::Result<std::process::Output> {
         let mut child = command.arg(url).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
@@ -597,14 +614,16 @@ fn message(url: &str, body: &serde_json::Value, seconds: u32) -> Result<(serde_j
 
 pub fn detect(gateway: &str) -> Detection {
     let blocked = blocked_models();
+    let linker = crate::setup::has_linker();
     Detection {
         // Windows 上 npm 和 pi 的安装脚本装出来的是 `pi.cmd`。
         pi: tool(crate::shim::find("pi")),
         claude: tool(which("claude")),
         veriport: tool(which("veriport")),
         cargo: tool(which("cargo")),
-        git: tool(crate::history::find_git()),
-        linker: crate::setup::has_linker(),
+        git: git_tool(),
+        host: crate::host::HostTools::detect(linker),
+        linker,
         evaluator: crate::setup::evaluator_ready(),
         plugin: plugin_dir(),
         gateway: probe_gateway(gateway, &blocked),
@@ -1118,6 +1137,7 @@ exit "$status"
         format!("/veriport:port {}{from_before}", config.request.trim())
     }];
     let text = |path: PathBuf| path.to_string_lossy().into_owned();
+    let host_guide = detection.host.guide(&workdir);
     if with_pi {
         // 只载入 VeriPort 自己的扩展和入口技能：用户平时装的扩展、技能、MCP 和项目里的配置都不带进来，
         // 这样每一次工具调用都经过 `veriport guard`。
@@ -1144,6 +1164,7 @@ exit "$status"
     }
     if !with_pi {
         arguments.extend(["--plugin-dir".to_string(), text(plugin.clone()), "--permission-mode".to_string(), config.permission_mode.clone()]);
+        arguments.extend(["--append-system-prompt".to_string(), host_guide.clone()]);
     }
     // 无界面运行时两种 Agent 各自的参数：逐条输出 JSON。
     let headless: &[&str] = if with_pi { &["--mode", "json"] } else { &["--output-format", "stream-json", "--verbose"] };
@@ -1206,6 +1227,7 @@ exit "$status"
     command.env(APPROVAL_ENV, if config.confirm_contract { "1" } else { "0" });
     agent_environment(&mut command, config, detection, &plugin, &home)?;
     if with_pi {
+        command.env("VERIPORT_HOST_GUIDE", host_guide);
         command.env("VERIPORT_PI_SESSION_DIR", runs.join("pi-sessions"));
     } else if config.via_gateway() {
         let state = home.join(".claude.json");
@@ -1264,9 +1286,15 @@ fn agent_environment(command: &mut std::process::Command, config: &Config, detec
     path.extend(std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default());
     // 实现 Agent 要用 cargo；界面从 Finder 启动时它不在 PATH 里。
     path.extend(detection.cargo.path.as_deref().and_then(Path::parent).map(Path::to_path_buf));
+    for dir in detection.host.paths().chain(detection.git.path.as_deref().and_then(Path::parent)) {
+        if dir.is_absolute() && !path.iter().any(|item| item == dir) {
+            path.push(dir.to_path_buf());
+        }
+    }
     #[cfg(unix)]
     path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     command.env("PATH", std::env::join_paths(path)?);
+    crate::host::inherit_proxy(command);
     if with_pi {
         command.env("VERIPORT_PLUGIN_DIR", plugin).env("VERIPORT_BIN", veriport);
         command.env("PI_SKIP_VERSION_CHECK", "1").env("PI_TELEMETRY", "0");

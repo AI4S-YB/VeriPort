@@ -36,6 +36,8 @@ fn main() {
     assert_eq!(io::stdout().is_terminal(), interactive);
     assert!(std::env::var_os("VERIPORT_TTY_JOB").is_none());
     let rest = args.collect::<Vec<_>>();
+    let guide = &rest[rest.iter().position(|s| s == "--append-system-prompt").unwrap() + 1];
+    assert!(guide.contains("Authoring host: Windows") && guide.contains("target/veriport-tmp"));
     assert_eq!(rest.iter().any(|s| s == "--session-id"), interactive);
     assert_eq!(rest.iter().any(|s| s == "stream-json"), !interactive);
     match name {

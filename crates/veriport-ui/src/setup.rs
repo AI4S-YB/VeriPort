@@ -245,6 +245,7 @@ impl Dashboard {
             .when(self.routing.local_build(),|list|list.child(item(false, rust_ok, "Rust", t!("builds the port", "构建写出来的实现"), rust))
             .child(item(false, Some(detection.linker), t!("Build tools", "编译工具"), t!("Rust and the reference software need them", "Rust 和参考软件都要用"), linker)))
             .child(item(false, git_ok, "Git", t!("keeps the versions of a project, so you can go back", "保存项目的各个版本，可以退回"), git))
+            .child(item(false, None, t!("Local tools", "本机工具"), t!("Optional for reference software", "按参考软件需要选用"), muted(detection.host.summary())))
             .when(self.routing.local_evaluator(), |list|list.child(item(false, evaluator_ok, t!("Evaluator", "评估方"), t!("checks the results independently and signs them", "独立核对结果并签名"), evaluator)));
         // 这两项随 VeriPort 一起安装，正常情况下不用显示。
         if detection.veriport.path.is_none() || detection.plugin.is_none() {

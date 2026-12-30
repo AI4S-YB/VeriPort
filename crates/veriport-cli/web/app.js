@@ -368,6 +368,7 @@ function setupPage() {
       localBuild && item(!!found.linker && !!found.curl, T("Build tools", "编译工具"), T("Rust and the reference software need them", "Rust 和参考软件都要用"),
         h("span.muted", !found.linker || !found.curl ? T(`missing: ${[!found.linker && "C compiler", !found.curl && "curl"].filter(Boolean).join(", ")}`, `缺少：${[!found.linker && "C 编译器", !found.curl && "curl"].filter(Boolean).join("、")}`) : T("installed", "已安装"))),
       item(!!found.git.path, "Git", T("keeps the versions of a project, so you can go back", "保存项目的各个版本，可以退回"), ...(found.git.path ? tool(found.git) : [h("span.muted", T(`not installed; ${found.gitInstall}`, `没有安装；${found.gitInstall}`))])),
+      found.hostTools && item(null, T("Local tools", "本机工具"), T("Optional for reference software", "按参考软件需要选用"), h("span.muted", found.hostTools)),
       S.environment.local_evaluator && item(found.evaluator ? true : null, T("Evaluator", "评估方"), T("checks the results independently and signs them", "独立核对结果并签名"),
         found.evaluator ? h("div.mono.cut", found.evaluator) : h("span.muted", T(`will be a folder on this computer: ${found.evaluatorHome}`, `会放在本机的一个目录里：${found.evaluatorHome}`))),
       !found.complete && item(false, "VeriPort", T("its own files", "自己的文件"),

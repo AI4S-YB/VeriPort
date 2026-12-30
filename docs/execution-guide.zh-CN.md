@@ -8,6 +8,20 @@
 - Linux x86-64 解压配套的 tar.gz，保留 `bin` 和旁边的插件目录。可在解压目录运行 `export PATH="$PWD/bin:$PATH"`。本次 Linux 试用包使用 GNU 目标，需兼容的 glibc。也可在源码根目录用仓库指定的 Rust 运行 `cargo build --release --locked -p veriport-cli`。服务启动脚本要设置固定的程序路径和目录。
 - 已有项目先在原调度机运行 `veriport --lang zh audit`，只读列出问题。点“环境”页的“体检与迁移预览”也可以看摘要。首次试用建议使用合成副本。连接之前先核对主机身份，切换环境不会自动上传代码。
 
+## 确认命令在哪台机器运行
+
+在“环境”页查看“本机工具”，或运行 `veriport doctor`。这里列出系统、架构、Shell、Python 3、uv、Windows 的 WSL 发行版检测结果和代理变量状态。Python 和 uv 经过简短的启动检查。Windows 应用商店的占位命令不算可用的 Python。检测 WSL 只列出发行版，不启动它。可选工具缺失不会阻止远程构建。
+
+在项目里运行 `veriport env show` 确认执行机，再用 `veriport env check` 查看构建端的 `reference_tools`。旧执行机可能省略该字段。检测到解释器也要单独核对依赖包和平台支持。直接运行的 Shell 和文件工具仍在 Agent 所在的主机上工作。需要 Linux 时请使用已授权的执行机，或在 WSL 的主目录中使用独立副本。请勿从 Windows 和 WSL 同时写入同一个项目。
+
+跨工具传递文件时，先在项目里创建 `target/veriport-tmp`，各工具都用相同的相对路径。这个目录会随构建缓存清除。需要长期保存的元数据放在 `references/`。Windows 下，原生文件工具和能识别的 Python、Node 内联文件操作遇到 `/tmp`、`/mnt/c/…` 或 `/c/…` 等路径会提示改用相对路径。只在 Bash 内部使用的临时文件不受影响。
+
+Agent 进程继承启动 VeriPort 时已有的代理环境变量。界面只显示是否配置。未设置 `NO_PROXY` 或 `no_proxy` 时默认让回环地址直连。若 Windows 快照失败，检查 `VERIPORT_GIT` 是否指向旧的批处理脚本。可在启动应用的 PowerShell 窗口内运行 `$env:VERIPORT_GIT = (Get-Command git.exe).Source`。该设置仅影响本次终端和子进程。
+
+Windows 解压包也可双击 `scripts\start-native-git.cmd`，仅为这次桌面启动忽略自定义 Git 路径，使用本机 Git。正常双击 `bin\veriport-ui.exe` 会保留已有设置。
+
+桌面“Agent 活动”保留原始失败记录。只有同一次派工中，同一个命令或读取路径在失败之后重新发起并成功，才会显示“重试成功”。换路径或换工具后成功不会回改原来的失败记录。
+
 ## 选择环境
 
 以下命令在项目根目录运行。也可以把 `-C <项目路径>` 放在子命令前。同一台 Windows 电脑可以同时管理使用不同执行机的项目。客户端需要系统 OpenSSH、Git 以及所选 Agent 和插件。只负责编辑和调度时，无需安装 WSL、Rust 和本地链接器。

@@ -57,6 +57,7 @@ pub mod findings;
 pub mod guard;
 pub mod guard_git;
 pub mod history;
+pub mod host;
 pub mod inquiry;
 pub mod lang;
 pub mod launch;
@@ -111,10 +112,18 @@ fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Com
 /// Use the bundled POSIX shell for explicit local execution, never WSL.
 pub(crate) fn local_sh() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
-    if let Some(git) = history::find_git() {
-        if let Some(root) = git.parent().and_then(std::path::Path::parent) {
-            let path = root.join("bin/sh.exe");
-            if path.is_file() { return Some(path) }
+    {
+        // VERIPORT_GIT may be a wrapper unrelated to the Git installation.
+        // Keep using it for snapshots, but discover the shell independently.
+        let bundled = |git: std::path::PathBuf| {
+            if !git.file_name()?.eq_ignore_ascii_case("git.exe") {
+                return None;
+            }
+            let path = git.parent()?.parent()?.join("bin/sh.exe");
+            path.is_file().then_some(path)
+        };
+        if let Some(shell) = history::find_git().and_then(bundled).or_else(|| history::default_git().and_then(bundled)) {
+            return Some(shell);
         }
     }
     launch::which("sh")
@@ -122,7 +131,9 @@ pub(crate) fn local_sh() -> Option<std::path::PathBuf> {
 
 pub(crate) fn shell_command() -> std::process::Command {
     #[cfg(windows)]
-    if let Some(shell)=local_sh(){return background_command(shell)}
+    if let Some(shell) = local_sh() {
+        return background_command(shell);
+    }
     background_command("sh")
 }
 

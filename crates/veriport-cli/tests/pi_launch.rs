@@ -112,6 +112,7 @@ fn pi_is_the_default_agent_and_runs_with_the_veriport_extension() {
     assert!(!args.iter().any(|arg| arg.starts_with("--plugin-dir") || arg.starts_with("--permission-mode") || arg.starts_with("--output-format")));
 
     let env = fs::read_to_string(dir.join("env.txt")).unwrap();
+    assert!(env.contains("VERIPORT_HOST_GUIDE=Authoring host: ") && env.contains("target/veriport-tmp"));
     assert!(env.contains("VERIPORT_PI_BASE_URL=http://127.0.0.1:3425\n"), "{env}");
     assert!(env.contains("VERIPORT_PI_ROLE_MODELS={") && env.contains("\"implementer\":\"kimi/k3\"") && env.contains("\"profiler\":\"deepseek/deepseek-flash\""), "{env}");
     // 这次用到的每一个模型都登记了，连同它会怎样运行；来源没列出的取保守值。
