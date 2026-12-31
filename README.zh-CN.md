@@ -12,7 +12,7 @@
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-6b4fbb.svg)](.claude-plugin/plugin.json)
 [![Status: early](https://img.shields.io/badge/status-early-9a6700.svg)](#现状)
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [引用 VeriPort](#引用)
 
 </div>
 
@@ -30,7 +30,7 @@ VeriPort 是为这些工具做的。它不是用来重写 BWA、STAR 这类仍�
 
 让编程 Agent 把一个生信工具移植到 Rust，一个下午就够了。移植之后算出来的科学结果还是不是原来那个，是另一个问题；测试是 Agent 自己写的时候，“测试全过”回答不了它。
 
-VeriPort 来自[一篇关于 AI 辅助 Rust 开发生信软件的 Perspective](https://maxapress.com/article/doi/10.48130/gcomm-0026-0018)，文章总结了这类移植出错的三种方式。这里对每一种给出的是机制，而不是写给模型的一句叮嘱：
+VeriPort 来自[一篇关于 AI 辅助 Rust 开发生信软件的 Perspective](https://doi.org/10.48130/gcomm-0026-0018)，文章总结了这类移植出错的三种方式。这里对每一种给出的是机制，而不是写给模型的一句叮嘱：
 
 | 失败模式 | 表现 | VeriPort 的做法 |
 |---|---|---|
@@ -291,6 +291,30 @@ cargo test --workspace --exclude veriport-ui
 VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/veriport-demo
 claude plugin validate .
 ```
+
+## 引用
+
+如果你在研究中使用了 VeriPort，欢迎引用以下论文。
+
+Xu, Z.-G., & Qin, G. (2026). LLM-assisted development of Rust for high-performance bioinformatics software: practices, workflows, and boundaries. *Genomics Communications*, 3(1), e018. [https://doi.org/10.48130/gcomm-0026-0018](https://doi.org/10.48130/gcomm-0026-0018)
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
+@article{xu2026llm,
+  author  = {Xu, Zhou-Geng and Qin, Guihui},
+  title   = {{LLM}-assisted development of {Rust} for high-performance bioinformatics software: practices, workflows, and boundaries},
+  journal = {Genomics Communications},
+  year    = {2026},
+  volume  = {3},
+  number  = {1},
+  pages   = {e018},
+  doi     = {10.48130/gcomm-0026-0018}
+}
+```
+
+</details>
 
 ## 许可
 

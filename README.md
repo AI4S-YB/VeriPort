@@ -12,7 +12,7 @@ by an evaluator the coding agent cannot reach.
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-6b4fbb.svg)](.claude-plugin/plugin.json)
 [![Status: early](https://img.shields.io/badge/status-early-9a6700.svg)](#status)
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Cite VeriPort](#citation)
 
 </div>
 
@@ -30,7 +30,7 @@ VeriPort is for those tools. It is not for rewriting mature software that is act
 
 A coding agent can port a bioinformatics tool to Rust in an afternoon. Whether the port still computes the same science is a different question, and "all tests pass" does not answer it when the agent wrote the tests.
 
-VeriPort grew out of [a Perspective on AI-assisted Rust development for bioinformatics](https://maxapress.com/article/doi/10.48130/gcomm-0026-0018), which named three ways such ports go wrong. Each one is answered here by a mechanism, not by an instruction to the model:
+VeriPort grew out of [a Perspective on AI-assisted Rust development for bioinformatics](https://doi.org/10.48130/gcomm-0026-0018), which named three ways such ports go wrong. Each one is answered here by a mechanism, not by an instruction to the model:
 
 | Failure mode | What it looks like | What VeriPort does |
 |---|---|---|
@@ -293,6 +293,30 @@ cargo test --workspace --exclude veriport-ui
 VERIPORT=target/debug/veriport examples/readstats/demo.sh /tmp/veriport-demo
 claude plugin validate .
 ```
+
+## Citation
+
+If you use VeriPort in your research, please consider citing the following paper.
+
+Xu, Z.-G., & Qin, G. (2026). LLM-assisted development of Rust for high-performance bioinformatics software: practices, workflows, and boundaries. *Genomics Communications*, 3(1), e018. [https://doi.org/10.48130/gcomm-0026-0018](https://doi.org/10.48130/gcomm-0026-0018)
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
+@article{xu2026llm,
+  author  = {Xu, Zhou-Geng and Qin, Guihui},
+  title   = {{LLM}-assisted development of {Rust} for high-performance bioinformatics software: practices, workflows, and boundaries},
+  journal = {Genomics Communications},
+  year    = {2026},
+  volume  = {3},
+  number  = {1},
+  pages   = {e018},
+  doi     = {10.48130/gcomm-0026-0018}
+}
+```
+
+</details>
 
 ## License
 
