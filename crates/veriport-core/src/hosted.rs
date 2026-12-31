@@ -349,14 +349,27 @@ pub fn server_status(id: &str, cancel: bool) -> Result<Job> {
 }
 
 fn guard(path: &Path) -> Result<fs::File> {
+    guard_for(path, Duration::ZERO)
+}
+
+fn guard_for(path: &Path, wait: Duration) -> Result<fs::File> {
     let file = fs::OpenOptions::new()
         .create(true)
         .read(true)
         .write(true)
         .truncate(false)
         .open(path)?;
-    file.try_lock().context("the scheduler is busy")?;
-    Ok(file)
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
+                let remaining = wait.saturating_sub(start.elapsed());
+                std::thread::sleep(Duration::from_millis(20).min(remaining));
+            }
+            Err(error) => return Err(error).context("the scheduler is busy"),
+        }
+    }
 }
 
 pub fn server_lease() -> Result<Option<fs::File>> {

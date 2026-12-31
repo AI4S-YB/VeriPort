@@ -140,6 +140,40 @@ fn review(lab: &Lab, dir: &Path) {
 }
 
 #[test]
+fn scheduling_waits_for_a_brief_queue_lock_without_replaying_the_request() {
+    let lab = fixture();
+    let dir = client(&lab, "client");
+    let _service = start(&lab);
+    let path = lab.0.join("worker/scheduler/enqueue.lock");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .unwrap();
+    lock.lock().unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        drop(lock);
+    });
+    let args = [
+        "hosted", "schedule", "--id", "contended-01", "--steps", "test",
+    ];
+    let first = json(&lab, &dir, &args);
+    release.join().unwrap();
+    phase(&lab, &dir, "contended-01", "completed");
+    assert_eq!(json(&lab, &dir, &args)["created"], first["created"]);
+    assert_eq!(fs::read_to_string(lab.0.join("calls")).unwrap(), "test\n");
+
+    let held = fs::File::open(lab.0.join("worker/scheduler/enqueue.lock")).unwrap();
+    held.lock().unwrap();
+    let busy = lab.at(&dir, &["hosted", "schedule", "--id", "blocked-01"], false);
+    assert!(busy.contains("the scheduler is busy"), "{busy}");
+    assert!(!lab.0.join("worker/scheduler/queue/blocked-01.json").exists());
+}
+
+#[test]
 fn offline_steps_decisions_idempotency_cancellation_and_restart() {
     let lab = fixture();
     let dir = client(&lab, "client");

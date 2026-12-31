@@ -155,7 +155,9 @@ pub(super) fn enqueue(
         );
     }
     let path = path(dir, &id)?;
-    let _create = guard(&dir.join("enqueue.lock"))?;
+    // Recovery and simultaneous clients briefly share this lock. Wait only
+    // before inspecting the request ID, never retry a dispatch or a write.
+    let _create = guard_for(&dir.join("enqueue.lock"), Duration::from_secs(2))?;
     let target = project(milestone.as_deref())?;
     let question_hash = question
         .as_deref()
