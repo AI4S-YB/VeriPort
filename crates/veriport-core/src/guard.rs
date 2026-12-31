@@ -482,6 +482,7 @@ const RULINGS_FILE: &str = "rulings.json";
 /// 只读的审查角色。规则写在这里而不只在 `guard.json` 里：契约批准之后规则文件就不能改了，
 /// 以前建的项目也要能用它。
 const REVIEWER: &str = "reviewer";
+pub const AUDITOR: &str = "auditor";
 
 /// 回答研究者追问的只读角色，见 [`crate::inquiry`]。它不在流程里，监督者叫不到它。
 /// 和审查 Agent 一样写在这里，以前建的项目也认得它。
@@ -490,7 +491,52 @@ pub const INQUIRER: &str = "inquirer";
 /// 只读的角色：什么都不能写，能看的和实现 Agent 一样多。它们说的话都会回到写实现的 Agent 手里，
 /// 所以看不到留出数据。
 fn only_reads(role: &str) -> bool {
-    matches!(role, REVIEWER | INQUIRER)
+    matches!(role, REVIEWER | INQUIRER | AUDITOR)
+}
+
+fn auditor_scope(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    let path = lower.as_str();
+    if path.split('/').any(|p| p.starts_with('.') || p == "holdout" || p.contains(':')) {
+        return false;
+    }
+    matches!(path, "agents.md" | "cargo.toml" | "cargo.lock" | "build.rs"
+        | "veriport/contract.yaml" | "veriport/milestones.yaml" | "veriport/ledger.md"
+        | "veriport/profile.md" | "veriport/state.json" | "veriport/effort.json")
+        || ["src", "specs", "tests/unit", "tests/acceptance", "tests/fixtures", "tests/oracle",
+            "tests/regression", "validation/findings", "decisions/reference", "benchmarks/benches"]
+            .iter().any(|dir| path == *dir || path.strip_prefix(dir).is_some_and(|s| s.starts_with('/')))
+            && (path.starts_with("validation/") || path.starts_with("decisions/") || crate::inputs::public(path).is_ok())
+}
+
+/// Claude Code can keep the session one directory above the worktrees.
+/// Allow the first Read of a direct child's AGENTS.md to select that tree
+/// once for this agent call. A different child, a missing ID or a failed
+/// binding never grants access. Only digests go into the guard's temp area.
+fn auditor_child(input: &HookInput, cwd: &Path, root: Option<&Path>, target: Option<&Path>) -> Option<PathBuf> {
+    use std::io::Write;
+    let root = root?;
+    let target = target?;
+    let call = input.agent_id.as_deref().filter(|id| !id.is_empty())?;
+    if root.parent() != Some(cwd) || !matches!(input.tool_name.as_str(), "Read" | "Grep" | "Glob") {
+        return None;
+    }
+    let run = std::env::var(crate::events::RUN_ENV).unwrap_or_default();
+    let key = lock::hash_bytes(format!("{run}\n{call}").as_bytes());
+    let tree = lock::hash_bytes(root.as_os_str().as_encoded_bytes());
+    let dir = std::env::temp_dir().join("veriport-calls");
+    let binding = dir.join(format!("audit-{key}"));
+    if input.tool_name == "Read" && target == root.join("AGENTS.md") && target.is_file() {
+        std::fs::create_dir_all(&dir).ok()?;
+        if let Ok(mut file) = std::fs::File::create_new(&binding) {
+            file.write_all(tree.as_bytes()).ok()?;
+        }
+    }
+    if binding.symlink_metadata().ok()?.is_file() && std::fs::read_to_string(binding).ok()? == tree {
+        Some(root.to_owned())
+    } else {
+        None
+    }
 }
 
 fn branches_denied() -> Decision {
@@ -641,6 +687,24 @@ pub fn inspect_hook(input: &HookInput) -> HookReport {
         },
     };
 
+    // This also applies to old locked projects. An auditor must not switch
+    // worktrees, delegate, edit or execute commands.
+    if report.role == AUDITOR {
+        let own = Project::find_root(&cwd)
+            .or_else(|| auditor_child(input, &cwd, root.as_deref(), target.as_deref()));
+        let within = own.as_ref().zip(target.as_ref())
+            .and_then(|(base, path)| relative(base, path))
+            .is_some_and(|rel| auditor_scope(&rel));
+        if !matches!(tool, "Read" | "Grep" | "Glob") || !within || own != root ||
+            (tool == "Glob" && arg("pattern").is_some_and(|s| s.contains("..") || s.starts_with(['/', '\\']) || s.contains(':'))) {
+            report.root = own;
+            report.decision = Decision::Deny(t!(
+                "The auditor can only read public files in its own worktree. Return a proposed check to the supervisor.",
+                "审计员只读当前工作树的公开资料。请把建议执行的检查交给监督者。"
+            ).into());
+            return report;
+        }
+    }
     if ["file_path", "notebook_path", "path", "pattern", "command"]
         .iter()
         .any(|key| arg(key).is_some_and(|value| value.contains(KEY_FILE)))

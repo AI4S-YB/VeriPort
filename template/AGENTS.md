@@ -42,6 +42,8 @@ and its result is signed; the holdout data exists only there.
 
 ## Hard rules
 
+The independent auditor reads only public files in its own worktree. It identifies suspicious implementation dependencies, evidence and environment problems, proposes an independent check and reviews the follow-up. The supervisor dispatches fixes and verification. The auditor never edits code, writes evidence, records a branch review, changes approval or makes a research decision. Use `veriport supervise` to inspect the current worktree without running the candidate.
+
 1. **Reference results must not be written by hand.** The expected output in `tests/oracle/` and `holdout/` must come from `veriport capture` actually running the reference software.
 2. **Acceptance criteria are add-only, never changed.** If a sealed file is modified or deleted, `veriport check` fails and the report's verdict is "not releasable: the acceptance criteria were modified" outright.
 3. **Implementation and verification are separate.** The agent that writes the implementation must not modify `specs/`, `tests/acceptance/` or `validation/`, and must not read `holdout/`.

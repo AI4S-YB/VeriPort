@@ -11,6 +11,8 @@ ed25519-dalek = "3.0.0"
 flate2 = "1.1.11"
 getrandom = { version = "0.4.4", features = ["std"] }
 globset = "0.4.22"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", features = ["full", "visit"] }
 include_dir = "0.7.4"
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "std", "pem"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }

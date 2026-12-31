@@ -165,7 +165,7 @@ fn detection(found: &Detection) -> Value {
     })
 }
 
-/// 监督者和七个角色实际会用的模型。
+/// 监督者和八个角色实际会用的模型。
 fn models(config: &launch::Config) -> Value {
     let mut models: serde_json::Map<String, Value> = launch::ROLES.iter().map(|role| (role.to_string(), json!(config.model_of(role)))).collect();
     models.insert("main".to_string(), json!(config.model));
@@ -525,6 +525,9 @@ fn event(index: usize, event: &Event, previous: Option<&EvalBrief>) -> Value {
         Group::Progress => "progress",
     };
     let color = match (event.group(), &event.eval) {
+        _ if matches!(event.kind.as_str(), "oversight-pause" | "oversight-incomplete") => "amber",
+        _ if event.kind == "oversight-research" => "red",
+        _ if event.kind == "oversight-clear" => "green",
         (Group::Eval, Some(brief)) if brief.passed() => "green",
         (Group::Eval, _) => "red",
         (Group::Denied, _) => "amber",
@@ -560,10 +563,29 @@ fn event(index: usize, event: &Event, previous: Option<&EvalBrief>) -> Value {
         "who": cast::of_event(event).key,
         // 独立评估的数字是评估方测的，不是提交的那个角色。
         "evaluator": event.kind == "submit",
+        "oversight": event.kind.strip_prefix("oversight-"),
         "title": event.title,
         "detail": event.detail,
         "group": group,
         "color": color,
         "eval": eval,
     })
+}
+
+#[test]
+fn audit_events_are_filterable_and_separate_from_evaluation_verdicts() {
+    for (status, color) in [("research","red"), ("pause","amber"), ("incomplete","amber"), ("repair","blue"), ("clear","green")] {
+        let row = event(2, &Event {
+            actor: "auditor".into(),
+            kind: format!("oversight-{status}"),
+            detail: "src/main.rs:3".into(),
+            ..Default::default()
+        }, None);
+        assert_eq!(row["who"], "auditor");
+        assert_eq!(row["group"], "agent");
+        assert_eq!(row["oversight"], status);
+        assert_eq!(row["color"], color);
+        assert!(row["eval"].is_null());
+        assert_eq!(row["detail"], "src/main.rs:3");
+    }
 }

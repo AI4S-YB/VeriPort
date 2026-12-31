@@ -502,7 +502,7 @@ function picker() {
     h("div.options", options),
     h("div.row.small.wrap",
       !own && pill(S.testing ? T("Testing…", "测试中…") : T("Test this model", "测试这个模型"), () => act("test", { model: effective }), { disabled: S.testing || !effective }),
-      ui.picking && ui.picking !== P.narrator && picked && pill(T("Use it for all seven roles", "七个角色都用它"), () => act("model-all", { model: picked })),
+      ui.picking && ui.picking !== P.narrator && picked && pill(T("Use it for all eight roles", "八个角色都用它"), () => act("model-all", { model: picked })),
       separate && pill(T("Everyone same as the supervisor", "全部改回同监督者"), () => act("model-all", { model: "" }))),
     S.tested && h("div.note", { class: S.tested.ok ? "green" : "red" }, (S.tested.ok ? "✓ " : "✗ ") + S.tested.text),
     !own && ui.picking !== P.narrator && effective && tuningBlock(effective));
@@ -1461,7 +1461,8 @@ function eventRow(row) {
   const all = ui.open.has(row.index);
   const failed = row.eval?.failed || [];
   return h("div.event", { "data-key": row.index }, h("time", row.clock), h("div.rail", h("i", { class: row.color })),
-    h("div.grow.col.tight", h("div.row.small", chip(row.who), row.evaluator && chip("evaluator"), h("span.grow.strong", row.title)),
+    h("div.grow.col.tight", h("div.row.small.wrap", chip(row.who), row.evaluator && chip("evaluator"), h("span.grow.strong", row.title),
+      row.oversight === "research" && pill(T("Review evidence", "查看裁决依据"), () => go("decide"))),
       row.eval && [h("div.row.small.wrap", badge(row.eval.independent ? T("Independent evaluation, signature valid", "独立评估，签名有效") : T("Local evaluation", "本地评估"), row.eval.independent ? "green" : "gray"), row.eval.layers.map((layer) => badge(layer.text, layer.color))), row.eval.since && h("div.muted", row.eval.since)],
       failures(all ? failed : failed.slice(0, 4)),
       failed.length > 4 && h("div", pill(all ? T("Show less", "收起") : T(`${failed.length - 4} more failed`, `还有 ${failed.length - 4} 项未通过`), () => { all ? ui.open.delete(row.index) : ui.open.add(row.index); render(); })),
@@ -1470,6 +1471,7 @@ function eventRow(row) {
 
 function timelinePage() {
   if (!S.summary) return nothingYet(T("Timeline", "时间线"));
+  const audit = E.rows.findLast((row) => row.oversight);
   const count = (group) => E.rows.filter((row) => row.group === group).length;
   let rows = E.rows.filter((row) => (!ui.group || row.group === ui.group) && (!ui.actor || involves(row, ui.actor)));
   const earlier = E.hidden + Math.max(0, rows.length - 400);
@@ -1484,6 +1486,13 @@ function timelinePage() {
     list.push(eventRow(row));
   }
   return [resultsHead(S.summary),
+    audit && !ui.actor && !ui.group && h("div.card",
+      h("div.row.small.wrap", avatar("auditor"), h("h2.grow", T("Latest independent review", "最近的独立审计")),
+        h("span.muted", audit.date + " " + audit.clock),
+        pill(T("All reviews", "全部审计记录"), () => set({ actor: "auditor", group: "" }))),
+      h("div.row.small.wrap", h("span.strong.grow", { class: audit.color, style: "overflow-wrap:anywhere" }, audit.title),
+        audit.oversight === "research" && pill(T("Review evidence", "查看裁决依据"), () => go("decide"))),
+      audit.detail && h("div.muted", { style: "white-space:pre-wrap;overflow-wrap:anywhere" }, audit.detail)),
     h("div.card", h("div.row.small.wrap", h("h2", T("Roles", "角色")), h("span.muted", T("Click a role to see only its events.", "点一个角色只看它的事件。"))),
       h("div.roles", P.cast.filter((who) => who.key !== "agent" && who.key !== P.narrator).map((who) => {
         const [total, on] = [E.rows.filter((row) => involves(row, who.key)).length, ui.actor === who.key];

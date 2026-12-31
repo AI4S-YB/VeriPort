@@ -639,8 +639,8 @@ pub fn logged_in(claude: &Path) -> Option<bool> {
 
 // ───────────────────────── 配置 ─────────────────────────
 
-/// 可以各自选模型的七个角色，按它们在一次移植里出场的顺序。
-pub const ROLES: [&str; 7] = ["profiler", "spec-writer", "validator", "implementer", "reviewer", "triager", "perf"];
+/// 可以各自选模型的角色。
+pub const ROLES: [&str; 8] = ["profiler", "spec-writer", "validator", "implementer", "auditor", "reviewer", "triager", "perf"];
 
 /// 用 Claude 账号登录时可以选的模型别名。
 pub const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
@@ -831,7 +831,7 @@ fn save_config(workdir: &Path, config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// 给这次运行单独准备一份插件，在七个角色的定义里写上各自的模型。
+/// 给这次运行单独准备一份插件，在各个角色的定义里写上各自的模型。
 ///
 /// 环境变量 `CLAUDE_CODE_SUBAGENT_MODEL` 只能给所有角色同一个模型；角色定义里的 `model` 才能分开，
 /// 而且可以写任意完整的模型名。副本放在配置目录，不放在模型干活的工作目录里。

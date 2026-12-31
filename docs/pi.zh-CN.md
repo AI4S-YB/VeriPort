@@ -4,7 +4,7 @@
 
 [pi](https://pi.dev) 是一个开源的编程 Agent（MIT 许可，[earendil-works/pi](https://github.com/earendil-works/pi)）。`veriport launch` 默认用它；加 `--agent claude` 仍然可以用 Claude Code。
 
-两种 Agent 跑的是同一套流程：同一个入口技能（`skills/port`）、同样的七份角色说明（`agents/`）、同样的防护规则、同一个独立评估方、同一份报告。不同的只是把 Agent 接到这些东西上的那一层。
+两种 Agent 跑的是同一套流程：同一个入口技能（`skills/port`）、同样的八份角色说明（`agents/`）、同样的防护规则、同一个独立评估方、同一份报告。不同的只是把 Agent 接到这些东西上的那一层。
 
 | | pi（默认） | Claude Code（`--agent claude`） |
 |---|---|---|
@@ -81,6 +81,12 @@ veriport launch --request "..." --model kimi/k3 --thinking low --context 200k --
 实际用的思考档位记在 `pi-sessions/` 的会话文件里（`thinking_level_change`）。
 
 用 pi 自己的登录时，这些由 pi 决定；用 Claude Code 时由 Claude Code 决定。
+
+## 独立审计
+
+正式运行时，实现、验证或性能 Agent 每次交回工作，包括修复后，Pi 都会启动一个独立审计进程。它从当前工作树的 `veriport supervise --json` 结果开始，只能查看和搜索公开文件。监督者会收到工作报告和审计意见。试运行跳过自动调用。使用 Claude Code 时，流程要求监督者单独派出审计员。
+
+可以用 `--role-model auditor=<模型>` 或在“模型”页指定审计模型。每次审计都会增加模型用量和耗时，不占用需求审查的两轮额度。监督者按审计意见派工，只有明确的程序规则会直接拦截操作。两类审计都不会更改签名结果或替你裁决。见[独立审计的处理流程](guide.zh-CN.md#独立审计)。
 
 ## 原地打转的 Agent
 

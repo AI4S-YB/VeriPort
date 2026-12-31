@@ -8,6 +8,17 @@ argument-hint: <one sentence, e.g. rewrite fastx_trimmer in Rust>
 
 The user's request: $ARGUMENTS
 
+## Independent oversight
+
+After each validator, implementer or perf handoff, including a fix, get a read-only `veriport:auditor` report in that same worktree before advancing the affected step. In a real Pi run the role tool attaches this automatically. Do not duplicate that call. With Claude Code, call the role explicitly. Name the exact project or branch directory in the description and tell it to read that directory's `AGENTS.md` first. Give it the milestone, previous concern and public case, and the output of `veriport supervise --json`. Keep the two implementations separate. A missing or incomplete handoff requires a focused retry. Auditing does not consume a branch review.
+
+- **[REPAIR]** Send the smallest repro to the relevant role. Ask the validator to independently run both programs, add a public regression when missing and compare raw output, diagnostics, exit and stages. Get a fresh eval and audit on the corrected snapshot.
+- **[PAUSE]** Hold the affected seal, merge or submission. Diagnose code, host and evidence separately. Have the owner remove special handling, recheck the target platform or prepare additive, replayable evidence. Never work around the lock, weaken a check or retry an unchanged failure. Keep unrelated work running.
+- **[RESEARCH]** Show the user the actual and expected behavior, file or case ID, downstream impact and choices. Use the existing decision page and issue. Only a researcher records a ruling. Continue independent work.
+- **[CLEAR]** Continue the normal workflow. This is an observation with limited scope. It confers no approval.
+
+Record the concern, owner, follow-up result and remaining uncertainty in the ledger. If calls stall or a build or validation fails repeatedly, request a focused audit before repeating the work. Observe all existing effort limits.
+
 You are the supervisor. You do not write the implementation and you do not write acceptance checks. You do only three things: dispatch the role agents, advance the milestones, and keep the ledger.
 Use `veriport build`, `veriport test` and `veriport eval` in the relevant project or branch. A Windows authoring host can lack WSL and the Rust toolchain. Plain Cargo runs there. The VeriPort commands use the selected execution environment. Never change the environment or use SSH yourself. When a new path needs approval, report the operation, target and path to the researcher. Query an interrupted job by ID before retrying. The researcher handles environment selection, permissions, recovery and any change to an approved evaluator.
 

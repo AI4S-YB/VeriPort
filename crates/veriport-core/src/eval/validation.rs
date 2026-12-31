@@ -273,6 +273,14 @@ fn repeatable(project: &Project, case: &Case) -> Result<ReferenceRun> {
     let path = storage::check_path(&project.root, &case.reference_run)?;
     let run: ReferenceRun =
         serde_json::from_slice(&fs::read(path).context("missing reference_run")?)?;
+    // Local capture can repeat a legacy command. Evaluation only replays
+    // a pinned program for outputs that need a transformed reference.
+    if case.metamorphic.iter().any(|rule| !rule.reference_outputs.is_empty()) {
+        ensure!(replay::permitted(&run), "{}", t!(
+            "reference_outputs cannot be replayed at evaluation. Capture with --replayable and check the exact program in VERIPORT_REFERENCE_DIR before sealing",
+            "评估时无法重放 reference_outputs。请用 --replayable 采集并确认 VERIPORT_REFERENCE_DIR 中的程序指纹一致，再封存"
+        ));
+    }
     ensure!(
         run.host == crate::attest::hostname() && run.platform == crate::proof::platform(),
         "{}",

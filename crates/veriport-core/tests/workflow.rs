@@ -50,6 +50,131 @@ fn denied(decision: Decision) -> bool {
     matches!(decision, Decision::Deny(_))
 }
 
+#[test]
+fn independent_auditor_is_read_only_even_with_an_older_guard() {
+    let p = project("audit-guard");
+    let guard = p.path("veriport/guard.json");
+    let old = fs::read_to_string(&guard).unwrap().replace("\"auditor\", ", "");
+    fs::write(&guard, old).unwrap();
+    let role = Some("veriport:auditor");
+    let path = |s: &str| serde_json::json!({"file_path": s});
+    for file in ["AGENTS.md", "src/main.rs", "tests/acceptance/cases/m1.yaml", "tests/oracle/run/stdout.txt"] {
+        assert_eq!(hook(&p, role, "Read", path(file)), Decision::Allow, "{file}");
+        assert!(denied(hook(&p, role, "Edit", path(file))));
+    }
+    for file in ["../other/src/lib.rs", "holdout/x", "decisions/rulings.json", "veriport/evaluator.yaml", ".git/config", "src/../../private", "src/.env", "src/private.key"] {
+        assert!(denied(hook(&p, role, "Read", path(file))), "{file}");
+    }
+    assert_eq!(hook(&p, role, "Grep", serde_json::json!({"path":"src","pattern":"include_str"})), Decision::Allow);
+    assert!(denied(hook(&p, role, "Glob", serde_json::json!({"path":"src","pattern":"../holdout/**"}))));
+    for tool in ["Write","Bash","PowerShell","Task","Agent","NotebookEdit","Unknown"] {
+        assert!(denied(hook(&p, role, tool, serde_json::json!({"command":"veriport branch review M1 --met","file_path":"src/a.rs"}))), "{tool}");
+    }
+}
+
+#[test]
+fn claude_auditor_launched_from_parent_is_bound_to_one_direct_child() {
+    let left = project("auditor-left");
+    let right = project("auditor-right");
+    let attempt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let read = |p: &Project, path: &str, call: &str| evaluate_hook(&HookInput {
+        cwd: left.root.parent().unwrap().to_string_lossy().into_owned(),
+        tool_name: "Read".into(),
+        tool_input: serde_json::json!({"file_path":p.path(path)}),
+        agent_type: Some("veriport:auditor".into()),
+        agent_id: (!call.is_empty()).then(|| format!("audit-{attempt}-{call}")),
+        ..Default::default()
+    });
+    assert!(denied(read(&left, "AGENTS.md", "")));
+    assert!(denied(read(&left, "src/main.rs", "a")));
+    assert_eq!(read(&left, "AGENTS.md", "a"), Decision::Allow);
+    assert_eq!(read(&left, "src/main.rs", "a"), Decision::Allow);
+    assert!(denied(read(&left, "holdout/x", "a")));
+    assert!(denied(read(&right, "AGENTS.md", "a")));
+    assert!(denied(read(&right, "src/main.rs", "a")));
+    assert_eq!(read(&right, "AGENTS.md", "b"), Decision::Allow);
+    assert_eq!(read(&right, "src/main.rs", "b"), Decision::Allow);
+}
+
+#[test]
+fn production_paths_gate_publication_but_tests_and_comments_do_not() {
+    use veriport_core::oversight::*;
+    let p = project("audit-dependency");
+    write(&p, "tests/acceptance/candidate.yaml","sources: ['src/**', 'tests/unit/**', 'build.rs']\n");
+    write(&p, "src/main.rs", r#"
+        fn main() {
+            let dir = Path::new(".").join("tests").join("fixtures");
+            let _ = std::fs::read_dir(dir);
+            let _ = std::fs::read_to_string(r"veriport\branch.json");
+        }
+    "#);
+    write(&p,"build.rs",r#"fn main(){ let _ = include_str!(concat!("../tests/", "oracle/key")); }"#);
+    let inspection = scan(&p).unwrap();
+    assert_eq!(inspection.signals.len(),3,"{inspection:?}");
+    assert!(inspection.signals.iter().any(|s| s.evidence.contains("main.rs:3")));
+    assert!(require_portable_code(&p).is_err());
+    assert!(events::load(&p).iter().any(|e| e.actor=="auditor" && e.kind=="oversight-pause"));
+    write(&p, "src/main.rs", r#"
+        // std::fs::read("tests/oracle/out")
+        #[cfg(test)] mod cases { fn probe() { std::fs::read("tests/fixtures/sample"); } }
+        #[cfg(all(unix, test))] const SAMPLE: &str = include_str!("tests/fixtures/sample");
+        fn main() { println!("tests/fixtures"); let _ = std::fs::read(std::env::args().nth(1).unwrap()); }
+    "#);
+    write(&p,"build.rs","fn main() {}");
+    write(&p,"tests/unit/t.rs",r#"fn unit(){include_str!("tests/oracle/out");}"#);
+    assert!(scan(&p).unwrap().signals.is_empty());
+    require_portable_code(&p).unwrap();
+    record_review(&p,"[Subagent hand-back] report\n  [RESEARCH] R0001 only the researcher decides\nagentId: abc");
+    record_review(&p,"");
+    let events = events::load(&p);
+    assert_eq!(events.last().unwrap().kind,"oversight-incomplete");
+    assert!(events.iter().any(|e|e.kind=="oversight-research"));
+    assert!(!p.path("decisions/rulings.json").exists());
+}
+
+#[test]
+fn oversight_routes_public_failures_and_keeps_logs_and_holdouts_private() {
+    use veriport_core::{eval::{CheckResult, Layer}, oversight::{checks_to_signals, Action}, science::Evidence};
+    let failure = |layer, detail: &str| CheckResult {
+        case: "c1".into(), milestone: "M1".into(), layer, name: "output".into(),
+        passed: false, matched: 0, total: 1, stage: "".into(), detail: detail.into(), science: None,
+    };
+    let mut science = failure(Layer::Science, "private output");
+    science.science = Some(Evidence {
+        inherited: true, source: "private output".into(), reference_passed: false,
+        issues: vec!["R0001".into()], mutations: vec![], basis: None,
+    });
+    let mut hidden = failure(Layer::Holdout, "private holdout output");
+    hidden.case = "private case".into();
+    let signals = checks_to_signals(false, &[
+        hidden, science, failure(Layer::Differential, "Exec format error: private"),
+        failure(Layer::Metamorphic, "missing output or unavailable reference replay"),
+        failure(Layer::Differential, "expected /mnt/c/private"),
+        failure(Layer::Differential, "private unknown problem"),
+    ]);
+    assert_eq!(signals.iter().map(|s| (s.code, s.action)).collect::<Vec<_>>(), [
+        ("build_failed", Action::Repair), ("reference_discrepancy", Action::Research),
+        ("execution_host", Action::Pause), ("reference_replay", Action::Pause),
+        ("path_mismatch", Action::Repair), ("check_failed", Action::Repair),
+    ]);
+    assert!(signals[1].evidence.contains("R0001"));
+    assert!(!serde_json::to_string(&signals).unwrap().contains("private"));
+}
+
+#[test]
+fn oversight_flags_retries_and_host_paths_without_claiming_a_test_dependency() {
+    use veriport_core::{effort, oversight};
+    let p = project("audit-host");
+    write(&p, "tests/acceptance/candidate.yaml", "sources: ['src/**']\n");
+    write(&p, "src/main.rs", r#"fn main(){let _ = Path::new("/mnt/c/Users/person/tool");}"#);
+    write(&p, effort::FILE, r#"{"milestones":{"M1":{"idle":3},"M2":{"idle":1}}}"#);
+    let inspection = oversight::inspect(&p).unwrap();
+    assert_eq!(inspection.signals.iter().map(|s|s.code).collect::<Vec<_>>(), ["host_path","stalled"]);
+    assert!(!inspection.describe().contains("person"));
+    assert!(inspection.signals[1].evidence.contains("M1"));
+    oversight::require_portable_code(&p).unwrap();
+}
+
 fn file(path: &str) -> serde_json::Value {
     serde_json::json!({ "file_path": path })
 }

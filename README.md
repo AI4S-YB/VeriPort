@@ -87,7 +87,7 @@ On "not recommended" the workflow stops: the contract cannot be approved and not
 
 ## The cast
 
-Seven role agents, a supervisor, and the two parties that are never an agent. The desktop app gives each one a face so a run can be read at a glance.
+Eight role agents, a supervisor, and the two parties that are never an agent. The desktop app gives each one a face so a run can be read at a glance.
 
 | Role | Does | Cannot |
 |---|---|---|
@@ -96,11 +96,18 @@ Seven role agents, a supervisor, and the two parties that are never an agent. Th
 | **Spec-writer** | Contract, specs, milestones | Judge whether the rewrite is worth it |
 | **Implementer** | Writes the Rust implementation | See holdout data, edit specs or checks |
 | **Validator** | Declares what to check, in YAML; captures reference results | Edit the implementation |
+| **Independent auditor** | Checks for dependencies on the test environment, inspects evidence and proposes a recheck | Edit files, run commands, see holdout data or decide for the researcher |
 | **Reviewer** | Checks whether a milestone branch meets its requirements, at most two rounds | Change any file, ask for anything the requirements do not say |
 | **Triager** | Classifies every difference; records the reference software's own issues | Record a ruling on the researcher's behalf |
 | **Perf agent** | Diagnoses first, then optimizes one thing at a time with evidence | Change results without a ruling |
 | **Evaluator** | Builds, runs, compares, signs | *(a deterministic program, not a model)* |
 | **Researcher** | Approves, rules, decides what happens next | *(you)* |
+
+### What a high pass count can hide
+
+A program can pass 486 of 488 checks while searching the test directory to reproduce an error message. In a real Pi run, each implementer, validator or performance handoff triggers a separate audit in that worktree. The timeline shows evidence, impact and a proposed recheck. The supervisor routes technical fixes to the relevant role. The researcher decides how to handle scientific discrepancies in the reference.
+
+Run `veriport supervise` in the project or milestone branch, optionally with `--json`, for a read-only local inspection without a model call. VeriPort blocks merging or submitting Rust code with a recognized dependency on test paths. Dynamically constructed paths can escape detection, so repeat the check in a clean directory. See [Independent audits](docs/pi.md#independent-audits).
 
 ## Five layers of verification
 
@@ -270,7 +277,7 @@ The app is in English or Chinese: switch with the button at the top right, and i
 | `crates/veriport-ui` | The desktop app |
 | `template/` | The starting repository of every port, embedded in the binary at build time |
 | `template/vendor/veriport-trace` | A zero-dependency crate the port uses to report stage counts |
-| `agents/`, `skills/`, `hooks/`, `.claude-plugin/` | The Claude Code plugin: one entry skill, seven role agents, the guard hook |
+| `agents/`, `skills/`, `hooks/`, `.claude-plugin/` | The Claude Code plugin: one entry skill, eight role agents, the guard hook |
 | `pi/` | The same guard and role agents for [pi](docs/pi.md): one extension and a note for the supervisor |
 | `examples/readstats` | A complete small example with a replayable `demo.sh` |
 | `docs/` | Getting started, the detailed guide and screenshots |

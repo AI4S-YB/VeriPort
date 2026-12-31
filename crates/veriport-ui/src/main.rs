@@ -1,7 +1,7 @@
 //! VeriPort 的桌面界面：
 //!
 //! - “环境”页：安装 Claude Code 和 Rust，配置评估方，不需要打开终端。
-//! - “模型”页：接上模型服务，给监督者和七个角色各选一个模型。
+//! - “模型”页：接上模型服务，给监督者和八个角色各选一个模型。
 //! - “运行”页：填要做什么，配置权限和时间上限，启动一次移植。
 //!   与 `veriport doctor`、`veriport launch`、`veriport runs` 用的是同一套代码。
 //! - “Agent 活动”页：逐行看各个角色在做什么，处理请求或打开终端。
@@ -505,6 +505,9 @@ fn layer_color(passed: usize, total: usize) -> u32 {
 
 fn event_color(event: &Event) -> u32 {
     match (event.group(), &event.eval) {
+        _ if matches!(event.kind.as_str(), "oversight-pause" | "oversight-incomplete") => AMBER,
+        _ if event.kind == "oversight-research" => RED,
+        _ if event.kind == "oversight-clear" => GREEN,
         (Group::Eval, Some(brief)) if brief.passed() => GREEN,
         (Group::Eval, _) => RED,
         (Group::Denied, _) => AMBER,
@@ -623,6 +626,10 @@ impl Dashboard {
                 .child(cast::chip(cast::of_event(event)))
                 // 独立评估的数字是评估方测的，不是提交的那个角色。
                 .children((event.kind == "submit").then(|| cast::chip(cast::persona("evaluator"))))
+                .children((event.kind == "oversight-research").then(|| {
+                    pill(("audit-decide", index), t!("Review evidence", "查看裁决依据"), false)
+                        .on_click(cx.listener(|this, _, _, cx| this.go(Tab::Decide, cx)))
+                }))
                 .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(event.title.clone())),
         );
         if let Some(brief) = &event.eval {
@@ -732,7 +739,29 @@ impl Dashboard {
             let before = previous[index].and_then(|i| self.events[i].eval.as_ref());
             list = list.child(self.event_row(index, before, cx));
         }
-        div().flex().flex_col().gap_4().child(self.cast_card(cx)).child(trend(&evals)).child(self.filters(cx)).child(list)
+        let latest = self.events.iter().rev()
+            .find(|event| event.kind.starts_with("oversight-"))
+            .filter(|_| self.actor.is_none() && self.filter.is_none())
+            .map(|event| {
+                let head = div().flex().items_center().gap_2()
+                    .child(cast::avatar("auditor", 30.0))
+                    .child(heading(t!("Latest independent review", "最近的独立审计")))
+                    .child(muted(format!("{} {}", event.date(), event.clock())).flex_1())
+                    .children((event.kind == "oversight-research").then(|| {
+                        pill("latest-audit-decide", t!("Review evidence", "查看裁决依据"), false)
+                            .on_click(cx.listener(|this, _, _, cx| this.go(Tab::Decide, cx)))
+                    }))
+                    .child(pill("all-audits", t!("All reviews", "全部审计记录"), false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.actor = Some("auditor");
+                            this.filter = None;
+                            cx.notify();
+                        })));
+                card().child(head)
+                    .child(div().text_color(rgb(event_color(event))).font_weight(FontWeight::SEMIBOLD).child(event.title.clone()))
+                    .child(muted(event.detail.clone()))
+            });
+        div().flex().flex_col().gap_4().children(latest).child(self.cast_card(cx)).child(trend(&evals)).child(self.filters(cx)).child(list)
     }
 
     /// 出场的角色：头像、外号、职责和各自的事件数；点一个只看它的事件，再点一次取消。

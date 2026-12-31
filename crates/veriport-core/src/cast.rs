@@ -1,6 +1,6 @@
 //! 角色的形象：每个角色一种颜色、一个 12×12 的像素头像、一个外号和一句话的职责。桌面界面和网页共用。
 //!
-//! 七个角色 Agent 和监督者是机器人，头上的东西说明它干什么；
+//! 八个角色 Agent 和监督者是机器人，头上的东西说明它干什么；
 //! 研究者是唯一的人；评估方是一把锁，因为它在 Agent 够不着的地方；终端是一块屏幕。
 
 use crate::events::Event;
@@ -44,7 +44,7 @@ fn pick((en, zh): (&'static str, &'static str)) -> &'static str {
     }
 }
 
-pub const CAST: [Persona; 13] = [
+pub const CAST: [Persona; 14] = [
     Persona {
         key: "main",
         name: ("supervisor", "监督者"),
@@ -169,6 +169,27 @@ pub const CAST: [Persona; 13] = [
             ".##########.",
             "...#oooo#...",
             ".##owwGwo##.",
+        ],
+    },
+    Persona {
+        key: "auditor",
+        name: ("independent auditor", "独立审计员"),
+        nick: ("Auditor", "巡查"),
+        duty: ("Checks implementation and evidence independently and follows up on fixes", "独立检查实现和证据，跟进修复与复测"),
+        color: 0x0e7490,
+        sprite: [
+            "....####....",
+            "...#wwww#...",
+            ".##########.",
+            "#oooooooooo#",
+            "#oo####oooo#",
+            "#o#wwww#ooo#",
+            "#o#wwww#ooo#",
+            "#oo#####ooo#",
+            "#ooooooo#oo#",
+            ".##########.",
+            "...#oooo#...",
+            "..###..###..",
         ],
     },
     Persona {

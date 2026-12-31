@@ -478,7 +478,7 @@ impl Shared {
         app.save_connection()
     }
 
-    /// 七个角色都用同一个模型；空表示都同监督者。
+    /// 八个角色都用同一个模型；空表示都同监督者。
     pub fn pick_for_all(&self, model: &str) -> Result<()> {
         let mut app = self.app();
         app.config.subagent_model.clear();

@@ -772,6 +772,7 @@ pub fn merge(project: &Project, id: &str, sandbox: &str) -> Result<Merge> {
     let base_evidence = crate::inputs::evidence_hash(project)?;
     let base_contract = attest::contract_hash(project)?;
     drop(merging);
+    crate::oversight::require_portable_code(&own)?;
     let attestation = attest::evaluate_local(&own, sandbox, false)?;
     let body = attestation.body()?;
     let brief = EvalBrief::from_attestation(&attestation, Trust::Local)?;
@@ -788,6 +789,11 @@ pub fn merge(project: &Project, id: &str, sandbox: &str) -> Result<Merge> {
         "the code, contract or evidence changed while {id} was being checked, run the merge again");
     if !body.outcome.build_ok || !blocking.is_empty() {
         attest::save(&own, &attestation)?;
+        if let Ok(unsettled) = effort::unsettled(project, &body.outcome.failed()) {
+            for signal in crate::oversight::checks_to_signals(body.outcome.build_ok, unsettled) {
+                crate::oversight::record(&own, &signal);
+            }
+        }
         // 有检查的说法不对时，出路是由分类 Agent 归类，所以记成发现。
         let sync = findings::sync_due(project, &body.outcome, &BTreeSet::new())?;
         let attempts = returned(project, id)?;

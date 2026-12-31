@@ -166,6 +166,7 @@ pub fn pack_submission(project: &Project, sources: &[String]) -> Result<Vec<u8>>
         bail!("{}", tf!("no implementation files found ({})", "没有找到任何实现文件（{}）", sources.join(t!(", ", "、"))));
     }
     lock::require_intact(project)?;
+    crate::oversight::check_submission(project, &files)?;
     let files = files.into_iter().collect::<std::collections::BTreeSet<_>>();
     for rel in &files { crate::inputs::source(rel)?; }
     let lock = crate::inputs::public_lock(project)?;

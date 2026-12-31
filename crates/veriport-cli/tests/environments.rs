@@ -339,6 +339,26 @@ fn new_project_inherits_only_the_profile_and_no_grants() {
 #[path = "environments/audit.rs"]
 mod audit;
 
+#[test]
+fn supervise_reports_current_source_without_consuming_the_actor_or_writing_events() {
+    let lab = Lab::new("supervise");
+    lab.write("veriport/.actor", "123 validator");
+    lab.write("tests/acceptance/candidate.yaml", "sources: ['src/**']\n");
+    lab.write("src/main.rs", r#"fn main() { let _ = std::fs::read_dir("tests/fixtures"); }"#);
+    let events = lab.root().join("veriport/events.jsonl");
+    let before = fs::read(&events).ok();
+    let inspect = || serde_json::from_str::<Value>(&lab.run(&["supervise", "--json"], true)).unwrap();
+    let report = inspect();
+    assert_eq!(report["current_evaluation"], false);
+    assert_eq!(report["signals"][0]["code"], "test_dependency");
+    assert_eq!(report["signals"][0]["action"], "pause");
+    assert!(report["signals"][0]["evidence"].as_str().unwrap().contains("src/main.rs:1"));
+    lab.write("src/main.rs", "fn main() {}");
+    assert_eq!(inspect()["signals"], serde_json::json!([]));
+    assert_eq!(fs::read(events).ok(), before);
+    assert_eq!(fs::read_to_string(lab.root().join("veriport/.actor")).unwrap(), "123 validator");
+}
+
 #[cfg(target_os = "linux")]
 #[path = "environments/hosted.rs"]
 mod hosted;
@@ -415,10 +435,21 @@ wc -l < "$1/records"
         lab.write(path, &cases(invalid));
         lab.run(&["validate"], false);
     }
-    lab.write(
-        path,
-        &cases(", outputs: [stdout.txt], reference_outputs: [states.txt]"),
-    );
+    let transformed = cases(", outputs: [stdout.txt], reference_outputs: [states.txt]");
+    // A shell capture runs on the authoring host, but evaluation requires an
+    // identified executable when replaying a transformed reference output.
+    lab.write("references/legacy.sh", reference);
+    lab.run(&[
+        "capture", "--input", "tests/fixtures/records", "--out", "tests/oracle/legacy",
+        "--", "sh", "references/legacy.sh", "{input}", "{out}",
+    ], true);
+    lab.write(path, &transformed.replace("tests/oracle/count", "tests/oracle/legacy"));
+    let report = lab.run(&["supervise", "--json"], true);
+    assert!(report.contains("unreplayable_capture"), "{report}");
+    assert!(lab.run(&["validate"], false).contains("--replayable"));
+    assert!(lab.run(&["seal"], false).contains("--replayable"));
+    lab.write(path, &transformed);
+    assert!(!lab.run(&["supervise", "--json"], true).contains("unreplayable_capture"));
     let result: Value = serde_json::from_str(&lab.run(&["validate"], true)).unwrap();
     assert_eq!(result["passed"].as_array().unwrap().len(), 4, "{result}");
     fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();

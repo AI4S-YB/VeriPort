@@ -21,7 +21,7 @@ use veriport_core::guard::{self, Decision, HookInput};
 use veriport_core::history::{self as snapshots, Kind as Moment};
 use veriport_core::report::{self, status_label, Summary, Verdict};
 use veriport_core::worth::{self, Gate};
-use veriport_core::lang::Lang;
+use veriport_core::lang::{self, Lang};
 use veriport_core::{t, tf};
 use veriport_core::{advice, bench, branches, checks, corpus, crosscheck, decide, effort, inquiry, launch, lock, owners, refissue, retro, shadow, steady, template, tidy, Project};
 
@@ -178,6 +178,11 @@ enum Command {
         #[arg(long = "file", required = true)]
         files: Vec<String>,
     },
+    /// Inspect current code and evaluation risks without changing the project
+    Supervise {
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect migration blockers, historical results and backup coverage offline
     Audit {
         #[arg(long)]
@@ -259,7 +264,7 @@ enum Command {
         /// Model of the role agents; defaults to the main session's model
         #[arg(long, default_value = "")]
         subagent_model: String,
-        /// Model of one role, e.g. implementer=deepseek/deepseek-flash; repeat for other roles (profiler, spec-writer, validator, implementer, reviewer, triager, perf)
+        /// Model of one role, e.g. implementer=deepseek/deepseek-flash; repeat for other roles (profiler, spec-writer, validator, implementer, auditor, reviewer, triager, perf)
         #[arg(long = "role-model", value_name = "ROLE=MODEL", value_parser = role_model)]
         role_models: Vec<(String, String)>,
         /// Model that reports every 10 minutes how far the project is, separately from the agent; defaults to the main session's model, off turns it off. Needs the gateway
@@ -991,10 +996,29 @@ fn record(project: &Project, attestation: &Attestation, trust: Trust) -> Result<
         notes.push(tf!("new findings: {}", "新建发现 {}", sync.created.join(t!(", ", "、"))));
     }
     let (moment, tally) = (if kind == "submit" { Moment::Submit } else { Moment::Eval }, snapshots::Tally::from(&brief));
+    // Keep the attestation and pass/fail counts independent of advice.
+    let later = branches::not_due(project);
+    let mut signals = veriport_core::oversight::checks_to_signals(
+        body.outcome.build_ok, judged.failed.iter().filter(|f| !later.contains(&f.milestone)),
+    );
+    match veriport_core::oversight::scan(project) {
+        Ok(scan) => signals.extend(scan.signals),
+        Err(err) => eprintln!("{} {err:#}", t!("Source inspection incomplete.", "源码检查未完成。")),
+    }
+    // Show the highest-priority risk last, at the top of the timeline.
+    use veriport_core::oversight::Action;
+    signals.sort_by_key(|s| match s.action {
+        Action::Pause => 0, Action::Research => 1, Action::Repair => 2,
+    });
+    for signal in signals.iter().take(12).rev() {
+        veriport_core::oversight::record(project, signal);
+        if signal.action == Action::Pause {
+            eprintln!("{}", signal.describe());
+        }
+    }
     events::record_as(project, &events::current_actor(project), kind, title, notes.join(t!("; ", "；")), Some(brief));
     let snapshot = snapshots::record(project, moment, "", Some(tally));
     print_outcome(&body.outcome, &judged);
-    let later = branches::not_due(project);
     let early = judged.failed.iter().filter(|result| later.contains(&result.milestone)).count();
     if early > 0 {
         println!("{}", tf!("  {early} of them belong to milestones that are not merged yet: no findings are created for those", "  其中 {early} 项属于还没有合并的里程碑：不为它们建发现"));
@@ -1374,8 +1398,10 @@ fn guard_hook() -> ExitCode {
         return ExitCode::SUCCESS;
     };
     // 回答追问的会话整个就是一个只读角色。Claude Code 的 hook 不说主会话是谁，从环境里认。
-    if std::env::var("VERIPORT_ROLE").is_ok_and(|role| role == guard::INQUIRER) {
-        input.agent_type = Some(guard::INQUIRER.to_string());
+    if let Ok(role) = std::env::var("VERIPORT_ROLE") {
+        if matches!(role.as_str(), guard::INQUIRER | guard::AUDITOR) {
+            input.agent_type = Some(role);
+        }
     }
     let mut report = guard::inspect_hook(&input);
     let project = report.root.clone().map(|root| Project { root });
@@ -1421,6 +1447,18 @@ fn guard_hook() -> ExitCode {
                 ("delegate", tf!("Delegated to {}", "交给{}", actor_label(&role)))
             };
             events::record_as(project, &report.role, kind, title, arg("description"), None);
+            if after && role == guard::AUDITOR {
+                let data: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+                let note = if input.hook_event_name.as_deref() == Some("PostToolUseFailure") {
+                    ""
+                } else {
+                    data.pointer("/tool_response/content/0/text").and_then(|s|s.as_str())
+                        .or_else(||data.get("auditor_note").and_then(|s|s.as_str())).unwrap_or("")
+                };
+                lang::with(branches::home(project).report_lang(), || {
+                    veriport_core::oversight::record_review(project, note);
+                });
+            }
         } else if let Decision::Deny(reason) = &report.decision {
             let what = if delegation { actor_label(&guard::role_from_agent_type(Some(arg("subagent_type")))) } else { report.what.clone() };
             events::record_as(project, &report.role, "denied", tf!("Blocked: {what}", "拦下：{what}"), reason.as_str(), None);
@@ -1509,7 +1547,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         if out.as_os_str().is_empty() { PathBuf::from(".") } else { out }
     };
     // 先认领 hook 留下的角色记号，免得它被后面的命令误用。
-    events::current_actor(&project);
+    if !matches!(cli.command, Command::Supervise { .. }) {
+        events::current_actor(&project);
+    }
     if let Some(mark) = branches::mark(&project.root) {
         match &cli.command {
             Command::Raise {question,milestone,options,related,kind}=>{
@@ -1520,7 +1560,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             // 记录只有一份，在主项目里；从分支里写也写到那里。
             Command::Branch { .. } | Command::Issue { .. } | Command::Advice { .. } | Command::Finding { .. } | Command::Log { .. } => project = branches::home(&project),
             Command::Build(_) | Command::Test(_) | Command::Jobs { .. }
-            | Command::Eval { .. } | Command::Check | Command::Status | Command::Bench { .. } | Command::History { .. } | Command::Thickness { .. } => {}
+            | Command::Eval { .. } | Command::Check | Command::Status | Command::Supervise { .. } | Command::Bench { .. } | Command::History { .. } | Command::Thickness { .. } => {}
             _ => bail!(
                 "{}",
                 tf!(
@@ -1966,6 +2006,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 validation::inspect_prepared(&project, &selection.ids())?
             };
             println!("{}",serde_json::to_string_pretty(&audit)?);
+            for signal in veriport_core::oversight::validation_signals(&audit) {
+                veriport_core::oversight::record(&project, &signal);
+            }
             if !audit.conflicts.is_empty() {
                 if let Some(id) = &selection.milestone {
                     suggest_controls(&project, id);
@@ -2024,6 +2067,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::from(1));
             }
             println!("{}", tf!("Locked files are intact ({} evidence files, {} unsealed)", "已锁定的文件完好（证据文件 {} 个，未封存 {} 个）", check.sealed, check.unsealed.len()));
+        }
+        Command::Supervise { json } => {
+            // The launcher uses English for machine-facing commands. Automatic
+            // auditor recommendations go into the researcher's timeline.
+            let inspect = || veriport_core::oversight::inspect(&project);
+            let view = if json && std::env::var_os(events::RUN_ENV).is_some() {
+                lang::with(branches::home(&project).report_lang(), inspect)?
+            } else {
+                inspect()?
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&view)?);
+            } else {
+                println!("{}", view.describe());
+            }
         }
         Command::Status => print_summary(&report::summarize(&project)?),
         Command::Lang { language } => {

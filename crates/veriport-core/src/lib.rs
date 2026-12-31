@@ -65,6 +65,7 @@ pub mod lock;
 pub mod markdown;
 pub mod narrate;
 pub mod owners;
+pub mod oversight;
 pub mod documents;
 pub mod drive;
 pub mod tuning;

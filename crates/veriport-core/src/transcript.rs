@@ -545,7 +545,7 @@ fn result_text(block: &Value) -> String {
 
 /// 角色交回的报告。Claude Code 在前后各加了一段给主会话看的说明（报告整体缩进两格，
 /// 后面跟着编号和用量），监督的人不需要看。
-fn report_only(text: &str) -> String {
+pub(crate) fn report_only(text: &str) -> String {
     let body = match text.split_once('\n') {
         Some((first, rest)) if first.starts_with("[Subagent hand-back]") => rest,
         _ => text,

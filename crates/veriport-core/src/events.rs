@@ -140,6 +140,7 @@ impl Event {
             "eval" | "submit" | "merge" => Group::Eval,
             "denied" | "rejected" => Group::Denied,
             "delegate" | "returned" => Group::Agent,
+            kind if kind.starts_with("oversight-") => Group::Agent,
             _ => Group::Progress,
         }
     }
@@ -166,6 +167,8 @@ pub fn actor_label(actor: &str) -> String {
         "triager" => t!("triager", "分类 Agent").to_string(),
         "perf" => t!("perf agent", "性能 Agent").to_string(),
         "reviewer" => t!("reviewer", "审查 Agent").to_string(),
+        "auditor" => t!("independent auditor", "独立审计员").to_string(),
+        "researcher" => t!("researcher", "研究者").to_string(),
         crate::guard::INQUIRER => t!("agent answering a question", "回答追问的 Agent").to_string(),
         "terminal" | "" => t!("terminal", "终端").to_string(),
         // researcher、evaluator 等没有单独称呼的名字原样返回。

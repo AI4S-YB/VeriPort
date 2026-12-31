@@ -28,7 +28,7 @@ Native sessions and Linux builds over SSH work without WSL. For a Linux build ho
 Download the macOS archive, unpack it and double-click `VeriPort.app`. The first time, it opens on the Setup tab:
 
 1. **Set up everything** installs what is missing. For Claude Code and Rust it first measures how fast each download source (mirrors in China and the official ones) is from where you are, and starts with the fastest; a source that stalls or fails is replaced by the next one, continuing from what has been downloaded. You can also choose the source for Claude Code yourself. The evaluator is set up as a folder on this computer. If the build tools are missing, macOS shows its own install window for you to confirm.
-2. **Models** page: enter the base URL and API key your provider gave you, press *Save and connect* and choose a model from the list; if the provider does not list its models, type the name. *Test this model* confirms that it answers. Each of the seven agents can have its own model; those you leave alone use the supervisor's. All of them come from the one base URL, so mixing providers needs an address that serves several. You can also sign in with a Claude account instead.
+2. **Models** page: enter the base URL and API key your provider gave you, press *Save and connect* and choose a model from the list; if the provider does not list its models, type the name. *Test this model* confirms that it answers. Each of the eight agents can have its own model; those you leave alone use the supervisor's. All of them come from the one base URL, so mixing providers needs an address that serves several. You can also sign in with a Claude account instead.
 
    ![Models](models.png)
 

@@ -88,6 +88,27 @@ fn with_first(name: &str) -> Project {
     p
 }
 
+#[test]
+fn a_reviewed_branch_still_needs_portable_code_before_merge_or_submission() {
+    let p = project("audited-merge");
+    let one = open(&p, "M1");
+    write(&one, "src/tool.sh", TOOL);
+    implement(&one, "M1");
+    write(&one, "src/diagnostic.rs", r#"fn locate() { let _ = std::fs::read_dir("tests/fixtures"); }"#);
+    branches::review(&p, "M1", &[]).unwrap();
+    let error = branches::merge(&p, "M1", "auto").err().unwrap();
+    assert!(error.to_string().contains("src/diagnostic.rs:1"), "{error}");
+    assert!(!p.path("src/diagnostic.rs").exists());
+    assert_eq!(branches::load(&p).unwrap()["M1"].reviews.len(), 1);
+    assert!(events::load(&p).iter().any(|e| e.kind == "oversight-pause" && e.title.contains("M1")));
+    let package = || veriport_core::attest::pack_submission(&one, &["src/**".to_owned()]);
+    assert!(package().unwrap_err().to_string().contains("src/diagnostic.rs:1"));
+    write(&one, "src/diagnostic.rs", "fn locate() {}");
+    package().unwrap();
+    merged(&p, "M1");
+    assert_eq!(branches::load(&p).unwrap()["M1"].reviews.len(), 1);
+}
+
 fn ids(milestones: &[veriport_core::project::Milestone]) -> Vec<&str> {
     milestones.iter().map(|milestone| milestone.id.as_str()).collect()
 }

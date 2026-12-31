@@ -4,7 +4,7 @@
 
 [pi](https://pi.dev) is an open-source coding agent (MIT, [earendil-works/pi](https://github.com/earendil-works/pi)). `veriport launch` drives it by default; Claude Code remains available with `--agent claude`.
 
-Both agents run the same workflow: the same entry skill (`skills/port`), the same seven role prompts (`agents/`), the same guard rules, the same independent evaluator and the same report. What differs is the plumbing that connects the agent to them.
+Both agents run the same workflow: the same entry skill (`skills/port`), the same eight role prompts (`agents/`), the same guard rules, the same independent evaluator and the same report. What differs is the plumbing that connects the agent to them.
 
 | | pi (default) | Claude Code (`--agent claude`) |
 |---|---|---|
@@ -81,6 +81,14 @@ A plain value applies to every model of the run; `--thinking deepseek/deepseek-f
 The level actually used is recorded in the session files in `pi-sessions/` (`thinking_level_change`).
 
 With pi's own login, pi decides all of this; with Claude Code, Claude Code does.
+
+## Independent audits
+
+After the implementer, validator or perf agent returns in a real run, Pi starts an auditor with a fresh context and the current worktree's `veriport supervise --json` results. It can read and search public files only. The supervisor sees both handoffs. The auditor runs again after a fix. Trial runs skip the automatic call. The Claude Code workflow asks the supervisor to dispatch this role explicitly.
+
+Choose a model with `--role-model auditor=<model>` or in Models. Each audit uses extra model tokens and time. These calls leave the reviewer's two rounds available. A model recommendation guides the supervisor. Only the deterministic rules block an operation directly, and neither kind of audit changes signed results or records a ruling.
+
+The Timeline shows the latest audit and a filter for prior reports. A pause applies to the affected step. A repair calls for a new run on the changed code. A research question belongs on Decisions. An interrupted audit needs a retry. A clear report covers only what was inspected.
 
 ## An agent that goes round in circles
 
