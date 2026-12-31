@@ -120,6 +120,8 @@ An optional **sixth layer of scientific checks** tests both the reference and th
 
 Beyond the list, **cross-check** generates hundreds of mutated inputs, runs two independent implementations against each other, lets the reference software adjudicate disagreements, and shrinks each one to a minimal reproduction. On the first real target it found a bug that all five layers had passed.
 
+**[GAP case study (Chinese)](https://github.com/AI4S-YB/VeriPort/blob/main/docs/case-studies/gap-v0.6/README.md)** · Two Rust implementations each produced 24 transcript sequences. The files differed in size by one byte. Replaying the input showed that the reference rejected it before producing any sequences. The study includes seven cross-check runs, individual scientific controls, benchmarks and a script to verify the reported numbers.
+
 ## What the report says
 
 The verdict is one of six, and the tool never says "ready for release":

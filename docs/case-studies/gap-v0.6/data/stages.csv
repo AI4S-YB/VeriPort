@@ -1,0 +1,7 @@
+stage,sealed_cases,differential,property,metamorphic,science,raw_pass,checks,probes,inputs,reference_ran
+M1,47,157,84,1,1,243,243,8,205,0
+M2,42,143,80,1,4,228,228,12,298,0
+M3,24,140,60,1,1,202,202,12,277,60
+M4,13,89,28,2,9,121,128,9,205,60
+M5,8,48,22,2,8,79,80,2,120,120
+M6,17,119,49,2,2,171,172,3,120,120
