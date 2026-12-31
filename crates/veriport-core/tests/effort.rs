@@ -249,6 +249,12 @@ fn the_perf_agent_stops_at_the_target_or_when_nothing_helps() {
     assert_eq!(edit("perf", "src/a.sh"), Decision::Allow, "还没有计时");
     timed(0.2, 0.05, false);
     assert_eq!(edit("perf", "src/a.sh"), Decision::Allow, "太短，不作判定");
+    let mut partial = outcome.clone();
+    partial.metrics.time_ratio = Some(0.3);
+    partial.metrics.reference_seconds = Some(30.0);
+    partial.metrics.memory_ratio = None;
+    effort::observe(&p, &partial).unwrap();
+    assert_eq!(edit("perf", "src/a.sh"), Decision::Allow, "缺少 RSS 时不能声称已达标");
     timed(2.0, 10.0, false);
     calls(1);
     timed(1.2, 10.0, false);

@@ -82,6 +82,74 @@ fn check(project: &Project, peer: Option<PathBuf>) -> Record {
 }
 
 #[test]
+fn a_smaller_sample_cannot_clear_a_previous_finding() {
+    let project = project("short-sample", "exit 2\n", &PROBES.replace("count: 40", "count: 2"));
+    assert!(!check(&project, None).created().is_empty());
+    write(&project.root, "src/tool.sh", GOOD);
+    let record = crosscheck::run(Options {
+        root: project.root.clone(),
+        peer: None,
+        seed: 7,
+        count: Some(1),
+        only: Vec::new(),
+        sandbox: "auto".into(),
+        keep_work: false,
+        minimize: false,
+        progress: &mut |_| {},
+    }).unwrap();
+    assert_eq!(record.probes[0].agree, 1);
+    assert!(!record.complete && record.now_passing.is_empty());
+
+    // Simulate the complete flag written by legacy versions for --count 1.
+    let mut legacy = record;
+    legacy.complete = true;
+    write(&project.root, "validation/crosscheck/legacy.json", &serde_json::to_string(&legacy).unwrap());
+    assert!(crosscheck::current(&project, &legacy.candidate, &legacy.contract)
+        .is_none_or(|(_, stale)| stale));
+}
+
+#[test]
+fn reference_timeout_is_inconclusive_even_if_the_peer_agrees() {
+    let probes = PROBES.replace("count: 40", "count: 1\n    reference_timeout: 0.1\n    adjudicate: always")
+        .replace("tr a-z A-Z < {input}/in.txt > {out}/out.txt", "exec sleep 2");
+    let project = project("no-answer", GOOD, &probes);
+    let peer = project.root.parent().unwrap().join("peer");
+    shadow::prepare(&project, &peer).unwrap();
+    write(&peer, "src/tool.sh", GOOD);
+    for other in [None, Some(peer)] {
+        let record = check(&project, other);
+        let p = &record.probes[0];
+        assert_eq!((p.reference_timeout, p.reference_ran, p.agree, p.unresolved), (1, 0, 0, 1));
+        assert!(!record.complete && record.created().is_empty() && record.now_passing.is_empty());
+        assert!(crosscheck::current(&project, &record.candidate, &record.contract).is_none());
+    }
+}
+
+#[test]
+fn shrinking_against_a_peer_cannot_substitute_its_answer_for_the_reference() {
+    // The peer is correct on the original input only. Shrinking to empty
+    // would make the peer wrong, and the candidate correct.
+    let probes = PROBES.replace("count: 40", "count: 1")
+        .replace("ops: [blank-lines, dup-lines, drop-lines, shuffle-lines]", "ops: [dup-lines]");
+    let project = project("peer-shrink", "printf '' > \"$2/out.txt\"\n", &probes);
+    let peer = project.root.parent().unwrap().join("peer");
+    shadow::prepare(&project, &peer).unwrap();
+    write(&peer, "src/tool.sh", &format!("{GOOD}if [ ! -s \"$1/in.txt\" ]; then echo bad > \"$2/out.txt\"; fi\n"));
+    let previous = project.path("tests/regression/xc-p-lines-1/input/in.txt");
+    fs::create_dir_all(previous.parent().unwrap()).unwrap();
+    fs::write(&previous, "preserved").unwrap();
+    let record = check(&project, Some(peer));
+    assert_eq!(record.probes[0].candidate_wrong, 1);
+    let findings = findings::load_all(&project).unwrap();
+    let repro = project.path(&findings[0].repro);
+    assert_eq!(fs::read_to_string(previous).unwrap(), "preserved");
+    let original = fs::read_to_string(repro.join("input/in.txt")).unwrap();
+    assert!(!original.is_empty());
+    assert_eq!(fs::read_to_string(repro.join("expected/out.txt")).unwrap(), original.to_ascii_uppercase());
+    assert_eq!(fs::read_to_string(repro.join("actual/out.txt")).unwrap(), "");
+}
+
+#[test]
 fn finds_and_shrinks_a_bug_the_checklist_cannot_see() {
     // 这些断言核对的是中文输出；英文输出另有测试。
     veriport_core::lang::set_for_thread(veriport_core::lang::Lang::Zh);

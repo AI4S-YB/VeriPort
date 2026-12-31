@@ -82,6 +82,166 @@ fn milestone_seal_uses_only_the_finished_manifest() {
     assert!(lock::load(&p).unwrap().milestones["M1"].contains("tests/fixtures/input/a"));
 }
 
+#[test]
+fn sibling_script_is_sealed_and_staged_without_other_fixtures() {
+    let p = fixture("shared-script");
+    let case = "tests/acceptance/cases/shared.yaml";
+    let helper = "tests/fixtures/normalize.sh";
+    fs::create_dir_all(p.path("tests/acceptance/cases")).unwrap();
+    fs::write(p.path("tests/acceptance/candidate.yaml"), "build: ''\nunit: ''\nbin: Cargo.toml\n").unwrap();
+    fs::write(p.path("Cargo.toml"), "").unwrap();
+    fs::write(p.path("tests/fixtures/input/a"), "b\na\nc\n").unwrap();
+    fs::write(p.path("tests/fixtures/private.sh"), "exit 1\n").unwrap();
+    eval::capture(
+        &p.root,
+        "tests/fixtures/input",
+        "tests/oracle/shared",
+        "sort {input}/a",
+        0,
+        false,
+    ).unwrap();
+    let declaration = r#"cases:
+  - id: shared
+    milestone: M1
+    input: tests/fixtures/input
+    run: "sh {input}/../normalize.sh {input}"
+    outputs: [{path: stdout.txt, oracle: tests/oracle/shared/stdout.txt}]
+    reference_run: tests/oracle/shared/RUN.json
+    properties: [deterministic]
+    metamorphic: [{transform: shuffle-lines, file: a, expect: same}]
+"#;
+    fs::write(p.path(case), declaration).unwrap();
+    let prepare = || evidence::prepare(&p, "M1", &[case.to_owned()]);
+    assert!(prepare().unwrap_err().to_string().contains("missing shared"));
+    fs::write(p.path(helper), "test ! -e \"$1/../private.sh\" && sort \"$1/a\"\n").unwrap();
+    for invalid in ["../normalize.sh", "sub/normalize.sh", ".hidden.sh", "$name.sh"] {
+        fs::write(p.path(case), declaration.replace("normalize.sh", invalid)).unwrap();
+        assert!(prepare().is_err());
+    }
+    fs::write(p.path(case), declaration).unwrap();
+    prepare().unwrap();
+    let options = eval::EvalOptions {
+        evidence: p.root.clone(), candidate: p.root.clone(), include_holdout: false,
+        sandbox: "none".into(), keep_work: false, skip: Default::default(),
+    };
+    assert!(eval::run(&options).unwrap_err().to_string().contains("unsealed shared"));
+    let (added, _) = evidence::seal(&p, "M1").unwrap();
+    assert!(added.iter().any(|s| s == helper));
+    assert!(!added.iter().any(|s| s.ends_with("private.sh")));
+    let outcome = eval::run(&options).unwrap();
+    assert_eq!(outcome.cases_run, 1);
+    assert!(outcome.results.iter().all(|r| r.passed), "{:?}", outcome.results);
+    fs::write(p.path(helper), "exit 0\n").unwrap();
+    assert!(eval::run(&options).unwrap_err().to_string().contains("changed shared"));
+}
+
+#[test]
+fn rust_driver_comes_from_the_sealed_evidence_not_the_candidate_checkout() {
+    let p = fixture("rust-driver");
+    let case = "tests/acceptance/cases/driver.yaml";
+    let helper = "tests/fixtures/tools/driver.rs";
+    let candidate = p.root.parent().unwrap().join("separate project");
+    for dir in ["tests/acceptance/cases", "tests/fixtures/tools"] {
+        fs::create_dir_all(p.path(dir)).unwrap();
+    }
+    fs::create_dir_all(candidate.join("tests/fixtures/tools")).unwrap();
+    fs::write(candidate.join(helper), "wrong driver\n").unwrap();
+    fs::write(candidate.join("Cargo.toml"), "").unwrap();
+    fs::write(p.path("tests/acceptance/candidate.yaml"), "build: ''\nunit: ''\nbin: Cargo.toml\n").unwrap();
+    fs::write(p.path("tests/fixtures/input/a"), "sample\n").unwrap();
+    fs::write(p.path(helper), "fn main() {}\n").unwrap();
+    fs::write(p.path("tests/fixtures/tools/other.rs"), "unrelated").unwrap();
+    fs::write(p.path("tests/oracle/out"), "fn main() {}\nsample\n").unwrap();
+    let declaration = r#"cases:
+  - id: driver
+    milestone: M1
+    input: tests/fixtures/input
+    run: |-
+      cat 'tests/fixtures/tools/driver.rs';
+      cat {input}/a
+    outputs: [{path: stdout.txt, oracle: tests/oracle/out}]
+"#;
+    for invalid in ["../driver.rs", ".secret/driver.rs", "$name.rs"] {
+        fs::write(p.path(case), declaration.replace("driver.rs", invalid)).unwrap();
+        assert!(evidence::prepare(&p, "M1", &[case.to_owned()]).is_err());
+    }
+    fs::write(p.path(case), declaration).unwrap();
+    evidence::prepare(&p, "M1", &[case.to_owned()]).unwrap();
+    let (added, _) = evidence::seal(&p, "M1").unwrap();
+    assert!(added.iter().any(|s| s == helper));
+    assert!(!added.iter().any(|s| s.ends_with("other.rs")));
+    let options = eval::EvalOptions {
+        evidence: p.root.clone(), candidate, include_holdout: false,
+        sandbox: "none".into(), keep_work: false, skip: Default::default(),
+    };
+    let out = eval::run(&options).unwrap();
+    assert_eq!(out.cases_run, 1);
+    assert!(out.results.iter().all(|r| r.passed), "{:?}", out.results);
+    fs::write(p.path(helper), "changed\n").unwrap();
+    assert!(eval::run(&options).unwrap_err().to_string().contains("changed shared"));
+}
+
+#[test]
+fn case_and_probe_keep_explicit_escaped_spaces_in_shell_paths() {
+    use veriport_core::{checks, crosscheck};
+    let p = fixture("spaced-paths");
+    for folder in ["cases", "probes"] {
+        fs::create_dir_all(p.path(&format!("tests/acceptance/{folder}"))).unwrap();
+    }
+    let case = "tests/acceptance/cases/spaces.yaml";
+    let probe = "tests/acceptance/probes/spaces.yaml";
+    fs::write(p.path("tests/acceptance/candidate.yaml"), "build: ''\nunit: ''\nbin: Cargo.toml\n").unwrap();
+    fs::write(p.path("Cargo.toml"), "").unwrap();
+    fs::write(p.path("tests/fixtures/input/a b"), "ok\n").unwrap();
+    fs::write(p.path("tests/oracle/out"), "ok\n").unwrap();
+    let source = r#"cases:
+  - id: spaced
+    milestone: M1
+    input: tests/fixtures/input
+    run: "cp {input}/a\ b {out}/c\ d && cat {out}/c\ d"
+    outputs: [{path: stdout.txt, oracle: tests/oracle/out}]
+"#;
+    fs::write(p.path(case), source).unwrap();
+    fs::write(p.path(probe), source.replace("cases:", "probes:").replace(", oracle: tests/oracle/out", "")).unwrap();
+    let expected = r"cp {input}/a\ b {out}/c\ d && cat {out}/c\ d";
+    assert_eq!(checks::load(&p.root).unwrap().cases[0].run, expected);
+    assert_eq!(crosscheck::load(&p.root).unwrap()[0].run, expected);
+    let outcome = eval::run(&eval::EvalOptions {
+        evidence: p.root.clone(), candidate: p.root.clone(), include_holdout: false,
+        sandbox: "none".into(), keep_work: false, skip: Default::default(),
+    }).unwrap();
+    assert!(outcome.results.iter().all(|r| r.passed), "{:?}", outcome.results);
+    let list = r#"cases:
+  - id: explicit
+    milestone: M1
+    input: tests/fixtures/input
+    run: "cat {input}/a\ b"
+    outputs: [{path: stdout.txt, oracle: tests/oracle/out}]
+  - id: separate
+    milestone: M1
+    input: tests/fixtures/input
+    run: "cat {input}/a b"
+    outputs: [{path: stdout.txt, oracle: tests/oracle/out}]
+  - id: escaped
+    milestone: M1
+    input: tests/fixtures/input
+    run: "cat {input}/a\\ b"
+    outputs: [{path: stdout.txt, oracle: tests/oracle/out}]
+  - id: block
+    milestone: M1
+    input: tests/fixtures/input
+    run: |-
+      cat {input}/a\ b
+    outputs: [{path: stdout.txt, oracle: tests/oracle/out}]
+"#;
+    fs::write(p.path(case), list).unwrap();
+    let cases = checks::load(&p.root).unwrap().cases;
+    assert_eq!(cases[1].run, "cat {input}/a b");
+    for index in [0, 2, 3] {
+        assert_eq!(cases[index].run, r"cat {input}/a\ b");
+    }
+}
+
 // The first milestone has a passing control. The reference's recorded
 // discrepancy can only be exposed by a different milestone's API.
 const FIRST: &str = "tests/acceptance/cases/first.yaml";

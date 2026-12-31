@@ -597,6 +597,39 @@ struct Runner<'a> {
 }
 
 impl Runner<'_> {
+    /// Give a case its own read-only input mount, including only the scripts
+    /// selected by its declaration. A script must be sealed before execution.
+    fn stage_input(&self, case: &Case, source: &Path, mount: PathBuf, skip: &[PathBuf]) -> Result<PathBuf> {
+        let helpers = case.shared_helpers()?;
+        if helpers.is_empty() {
+            stage_tree(source, &mount, skip)?;
+            return Ok(mount);
+        }
+        let locked = crate::lock::load(&crate::Project { root: self.evidence.clone() })?;
+        let input = mount.join("data");
+        stage_tree(source, &input, skip)?;
+        for rel in helpers {
+            let hash = locked.evidence.get(&rel)
+                .with_context(|| format!("{}: unsealed shared fixture helper {rel}", case.id))?;
+            anyhow::ensure!(
+                !self.checks.cases.iter().flat_map(Case::references).any(|r| r.eq_ignore_ascii_case(&rel)),
+                "reference result cannot be a shared fixture helper: {rel}"
+            );
+            let path = crate::storage::check_path(&self.evidence, &rel)?;
+            anyhow::ensure!(path.is_file(), "missing shared fixture helper {rel}");
+            let dest = if rel.ends_with(".rs") {
+                let dest = mount.join(&rel);
+                fs::create_dir_all(dest.parent().context("missing helper directory")?)?;
+                dest
+            } else {
+                mount.join(path.file_name().context("missing script name")?)
+            };
+            fs::copy(&path, &dest)?;
+            anyhow::ensure!(crate::lock::hash_file(&dest)? == *hash, "changed shared fixture helper {rel}");
+        }
+        Ok(input)
+    }
+
     fn policy(&self, network: bool) -> Policy {
         evidence_policy(&[&self.evidence], &self.work, network)
     }
@@ -639,13 +672,32 @@ impl Runner<'_> {
         let out = dir.join("out");
         fs::create_dir_all(&out)?;
         let trace = dir.join("trace.json");
-        let script = case
-            .run
+        let helpers = case.shared_helpers()?;
+        let mount = if helpers.is_empty() {
+            input
+        } else {
+            input.parent().context("missing case input mount")?
+        };
+        // A separate candidate checkout has no tests/fixtures directory.
+        // Rewrite only complete driver arguments, never substrings or paths
+        // under the candidate's control. Preserve separators and newlines.
+        let mut command = String::new();
+        for part in case.run.split_inclusive(|c: char| c.is_ascii_whitespace()) {
+            let word = part.trim_end_matches(|c: char| c.is_ascii_whitespace());
+            let arg = checks::helper_argument(word);
+            if arg.ends_with(".rs") && helpers.contains(arg) {
+                command.push_str(&sh_quote(&mount.join(arg)));
+                command.push_str(&part[word.trim_end_matches([';', '|', '&']).len()..]);
+            } else {
+                command.push_str(part);
+            }
+        }
+        let script = command
             .replace("{bin}", &sh_quote(&self.candidate.join(&self.checks.candidate.bin)))
             .replace("{input}", &sh_quote(input))
             .replace("{out}", &sh_quote(&out))
             .replace("{threads}", &threads.to_string());
-        let mut run = self.exec_in(&self.candidate, &script, false, &[(veriport_trace_env(), trace.as_os_str())], &dir, Some(input))?;
+        let mut run = self.exec_in(&self.candidate, &script, false, &[(veriport_trace_env(), trace.as_os_str())], &dir, Some(mount))?;
         // 与 capture 保存参考软件的方式一致，验证清单可以直接比对这三个文件。
         let _ = fs::copy(dir.join("stdout.log"), out.join(STDOUT_FILE));
         let _ = fs::copy(dir.join("stderr.log"), out.join(STDERR_FILE));
@@ -815,9 +867,8 @@ pub(crate) fn veriport_trace_env() -> &'static str {
 /// 评估一个用例，把结果追加到 `results`，把一致率和性能数据记入 `tally`。
 fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, tally: &mut Tally) -> Result<()> {
     let holdout = case.is_holdout();
-    let input = runner.work.join(&case.id).join("input");
     let withheld = checks::withheld(&runner.evidence, &runner.checks.cases, case);
-    stage_tree(&runner.evidence.join(&case.input), &input, &withheld)?;
+    let input = runner.stage_input(case, &runner.evidence.join(&case.input), runner.work.join(&case.id).join("input"), &withheld)?;
     let base = runner.run_case(case, "base", &input, case.threads)?;
     // Read the full public outputs, independently of differential filters and tolerances.
     for rule in &case.science {
@@ -1011,8 +1062,7 @@ fn evaluate_case(runner: &Runner, case: &Case, results: &mut Vec<CheckResult>, t
     // 变形：输入做特定变换后，输出应满足已知的关系。
     for (index, spec) in case.metamorphic.iter().enumerate() {
         let label = format!("mm{index}");
-        let variant_input = runner.work.join(&case.id).join(format!("{label}-input"));
-        stage_tree(&input, &variant_input, &[PathBuf::from(&spec.file)])?;
+        let variant_input = runner.stage_input(case, &input, runner.work.join(&case.id).join(format!("{label}-input")), &[PathBuf::from(&spec.file)])?;
         transform::apply(spec, &input.join(&spec.file), &variant_input.join(&spec.file))
             .with_context(|| tf!("Case {}: transform {} failed", "用例 {}：变换 {} 失败", case.id, spec.transform))?;
         let variant = runner.run_case(case, &label, &variant_input, case.threads)?;

@@ -155,6 +155,9 @@ pub(crate) fn crosscheck(
     fresh(project, &local)?;
     let existing = findings::load_all(project)?;
     for tally in &mut record.probes {
+        let probe = probes.iter().find(|probe| probe.id == tally.id).context("unknown probe")?;
+        let covered = tally.covered(probe);
+        record.complete &= covered;
         tally.findings.clear();
         let prefix = format!("crosscheck:{}/", tally.id);
         let active: Vec<_> = issues
@@ -208,7 +211,7 @@ pub(crate) fn crosscheck(
             existing
                 .iter()
                 .filter(|f| {
-                    f.is_open()
+                    covered && f.is_open()
                         && f.source.starts_with(&prefix)
                         && !active.iter().any(|item| item.source == f.source)
                 })

@@ -1611,7 +1611,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 let mut notes = Vec::new();
                 for (count, what) in [
                     (tally.candidate_wrong, t!("implementation disagrees with the reference software", "实现与参考软件不一致")),
-                    (tally.unresolved, t!("the two implementations disagree, no adjudication", "两份实现不一致、没有裁决")),
+                    (tally.unresolved, t!("unresolved inputs", "未裁定输入")),
                     (tally.peer_wrong, t!("shadow implementation disagrees with the reference software", "对照实现与参考软件不一致")),
                     (tally.reference_timeout, t!("reference software timed out", "参考软件超时")),
                 ] {
@@ -1635,7 +1635,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 progress: &mut progress,
             })?;
             let (inputs, bad) = (record.inputs(), record.disagreements());
-            let title = if bad == 0 {
+            let unresolved: usize = record.probes.iter().map(|p| p.unresolved).sum();
+            let timeouts: usize = record.probes.iter().map(|p| p.reference_timeout).sum();
+            let title = if unresolved > 0 {
+                let confirmed = bad - unresolved;
+                tf!("Cross-check: {inputs} inputs, {confirmed} confirmed implementation errors, {unresolved} unresolved",
+                    "交叉检验：{inputs} 份输入，确认实现有误 {confirmed} 份，未裁定 {unresolved} 份")
+            } else if bad == 0 && record.peer_wrong() > 0 {
+                tf!("Cross-check: {inputs} inputs, only the shadow implementation differs from the reference",
+                    "交叉检验：{inputs} 份输入，仅对照实现与参考软件有分歧")
+            } else if bad == 0 {
                 tf!("Cross-check: {inputs} inputs, no disagreement with {against}", "交叉检验：{inputs} 份输入，与{against}没有分歧")
             } else {
                 tf!("Cross-check: {bad} of {inputs} inputs disagree (against {against})", "交叉检验：{inputs} 份输入里 {bad} 份有分歧（与{against}比）")
@@ -1647,8 +1656,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if !record.created().is_empty() {
                 notes.push(tf!("new findings: {}", "新建发现 {}", record.created().join(t!(", ", "、"))));
             }
+            if timeouts > 0 {
+                notes.push(tf!("reference timed out on {timeouts} inputs", "参考软件超时 {timeouts} 份"));
+            }
             if !record.complete {
-                notes.push(t!("only some of the probes were run", "只运行了一部分探测").to_string());
+                notes.push(t!("incomplete cross-check", "交叉检验未完整覆盖").to_string());
             }
             events::record(&project, "crosscheck", title.as_str(), notes.join(t!("; ", "；")));
             println!();
@@ -1658,7 +1670,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("{}", tf!("Findings with no disagreement this time, to be closed after verification: {}", "这次没有再出现分歧、等待核实后关闭的发现：{}", record.now_passing.join(t!(", ", "、"))));
             }
             if bad > 0 {
-                println!("{}", tf!("The disagreeing inputs were minimized and saved under {}; see the corresponding findings", "出现分歧的输入已缩减并保存在 {} 下，见对应的发现记录", crosscheck::REPRO_DIR));
+                if !record.created().is_empty() {
+                    println!("{}", tf!("See the new findings and reproduction inputs under {}", "新发现的复现输入保存在 {} 下", crosscheck::REPRO_DIR));
+                }
+                if timeouts > 0 {
+                    println!("{}", t!("Rerun affected probes to obtain the missing reference results.", "请重跑受影响的探测，核实缺失的参考结果。"));
+                }
                 return Ok(ExitCode::from(1));
             }
         }

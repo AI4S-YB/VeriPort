@@ -172,6 +172,41 @@ impl Case {
         self.input == "holdout" || self.input.starts_with("holdout/")
     }
 
+    /// Literal sibling scripts and project-relative Rust drivers can be
+    /// shared by several cases. Never expose the rest of their directory.
+    pub(crate) fn shared_helpers(&self) -> Result<BTreeSet<String>> {
+        let mut paths = BTreeSet::new();
+        for word in self.run.split_ascii_whitespace() {
+            let word = helper_argument(word);
+            let safe = |name: &str| {
+                !name.is_empty()
+                    && !name.starts_with('.')
+                    && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            };
+            let rel = if word.starts_with("tests/fixtures/") && word.ends_with(".rs") {
+                anyhow::ensure!(
+                    word.split('/').all(safe),
+                    "invalid public Rust driver in case {}: {word}", self.id
+                );
+                crate::storage::relative(word)?
+            } else if word.starts_with("{input}/../") && word.ends_with(".sh") {
+                let name = &word["{input}/../".len()..];
+                anyhow::ensure!(
+                    self.input.starts_with("tests/fixtures/") && safe(name),
+                    "invalid shared fixture script in case {}: {word}", self.id
+                );
+                let input = crate::storage::relative(&self.input)?;
+                let (parent, _) = input.rsplit_once('/').context("invalid fixture path")?;
+                format!("{parent}/{name}")
+            } else {
+                continue;
+            };
+            crate::inputs::public(&rel)?;
+            paths.insert(rel);
+        }
+        Ok(paths)
+    }
+
     /// 清单里写到的参考结果文件：输出、阶段计数和采集记录。
     pub(crate) fn references(&self) -> impl Iterator<Item = &str> {
         self.outputs.iter().map(|spec| spec.oracle.as_str()).chain([self.stages.as_str(), self.reference_run.as_str()]).filter(|rel| !rel.is_empty())
@@ -186,6 +221,61 @@ impl Case {
     /// 这个用例把参考结果放进了输入目录里：输入目录会整个交给被测程序。
     pub fn exposes_answers(&self) -> bool {
         self.answers_inside().next().is_some()
+    }
+}
+
+pub(crate) fn helper_argument(word: &str) -> &str {
+    word.trim_end_matches([';', '|', '&']).trim_matches(['\'', '"'])
+}
+
+/// In a double-quoted YAML scalar, a single backslash before a space is
+/// consumed by YAML. Preserve the explicit shell escape in placeholder paths
+/// so that an argument such as {input}/two\ words stays one argument. Never
+/// guess from bare spaces, touch a block scalar or change reference commands.
+pub(crate) fn preserve_path_escapes<'a>(
+    text: &str,
+    commands: impl ExactSizeIterator<Item = &'a mut String>,
+) {
+    if !text.contains("\\ ") {
+        return;
+    }
+    let fields = text.lines().filter_map(|line| line.trim().strip_prefix("run:"));
+    // Do not infer a source position for inlined YAML or ambiguous layouts.
+    if fields.clone().count() != commands.len() {
+        return;
+    }
+    for (value, command) in fields.zip(commands) {
+        let value = value.trim();
+        if !value.starts_with('"') || !value.ends_with('"') || !value.contains("\\ ") {
+            continue;
+        }
+        // Match the whole decoded scalar, not a substring of another command.
+        if serde_yaml_ng::from_str::<String>(value).as_ref().ok() != Some(command) {
+            continue;
+        }
+        let mut chars = value.char_indices();
+        let mut escaped = String::with_capacity(value.len());
+        let mut path = false;
+        while let Some((offset, c)) = chars.next() {
+            if c == '{' && (offset == 1 || value.as_bytes()[offset - 1].is_ascii_whitespace()) {
+                let rest = &value[offset..];
+                path = rest.starts_with("{input}/") || rest.starts_with("{out}/");
+            }
+            escaped.push(c);
+            if c == '\\' {
+                if let Some((_, next)) = chars.next() {
+                    if path && next == ' ' {
+                        escaped.push('\\');
+                    }
+                    escaped.push(next);
+                }
+            } else if c.is_ascii_whitespace() || ";&|<>".contains(c) {
+                path = false;
+            }
+        }
+        if let Ok(fixed) = serde_yaml_ng::from_str::<String>(&escaped) {
+            *command = fixed;
+        }
     }
 }
 
@@ -277,8 +367,9 @@ fn read(root: &Path, keep: impl Fn(&str) -> bool) -> Result<(Candidate, Vec<(Str
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if !keep(&format!("{CASES_DIR}/{name}")) { continue; }
         let text = fs::read_to_string(&path).with_context(|| tf!("Cannot read {CASES_DIR}/{name}", "无法读取 {CASES_DIR}/{name}"))?;
-        let file: CaseFile =
+        let mut file: CaseFile =
             serde_yaml_ng::from_str(&text).with_context(|| tf!("{CASES_DIR}/{name} is malformed", "{CASES_DIR}/{name} 格式错误"))?;
+        preserve_path_escapes(&text, file.cases.iter_mut().map(|case| &mut case.run));
         listed.push((format!("{CASES_DIR}/{name}"), file.cases));
     }
     Ok((candidate, listed))

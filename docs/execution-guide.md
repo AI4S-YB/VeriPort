@@ -81,6 +81,21 @@ Run `veriport prepare M1 --file tests/acceptance/cases/m1.yaml` with one `--file
 
 Use `veriport eval` for development. Merge checks, `crosscheck` and `bench` follow the execution profile. For disputed checks use `veriport finding checks`, `veriport finding link F0001 --check "<id>"` and `veriport raise "question"`. Only the researcher can decide. An accepted review finding does not accept every linked failure.
 
+### Shared files in acceptance commands
+
+For a public case, `bash {input}/../normalize.sh` names a single script beside its input directory. A command such as `rustc tests/fixtures/tools/driver.rs` can share a public Rust driver across cases. Use literal paths and simple filenames. `prepare` includes the named files in the manifest. After sealing, the evaluator checks their hashes and stages them with each input, including transformed inputs. It does not copy the whole parent directory or discover additional files imported by a driver. Keep reference outputs separate.
+
+For a complete cross-check, run every probe on at least its declared input count. A reference timeout leaves the run incomplete, even if the two implementations agreed under `adjudicate: always`. Rerun the affected probe before closing any findings, then run the full set. VeriPort preserves earlier reproductions. When the reference found a difference, VeriPort checks the reduced input against the reference again and keeps the original example if the same outputs no longer differ. If no adjudication was possible, check the finding before using `expected/` because it can contain the peer's output.
+
+For filenames containing spaces, use a YAML block scalar and quote the filename in the shell. This works for cases and probes.
+
+```yaml
+run: |-
+  cp {input}/reads.txt {out}/'two words.txt'
+```
+
+For compatibility, a double-quoted, single-line `run` field also preserves explicit shell escapes in paths such as `{input}/two\ words.txt`. Bare spaces still separate arguments. A cross-check dry run exercises the reference command only. Test the candidate command too.
+
 ### Scientific controls from other milestones
 
 If M1 needs controls from M4 and M6, keep the original milestone on each case. The validator prepares separate public control manifests for M4 and M6. Each additional case must include `science`, use an input under `tests/fixtures/` and reference results under `tests/oracle/`. Save ordinary cases, holdout declarations and probes for each milestone's regular handoff. Prepared manifests only participate when explicitly selected.

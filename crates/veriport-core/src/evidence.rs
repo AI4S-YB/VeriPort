@@ -107,6 +107,13 @@ fn scope(
                 "{rel}: {} does not belong to {milestone}",
                 case.id
             );
+            for script in case.shared_helpers()? {
+                ensure!(
+                    storage::check_path(&project.root, &script)?.is_file(),
+                    "{}: missing shared fixture helper {script}", case.id
+                );
+                names.insert(script);
+            }
             if case.is_holdout() {
                 continue;
             }

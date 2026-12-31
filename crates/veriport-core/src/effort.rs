@@ -79,6 +79,10 @@ struct Perf {
     faster: bool,
     /// 最近一次计时：用时和内存相对契约上限的倍数里较大的一个。
     over: Option<f64>,
+    /// A time-only measurement can establish a miss, but cannot prove an
+    /// enabled memory target. Keep the no-progress limit active either way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    missing_memory: bool,
     best: Option<f64>,
     /// 以前通过、现在不通过的检查：性能 Agent 要能修好它自己弄坏的。
     broken: bool,
@@ -198,10 +202,12 @@ pub fn observe(project: &Project, outcome: &EvalOutcome) -> Result<()> {
         // 参考软件跑得太短时，用时的倍数说明不了快慢，和报告一样不作判定。
         let judged = metrics.reference_seconds.is_none_or(|seconds| seconds >= crate::eval::SHORT_SECONDS);
         if let Some(time) = metrics.time_ratio.filter(|_| judged && limits.time_ratio > 0.0) {
-            let memory = metrics.memory_ratio.filter(|_| limits.memory_ratio > 0.0).map_or(0.0, |memory| memory / limits.memory_ratio);
-            let over = (time / limits.time_ratio).max(memory);
+            let memory = metrics.memory_ratio.filter(|_| limits.memory_ratio > 0.0);
+            perf.missing_memory = limits.memory_ratio > 0.0 && memory.is_none();
+            let time_over = time / limits.time_ratio;
+            let over = memory.map_or(time_over, |rss| time_over.max(rss / limits.memory_ratio));
             perf.over = Some(over);
-            if perf.best.is_none_or(|best| over < best * FASTER) {
+            if !perf.missing_memory && perf.best.is_none_or(|best| over < best * FASTER) {
                 perf.faster |= perf.best.is_some();
                 perf.best = Some(over);
             }
@@ -274,7 +280,7 @@ pub fn on_delegate(project: &Project, role: &str, description: &str) -> Result<O
         edit(&home, |ledger| {
             let perf = &mut ledger.perf;
             // 没有可用的计时就无从判断快没快，不计数。
-            let unmet = perf.over.is_some_and(|over| over > 1.0);
+            let unmet = perf.over.is_some_and(|over| over > 1.0 || perf.missing_memory);
             perf.idle = if perf.calls > 0 && unmet && !perf.faster { perf.idle + 1 } else if perf.faster { 0 } else { perf.idle };
             perf.faster = false;
             perf.calls += 1;
@@ -458,7 +464,7 @@ fn ask(project: &Project, id: &str, idle: u32, left: &[String]) -> Result<String
 pub(crate) fn perf_done(project: &Project) -> Option<String> {
     let perf = load(&branches::home(project)).ok()?.perf;
     let over = perf.over.filter(|_| !perf.broken)?;
-    if over <= 1.0 {
+    if over <= 1.0 && !perf.missing_memory {
         return Some(
             t!(
                 "veriport: the last evaluation already meets the contract's limits for run time and memory, so the implementation is not changed any further for speed. Record what else could be done with veriport advice new, and finish the diagnosis. If the code has changed since that evaluation, run veriport eval in the project first: editing is possible again when it shows a limit is missed or a check broke",

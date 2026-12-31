@@ -181,8 +181,9 @@ pub(crate) fn load_where(root: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if !keep(&format!("{PROBES_DIR}/{name}")) { continue; }
         let text = fs::read_to_string(&path).with_context(|| tf!("Cannot read {PROBES_DIR}/{name}", "无法读取 {PROBES_DIR}/{name}"))?;
-        let file: ProbeFile =
+        let mut file: ProbeFile =
             serde_yaml_ng::from_str(&text).with_context(|| tf!("{PROBES_DIR}/{name} is malformed", "{PROBES_DIR}/{name} 格式错误"))?;
+        checks::preserve_path_escapes(&text, file.probes.iter_mut().map(|probe| &mut probe.run));
         probes.extend(file.probes);
     }
 
@@ -561,6 +562,15 @@ fn run_command(
     let mut nap = Duration::from_millis(2);
     loop {
         if let Some(status) = child.try_wait()? {
+            // STATUS_DLL_INIT_FAILED means even the shell could not start.
+            // Two such failures must never count as matching program results.
+            #[cfg(windows)]
+            if status.code() == Some(0xc0000142u32 as i32) {
+                bail!("{}", t!(
+                    "Windows could not initialize the child process (0xc0000142). Check the shell environment and retry the probe.",
+                    "Windows 无法初始化子进程（0xc0000142），请检查 shell 环境并重新运行探测。"
+                ));
+            }
             return Ok(Exec { code: status.code(), timed_out: false });
         }
         if Instant::now() >= deadline {
@@ -745,6 +755,10 @@ pub struct ProbeTally {
 }
 
 impl ProbeTally {
+    pub(crate) fn covered(&self, probe: &Probe) -> bool {
+        self.reference_timeout == 0 && self.inputs >= probe.inputs()
+    }
+
     /// 需要处理的分歧：实现不对，或者没有裁决。
     pub fn disagreements(&self) -> usize {
         self.candidate_wrong + self.unresolved
@@ -772,7 +786,7 @@ pub struct Record {
     pub evidence: String,
     pub peer: Option<Peer>,
     pub sandbox: String,
-    /// 项目里的探测是否全部运行了。用 `--probe` 只跑一部分时为 false，不满足契约的要求。
+    /// 全部探测达到声明的输入量，且所需的参考软件运行均未超时。
     pub complete: bool,
     pub probes: Vec<ProbeTally>,
     /// 对应的检查这次没有再出现分歧、等待核实后关闭的发现记录。
@@ -816,8 +830,19 @@ pub fn load_records(project: &Project) -> Vec<Record> {
 /// 报告采信的一份：针对当前契约、探测全部跑过的记录里，优先取针对当前代码的最新一份。
 /// 返回记录和它是否已经过期（代码在那之后有改动）。
 pub fn current(project: &Project, candidate: &str, contract: &str) -> Option<(Record, bool)> {
-    let records: Vec<Record> =
-        load_records(project).into_iter().filter(|record| record.contract == contract && record.complete).collect();
+    // Older releases set complete when all probe IDs ran, even with a
+    // smaller --count. Recheck each declared sample size before using it.
+    let probes = load(&project.root).ok()?;
+    if probes.is_empty() {
+        return None;
+    }
+    let records: Vec<Record> = load_records(project).into_iter().filter(|record| {
+        if record.contract != contract || !record.complete || record.probes.len() != probes.len() {
+            return false;
+        }
+        let by_id: BTreeMap<_, _> = record.probes.iter().map(|t| (&t.id, t)).collect();
+        probes.iter().all(|probe| by_id.get(&probe.id).is_some_and(|t| t.covered(probe)))
+    }).collect();
     let evidence = crate::inputs::evidence_hash(project).ok()?;
     let fresh = records.iter().rev().find(|record| {
         record.candidate == candidate && (record.version < 2 || record.evidence == evidence)
@@ -850,6 +875,7 @@ pub struct Options<'a> {
 
 /// 一类分歧里的第一份输入，留作复现。
 struct Example {
+    reduced: bool,
     index: usize,
     applied: Vec<String>,
     diffs: Vec<(String, String)>,
@@ -976,11 +1002,13 @@ pub(crate) fn run_here(options: Options, due: Option<BTreeSet<String>>) -> Resul
         for probe in probes {
             let view = View { count: options.count, seed: options.seed, minimize: options.minimize };
             let (tally, sources) = run_probe(&runner, &project, probe, &view, &existing)?;
+            let covered = tally.covered(probe);
+            record.complete &= covered;
             let prefix = format!("crosscheck:{}/", probe.id);
             record.now_passing.extend(
                 existing
                     .iter()
-                    .filter(|f| f.status == Status::Open && f.source.starts_with(&prefix) && !sources.contains(&f.source))
+                    .filter(|f| covered && f.status == Status::Open && f.source.starts_with(&prefix) && !sources.contains(&f.source))
                     .map(|f| f.id.clone()),
             );
             progress(&tally);
@@ -1139,12 +1167,13 @@ fn run_probe(
 
     let mut tally = ProbeTally { id: probe.id.clone(), milestone: probe.milestone.clone(), inputs, ..Default::default() };
     let mut examples: BTreeMap<String, Example> = BTreeMap::new();
+    let mut sources = BTreeSet::new();
 
     for index in 0..inputs {
         let slot = runner.work.join(&probe.id).join(index.to_string());
         let staged = slot.join("input0");
         eval::stage_tree(&source_dir, &staged, &[])?;
-        let write_input = |content: &[u8]| -> Result<()> {
+        let write_input = |staged: &Path, content: &[u8]| -> Result<()> {
             let (Some(spec), Some((_, gz))) = (&probe.mutate, &original) else { return Ok(()) };
             let bytes = if *gz { transform::gzip(content)? } else { content.to_vec() };
             fs::write(staged.join(&spec.file), bytes).context(t!("Cannot write the mutated input", "无法写入变异后的输入"))
@@ -1153,7 +1182,7 @@ fn run_probe(
         let mut content = Vec::new();
         if let (Some(spec), Some((bytes, _))) = (&probe.mutate, &original) {
             (content, applied) = mutate(spec, mix(view.seed, &probe.id, index), bytes);
-            write_input(&content)?;
+            write_input(&staged, &content)?;
         }
 
         let candidate = runner.run(probe, Side::Candidate, &slot)?;
@@ -1173,6 +1202,13 @@ fn run_probe(
             None
         };
 
+        // A required reference timed out. Without a pairwise difference there is
+        // no reproducible mismatch to file, but no evidence of agreement either.
+        if ask && reference.is_none() && pair.is_empty() {
+            tally.unresolved += 1;
+            let _ = fs::remove_dir_all(&slot);
+            continue;
+        }
         // 判定，并决定缩减时拿实现和谁比。
         let (verdict, diffs, compared_with) = match &reference {
             Some(reference) => {
@@ -1202,20 +1238,29 @@ fn run_probe(
             let mut paths: Vec<&str> = diffs.iter().map(|(path, _)| path.as_str()).collect();
             paths.sort_unstable();
             let source = format!("crosscheck:{}/{}/{}", probe.id, verdict.key(), paths.join("+"));
+            sources.insert(source.clone());
             if let Some(example) = examples.get_mut(&source) {
                 example.count += 1;
-            } else {
+            } else if !existing.iter().any(|f| f.source == source && f.is_open()) {
                 // 每一类分歧只缩减并保存第一份输入，其余的只计数。
-                let mut diffs = diffs;
+                let saved_side = if verdict == Verdict::CandidateWrong { Side::Reference } else { Side::Peer };
+                let mut saved_slot = slot.clone();
+                let mut saved_diffs = diffs;
+                let mut reduced = false;
                 if let (true, Some(spec)) = (view.minimize, &probe.mutate) {
+                    // Keep the original adjudication intact if shrinking changes
+                    // the failure, times out, or only reproduces against the peer.
+                    let trial = slot.join("trial");
+                    let trial_input = trial.join("input0");
+                    eval::stage_tree(&staged, &trial_input, &[])?;
                     let mut still_fails = |items: &[Vec<u8>]| -> Result<bool> {
-                        write_input(&items.concat())?;
-                        let other = runner.run(probe, compared_with, &slot)?;
+                        write_input(&trial_input, &items.concat())?;
+                        let other = runner.run(probe, compared_with, &trial)?;
                         if compared_with == Side::Reference && other.timed_out {
                             return Ok(false);
                         }
-                        let ours = runner.run(probe, Side::Candidate, &slot)?;
-                        Ok(!differences(probe, &other, &ours).is_empty())
+                        let ours = runner.run(probe, Side::Candidate, &trial)?;
+                        Ok(differences(probe, &other, &ours).iter().map(|d| &d.0).eq(saved_diffs.iter().map(|d| &d.0)))
                     };
                     let items = records(&content, spec.record_lines);
                     let smallest = if still_fails(&[])? {
@@ -1224,33 +1269,30 @@ fn run_probe(
                         shrink(items, probe.minimize_runs, &mut still_fails)?
                     };
                     // 最后按缩减后的输入再跑一遍，保存下来的输出与输入对得上。
-                    write_input(&smallest.concat())?;
-                    let other = runner.run(probe, compared_with, &slot)?;
-                    let ours = runner.run(probe, Side::Candidate, &slot)?;
+                    let bytes = smallest.concat();
+                    write_input(&trial_input, &bytes)?;
+                    let other = runner.run(probe, saved_side, &trial)?;
+                    let ours = runner.run(probe, Side::Candidate, &trial)?;
                     let again = differences(probe, &other, &ours);
-                    if again.is_empty() {
-                        // 缩减的最后一步没有复现（例如参考软件这次超时），退回原始输入。
-                        write_input(&content)?;
-                        runner.run(probe, compared_with, &slot)?;
-                        runner.run(probe, Side::Candidate, &slot)?;
-                    } else {
-                        diffs = again;
+                    if !(saved_side == Side::Reference && other.timed_out)
+                        && again.iter().map(|d| &d.0).eq(saved_diffs.iter().map(|d| &d.0))
+                    {
+                        reduced = bytes.len() < content.len();
+                        saved_slot = trial;
+                        saved_diffs = again;
                     }
                 }
-                let repro = format!("{REPRO_DIR}/xc-{}-{}", probe.id, examples.len() + 1);
-                save_repro(project, probe, &slot, &repro, compared_with)?;
-                examples.insert(source, Example { index, applied, diffs, count: 1, repro, compared_with });
+                let repro = save_repro(project, probe, &saved_slot, saved_side)?;
+                examples.insert(source, Example {
+                    index, applied, diffs: saved_diffs, count: 1, repro, compared_with: saved_side, reduced,
+                });
             }
         }
         let _ = fs::remove_dir_all(&slot);
     }
 
-    let sources: BTreeSet<String> = examples.keys().cloned().collect();
     for (source, example) in &examples {
-        let already = existing.iter().any(|f| &f.source == source && f.status == Status::Open);
-        if !already {
-            tally.findings.push(record_finding(project, probe, source, example, inputs, view.seed)?);
-        }
+        tally.findings.push(record_finding(project, probe, source, example, inputs, view.seed)?);
     }
     Ok((tally, sources))
 }
@@ -1269,12 +1311,22 @@ fn copy_outputs(probe: &Probe, from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn save_repro(project: &Project, probe: &Probe, slot: &Path, repro: &str, compared_with: Side) -> Result<()> {
-    let dir = project.path(repro);
-    let _ = fs::remove_dir_all(&dir);
+fn save_repro(project: &Project, probe: &Probe, slot: &Path, compared_with: Side) -> Result<String> {
+    fs::create_dir_all(project.path(REPRO_DIR))?;
+    let mut number = 1;
+    let (repro, dir) = loop {
+        let repro = format!("{REPRO_DIR}/xc-{}-{number}", probe.id);
+        let dir = project.path(&repro);
+        match fs::create_dir(&dir) {
+            Ok(()) => break (repro, dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+            Err(e) => return Err(e.into()),
+        }
+    };
     eval::stage_tree(&slot.join("input0"), &dir.join("input"), &[])?;
     copy_outputs(probe, &slot.join(Side::Candidate.dir()), &dir.join("actual"))?;
-    copy_outputs(probe, &slot.join(compared_with.dir()), &dir.join("expected"))
+    copy_outputs(probe, &slot.join(compared_with.dir()), &dir.join("expected"))?;
+    Ok(repro)
 }
 
 fn record_finding(
@@ -1337,10 +1389,13 @@ fn record_finding(
     );
     if !example.applied.is_empty() {
         body += &tf!(
-            "- Mutations applied to this input: {}. The saved input is the reduced one.\n",
-            "- 这份输入用到的变异：{}。保存的是缩减之后的输入。\n",
+            "- Mutations applied to this input: {}.\n",
+            "- 这份输入用到的变异：{}。\n",
             example.applied.join(t!(", ", "、"))
         );
+        if example.reduced {
+            body += t!("- The saved input was reduced.\n", "- 保存的是缩减之后的输入。\n");
+        }
     }
     body += &tf!(
         "- The reproduction material is in `{}`: `input/` is the input, `expected/` is the output of the {}, `actual/` is the output of the implementation.\n\n",
